@@ -1,0 +1,1977 @@
+//! Request and response types of the native API, version 1.
+//!
+//! One definition serves the server (`hyrust-api`), the library that produces
+//! the values, the Rust client (`hyrust-client`), and later the TypeScript
+//! bindings. Everything here is plain data with `serde` on both sides and no
+//! I/O, so this crate stays tiny and can be depended on by anything.
+
+use std::path::PathBuf;
+
+use hyrust_core::{
+    DuplicateGroup, JobItemStatus, JobKind, JobState, LogLevel, Permission, RatingValue, Role, UserSource, UserStatus};
+use serde::{Deserialize, Serialize};
+
+pub const API_VERSION: u32 = 1;
+
+// Basics
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct VersionInfo {
+    pub api_version: u32,
+    pub hyrust_version: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct VerifyResponse {
+    pub name: String,
+    pub permissions: Vec<Permission>,
+    #[serde(default)]
+    pub role: Role,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ErrorResponse {
+    pub error: String,
+    pub status: u16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct AffectedResponse {
+    pub affected: u64,
+}
+
+// Services and files
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ServiceInfo {
+    pub id: u16,
+    pub kind: String,
+    pub name: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FileSummary {
+    pub id: u32,
+    pub sha256: String,
+    pub mime: String,
+    pub mime_name: String,
+    pub extension: String,
+    pub size: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_ms: Option<u64>,
+    pub num_frames: Option<u32>,
+    pub has_audio: Option<bool>,
+    pub import_time_ms: u64,
+    pub inbox: bool,
+    pub has_thumbnail: bool,
+    /// Tags in the "creator" namespace, shown as the thumbnail banner.
+    #[serde(default)]
+    pub creators: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ServiceTags {
+    pub service_id: u16,
+    pub service_name: String,
+    /// Storage tags: what the file was given.
+    pub tags: Vec<String>,
+    /// Display tags: siblings collapsed onto their ideal, parents added.
+    #[serde(default)]
+    pub display: Vec<String>,
+    /// Storage tags an AI applied (through the MCP server or a client that
+    /// says so), as opposed to a person.
+    #[serde(default)]
+    pub ai: Vec<String>,
+}
+
+/// The sibling and parent rules one tag service holds.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TagRules {
+    pub service: u16,
+    pub service_name: String,
+    /// [bad, good]: files tagged `bad` show and search as `good`.
+    pub siblings: Vec<[String; 2]>,
+    /// [child, parent]: files tagged `child` also show and search as `parent`.
+    pub parents: Vec<[String; 2]>,
+    /// Tag services whose rules apply to this one (itself by default).
+    pub sources: Vec<u16>,
+}
+
+/// Replace a tag service's rules.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TagRulesBody {
+    #[serde(default)]
+    pub siblings: Vec<[String; 2]>,
+    #[serde(default)]
+    pub parents: Vec<[String; 2]>,
+    /// Empty: the service's own rules only.
+    #[serde(default)]
+    pub sources: Vec<u16>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NoteInfo {
+    pub name: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct RatingInfo {
+    pub service_id: u16,
+    pub service_name: String,
+    pub value: RatingValue,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DomainInfo {
+    pub service_id: u16,
+    pub service_name: String,
+    pub since_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DeletionInfo {
+    pub service_id: u16,
+    pub service_name: String,
+    pub deleted_at_ms: u64,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FileDetail {
+    #[serde(flatten)]
+    pub summary: FileSummary,
+    pub md5: Option<String>,
+    pub sha1: Option<String>,
+    pub blake3: Option<String>,
+    pub modified_time_ms: Option<u64>,
+    pub tags: Vec<ServiceTags>,
+    pub urls: Vec<String>,
+    pub notes: Vec<NoteInfo>,
+    pub ratings: Vec<RatingInfo>,
+    pub domains: Vec<DomainInfo>,
+    pub deleted_from: Vec<DeletionInfo>,
+    pub phashes: Vec<String>,
+    pub duplicate_group: Option<DuplicateGroup>,
+}
+
+// Search
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum SortField {
+    #[default]
+    ImportTime,
+    Size,
+    Width,
+    Height,
+    Duration,
+    NumFrames,
+    Id,
+    Random,
+}
+
+impl SortField {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "import_time" | "imported" | "import" | "time" => SortField::ImportTime,
+            "size" => SortField::Size,
+            "width" => SortField::Width,
+            "height" => SortField::Height,
+            "duration" => SortField::Duration,
+            "num_frames" | "frames" => SortField::NumFrames,
+            "id" => SortField::Id,
+            "random" => SortField::Random,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SortField::ImportTime => "import_time",
+            SortField::Size => "size",
+            SortField::Width => "width",
+            SortField::Height => "height",
+            SortField::Duration => "duration",
+            SortField::NumFrames => "num_frames",
+            SortField::Id => "id",
+            SortField::Random => "random",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_limit() -> usize {
+    100
+}
+
+/// Which side of the inbox a search covers. It sits beside the terms, not
+/// in them, so a page called inbox stays the inbox when its terms are
+/// cleared: the terms narrow within the scope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum InboxScope {
+    #[default]
+    All,
+    Inbox,
+    Archive,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SearchRequest {
+    /// Inbox, archive or both, on top of the terms.
+    #[serde(default)]
+    pub scope: InboxScope,
+    #[serde(default)]
+    pub terms: Vec<String>,
+    /// Service id, key or name. Defaults to "my files".
+    pub file_domain: Option<String>,
+    /// Service id, key or name. Defaults to "my tags".
+    pub tag_domain: Option<String>,
+    #[serde(default)]
+    pub sort: SortField,
+    #[serde(default = "default_true")]
+    pub descending: bool,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+    /// Seed for random ordering so pages stay stable.
+    pub seed: Option<u64>,
+    /// Return ids but no summaries: cheap when a client only needs membership
+    /// or order, e.g. a manually ordered page reconciling with its search.
+    #[serde(default)]
+    pub ids_only: bool,
+}
+
+/// Body of `POST /files/summaries`: summaries for ids in the given order.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SummariesBody {
+    pub ids: Vec<u32>,
+}
+
+impl Default for SearchRequest {
+    fn default() -> Self {
+        Self {
+            scope: InboxScope::All,
+            terms: Vec::new(),
+            file_domain: None,
+            tag_domain: None,
+            sort: SortField::ImportTime,
+            descending: true,
+            offset: 0,
+            limit: default_limit(),
+            seed: None,
+            ids_only: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SearchResult {
+    pub total: u64,
+    pub offset: usize,
+    pub limit: usize,
+    pub ids: Vec<u32>,
+    pub elapsed_us: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SearchResponse {
+    #[serde(flatten)]
+    pub result: SearchResult,
+    pub files: Vec<FileSummary>,
+}
+
+// Import
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum ImportStatus {
+    Added,
+    AlreadyPresent,
+    /// Previously deleted and re-admitted because the caller allowed it.
+    Restored,
+    /// Previously deleted; left out.
+    SkippedDeleted,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ImportResult {
+    pub id: u32,
+    pub sha256: String,
+    pub mime: String,
+    pub status: ImportStatus,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ImportSummary {
+    pub added: u64,
+    pub already_present: u64,
+    pub restored: u64,
+    pub skipped_deleted: u64,
+    pub failed: u64,
+}
+
+impl ImportSummary {
+    pub fn count(&mut self, status: ImportStatus) {
+        match status {
+            ImportStatus::Added => self.added += 1,
+            ImportStatus::AlreadyPresent => self.already_present += 1,
+            ImportStatus::Restored => self.restored += 1,
+            ImportStatus::SkippedDeleted => self.skipped_deleted += 1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ImportBody {
+    #[serde(default)]
+    pub paths: Vec<PathBuf>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub tag_service: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub allow_deleted: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ImportPathResult {
+    pub path: PathBuf,
+    pub result: Option<ImportResult>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ImportPathsResponse {
+    pub summary: ImportSummary,
+    pub results: Vec<ImportPathResult>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct UploadQuery {
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub tag_service: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub allow_deleted: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct UploadResponse {
+    pub result: ImportResult,
+    pub file: Option<FileSummary>,
+}
+
+// Tags
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct AutocompleteHit {
+    pub tag: String,
+    pub count: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TagEditBody {
+    /// Service id, key or name. Defaults to "my tags".
+    pub service: Option<String>,
+    #[serde(default)]
+    pub add: Vec<String>,
+    #[serde(default)]
+    pub remove: Vec<String>,
+    /// "ai" marks the added tags as applied by a model; MCP calls are
+    /// marked whatever this says.
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TagEditResponse {
+    pub changes: u64,
+}
+
+// File operations
+
+/// Replace a file's notes.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NotesBody {
+    #[serde(default)]
+    pub notes: Vec<NoteInfo>,
+}
+
+/// Attach and forget urls on a file.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct UrlsEditBody {
+    #[serde(default)]
+    pub add: Vec<String>,
+    #[serde(default)]
+    pub remove: Vec<String>,
+}
+
+/// Set (or with `value` null, clear) a file's rating on one rating service.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct RatingBody {
+    /// Service id, key or name.
+    pub service: String,
+    pub value: Option<RatingValue>,
+}
+
+
+/// `POST /files/match`: the files any of `lines` catches, in my files and the
+/// trash, read with stream mode's syntax (e621's, each top-level item
+/// counting on its own). One request for a whole blur or hide list.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct MatchRequest {
+    pub lines: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct MatchResponse {
+    /// Ascending.
+    pub ids: Vec<u32>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct IdsBody {
+    pub ids: Vec<u32>,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct PurgeReport {
+    pub purged: Vec<u32>,
+    pub not_in_trash: Vec<u32>,
+    pub paths_removed: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SimilarHit {
+    pub id: u32,
+    pub distance: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DuplicatePair {
+    pub a: u32,
+    pub b: u32,
+    pub distance: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DuplicatesResponse {
+    pub pairs: Vec<DuplicatePair>,
+    pub total: u64,
+    pub elapsed_us: u64,
+}
+
+// Daemon status
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ApiStatus {
+    pub name: String,
+    pub bind: Option<String>,
+    pub active: bool,
+    pub requests: u64,
+    pub requests_last_minute: u64,
+    pub errors: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DaemonStatus {
+    pub version: String,
+    pub started_ms: u64,
+    pub uptime_secs: u64,
+    pub apis: Vec<ApiStatus>,
+    /// Open live event streams (web tabs and other listeners).
+    pub event_streams: u64,
+    /// Distinct keys that made a request in the last five minutes.
+    pub keys_active: u64,
+    pub keys_total: u64,
+    /// Sessions handed out by the Hydrus-compatible API.
+    pub compat_sessions: u64,
+    /// The downloader's traffic since start.
+    pub net_requests: u64,
+    pub net_bytes_in: u64,
+    pub net_errors: u64,
+    pub net_in_flight: u64,
+    pub routes: Vec<String>,
+    pub solver_configured: bool,
+    pub jobs_running: u64,
+    pub jobs_queued: u64,
+    pub job_workers: u64,
+    pub store_bytes: u64,
+    pub schema_version: u64,
+}
+
+// Duplicate filter
+
+/// A pair waiting for a decision, nearest first.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct PotentialPairInfo {
+    pub a: FileSummary,
+    pub b: FileSummary,
+    pub distance: u32,
+    /// Tags on each, over every tag service.
+    pub a_tags: u64,
+    pub b_tags: u64,
+    /// The same split by origin: a person, a downloader, an AI.
+    #[serde(default)]
+    pub a_origins: TagOrigins,
+    #[serde(default)]
+    pub b_origins: TagOrigins,
+}
+
+/// How a file's tags came to be: typed by a person, parsed by a
+/// downloader (the "downloader tags" service), or applied by an AI.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TagOrigins {
+    pub manual: u64,
+    pub organic: u64,
+    pub ai: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DuplicatePairsResponse {
+    pub total: u64,
+    pub offset: usize,
+    pub pairs: Vec<PotentialPairInfo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum DuplicateDecision {
+    /// The same picture: one duplicate group, `king` the best copy.
+    Same,
+    /// Versions of one work: an alternates group.
+    Alternates,
+    /// Not related; never offered again.
+    FalsePositive,
+}
+
+/// Which of the other copy's tags come along when copies merge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum MergeTags {
+    #[default]
+    All,
+    /// Everything except tags an AI applied.
+    NonAi,
+    None,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DuplicateDecisionBody {
+    pub a: u32,
+    pub b: u32,
+    pub decision: DuplicateDecision,
+    /// For `same`: the better copy (defaults to `a`).
+    pub king: Option<u32>,
+    /// For `same`: copy the other copy's tags and urls onto the king.
+    #[serde(default = "default_true")]
+    pub merge_content: bool,
+    /// Finer control than `merge_content`: which tags, and whether urls.
+    #[serde(default)]
+    pub merge_tags: Option<MergeTags>,
+    #[serde(default)]
+    pub merge_urls: Option<bool>,
+    /// For `same`: send the other copy to the trash.
+    #[serde(default)]
+    pub delete_other: bool,
+}
+
+/// How much each factor counts when choosing the better copy; 0 ignores it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct VerdictWeights {
+    pub resolution: u32,
+    pub manual_tags: u32,
+    pub organic_tags: u32,
+    pub size: u32,
+    pub ai_tags: u32,
+    pub older: u32,
+}
+
+impl Default for VerdictWeights {
+    fn default() -> Self {
+        Self { resolution: 5, manual_tags: 3, organic_tags: 2, size: 2, ai_tags: 1, older: 1 }
+    }
+}
+
+/// Settle pending pairs without looking: every pair within the distance
+/// whose verdict is at least this sure gets the winner as king.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct BatchPolicy {
+    #[serde(default)]
+    pub weights: VerdictWeights,
+    /// 0 to 1: the winner's lead as a share of the weights in play.
+    #[serde(default = "default_confidence")]
+    pub min_confidence: f64,
+    /// The distances to work, one pass each from `min_distance` up to
+    /// `max_distance` (0 is pixel-identical hashes): exact copies first,
+    /// so a looser pass sees the groups the tighter one made. The same
+    /// number in both is a single pass.
+    #[serde(default)]
+    pub min_distance: u32,
+    #[serde(default)]
+    pub max_distance: u32,
+    #[serde(default)]
+    pub merge_tags: MergeTags,
+    #[serde(default = "default_true")]
+    pub merge_urls: bool,
+    /// Send the losing copy to the trash.
+    #[serde(default = "default_true")]
+    pub delete_other: bool,
+    /// At most this many decisions in one run.
+    #[serde(default = "default_batch_limit")]
+    pub limit: usize,
+    /// Report what would happen without doing it.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+fn default_confidence() -> f64 {
+    0.5
+}
+
+fn default_batch_limit() -> usize {
+    500
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct BatchDecision {
+    pub keep: u32,
+    pub other: u32,
+    pub distance: u32,
+    pub confidence: f64,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct BatchResult {
+    pub considered: u64,
+    pub decided: u64,
+    pub skipped_even: u64,
+    pub skipped_unsure: u64,
+    /// Pairs outside the distance range.
+    pub skipped_far: u64,
+    pub dry_run: bool,
+    /// The first decisions, so a dry run can be checked.
+    pub sample: Vec<BatchDecision>,
+    /// One entry per distance worked, in order.
+    #[serde(default)]
+    pub passes: Vec<BatchPass>,
+    pub elapsed_us: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct BatchPass {
+    pub distance: u32,
+    pub considered: u64,
+    pub decided: u64,
+    pub skipped_even: u64,
+    pub skipped_unsure: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DuplicateSearchBody {
+    /// Largest perceptual-hash distance that makes a pair (Hydrus's default is 4).
+    #[serde(default = "default_distance")]
+    pub distance: u32,
+}
+
+fn default_distance() -> u32 {
+    4
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DuplicateSearchResponse {
+    pub candidates: u64,
+    pub added: u64,
+    pub elapsed_us: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DuplicateStats {
+    pub pending_pairs: u64,
+    pub duplicate_groups: u64,
+    pub alternate_groups: u64,
+    pub false_positives: u64,
+    pub files_with_phash: u64,
+}
+
+/// Everything known about one file's relationships.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FileRelationships {
+    pub id: u32,
+    pub king: u32,
+    /// Other members of its duplicate group.
+    pub duplicates: Vec<u32>,
+    pub alternates: Vec<u32>,
+    pub false_positives: Vec<u32>,
+    pub potentials: Vec<u32>,
+}
+
+// Library
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DomainCount {
+    pub service: ServiceInfo,
+    pub files: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct MimeCount {
+    pub mime: String,
+    pub name: String,
+    pub files: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct LibraryStats {
+    /// Files the library holds: in a local file domain or the trash.
+    pub files: u64,
+    /// Files in a local file domain (not the trash) still in the inbox.
+    pub inbox: u64,
+    /// Files in a local file domain (not the trash) and out of the inbox.
+    pub archive: u64,
+    /// Every file record, including files deleted for good. Hydrus keeps
+    /// those so a deleted file is not downloaded again, and so do we.
+    pub known_files: u64,
+    pub phashes: u64,
+    pub tags: u64,
+    pub mapping_events: u64,
+    pub urls: u64,
+    pub thumbnail_codecs: Vec<String>,
+    pub domains: Vec<DomainCount>,
+    pub mimes: Vec<MimeCount>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct RebuildResponse {
+    pub events_replayed: u64,
+    pub tag_bitmaps: u64,
+    pub deleted_tag_bitmaps: u64,
+    pub file_tag_lists: u64,
+    pub domain_bitmaps: u64,
+    pub files_indexed: u64,
+    pub elapsed_ms: u64,
+}
+
+// Access keys
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct AccessKeyInfo {
+    /// First eight hex characters, enough to recognise a key without leaking it.
+    pub key_prefix: String,
+    pub name: String,
+    pub permissions: Vec<Permission>,
+    pub created_ms: u64,
+    #[serde(default)]
+    pub role: Role,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SetRoleBody {
+    pub role: Role,
+}
+
+// Content rules: tags whose files some keys never see.
+
+/// Who a content rule applies to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum RuleScope {
+    /// Users and guests: everyone but staff (moderators, admins, owner).
+    Users,
+    /// Everyone but admins and the owner.
+    NonAdmins,
+    /// Guests only: people browsing the booru without signing in.
+    Guests,
+    /// These keys only, by prefix.
+    Keys { prefixes: Vec<String> },
+}
+
+/// Files carrying any of these tags (as displayed, so siblings and parents
+/// count) are invisible to the keys in scope: searches skip them, and their
+/// details, thumbnails and bytes answer not found.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ContentRule {
+    pub id: u64,
+    pub name: String,
+    pub tags: Vec<String>,
+    pub scope: RuleScope,
+}
+
+// Accounts
+
+/// The owner's (and admins') account settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct AccountSettings {
+    /// People not signed in may browse the booru (filtered by the content
+    /// rules for guests). The management API never opens to guests.
+    pub guest_browse: bool,
+    /// Anyone may sign up and is a user at once.
+    pub signup_open: bool,
+    /// Sign-ups wait for a moderator (or above) to approve them.
+    pub signup_approval: bool,
+    /// A valid invite code makes the account at once, skipping approval.
+    pub signup_invites: bool,
+    /// How long a sign-in lasts.
+    pub session_days: u32,
+}
+
+impl Default for AccountSettings {
+    fn default() -> Self {
+        Self { guest_browse: true, signup_open: false, signup_approval: true, signup_invites: true, session_days: 30 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct UserInfo {
+    pub id: u32,
+    pub name: String,
+    pub role: Role,
+    pub status: UserStatus,
+    pub source: UserSource,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub created_ms: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub last_login_ms: Option<u64>,
+    pub invite: Option<String>,
+    pub has_password: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct InviteInfo {
+    pub code: String,
+    pub created_by: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub created_ms: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub expires_ms: Option<u64>,
+    pub max_uses: Option<u32>,
+    pub uses: u32,
+    pub note: String,
+    /// Not expired and not used up.
+    pub usable: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct NewInvite {
+    /// None: unlimited.
+    pub max_uses: Option<u32>,
+    /// None: never expires.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub expires_ms: Option<u64>,
+    pub note: String,
+}
+
+/// Which groups (from a proxy header or an OpenID Connect claim) make
+/// which role. The highest match wins; nobody becomes owner this way.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct RoleMap {
+    pub admins: Vec<String>,
+    pub moderators: Vec<String>,
+    pub users: Vec<String>,
+    /// Refuse people in none of the groups above (otherwise they are users).
+    pub require_group: bool,
+}
+
+/// A reverse proxy that has already signed people in (Authelia,
+/// Authentik's forward auth, oauth2-proxy, Tailscale Serve) names them in
+/// headers. Only requests from `trusted` addresses are believed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct ProxyIdentity {
+    pub enabled: bool,
+    /// Addresses or CIDR ranges the proxy connects from.
+    pub trusted: Vec<String>,
+    pub user_header: String,
+    pub groups_header: String,
+    pub roles: RoleMap,
+}
+
+impl Default for ProxyIdentity {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            trusted: vec!["127.0.0.1".into(), "::1".into()],
+            user_header: "Remote-User".into(),
+            groups_header: "Remote-Groups".into(),
+            roles: RoleMap::default(),
+        }
+    }
+}
+
+/// Sign-in through an OpenID Connect provider (Authentik, Keycloak,
+/// Authelia, Zitadel, Google, …).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct OidcIdentity {
+    pub enabled: bool,
+    /// The provider's issuer URL (its discovery document is read from
+    /// `<issuer>/.well-known/openid-configuration`).
+    pub issuer: String,
+    pub client_id: String,
+    /// Write-only: sent empty when read; an empty value on save keeps the
+    /// stored one.
+    pub client_secret: String,
+    /// Read-only: whether a secret is stored.
+    pub has_secret: bool,
+    pub scopes: String,
+    /// Which claim names the account (`preferred_username`, `email`, …).
+    pub username_claim: String,
+    /// Which claim lists groups or roles.
+    pub groups_claim: String,
+    pub roles: RoleMap,
+    /// The sign-in button's words.
+    pub label: String,
+    /// How people reach this server (`https://hyrust.example.net`); the
+    /// provider sends them back to `<public_url>/api/v1/auth/oidc/callback`,
+    /// which is the redirect URI to register with it.
+    pub public_url: String,
+    /// How people reach the booru (`https://booru.example.net`), when it
+    /// offers single sign-on too: register `<booru_url>/auth/oidc/callback`
+    /// as a second redirect URI.
+    pub booru_url: String,
+    /// Extra CA certificates (PEM) for a provider with a private CA.
+    pub ca_pem: String,
+}
+
+impl Default for OidcIdentity {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            issuer: String::new(),
+            client_id: String::new(),
+            client_secret: String::new(),
+            has_secret: false,
+            scopes: "openid profile email groups".into(),
+            username_claim: "preferred_username".into(),
+            groups_claim: "groups".into(),
+            roles: RoleMap::default(),
+            label: "Sign in with SSO".into(),
+            public_url: String::new(),
+            booru_url: String::new(),
+            ca_pem: String::new(),
+        }
+    }
+}
+
+/// Another service allowed to push accounts and roles (`POST
+/// /accounts/sync`) with the access key whose prefix is given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SyncSource {
+    pub name: String,
+    pub key_prefix: String,
+    /// The highest role it may give (admin at most).
+    pub max_role: Role,
+}
+
+/// Where accounts may come from besides signing up here. The owner's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct IdentitySettings {
+    pub proxy: ProxyIdentity,
+    pub oidc: OidcIdentity,
+    pub sync: Vec<SyncSource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SyncUser {
+    pub name: String,
+    pub role: Role,
+    #[serde(default)]
+    pub disabled: bool,
+    /// In place of the role's permissions (capped by the source's role).
+    #[serde(default)]
+    pub permissions: Option<Vec<Permission>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SyncRequest {
+    /// The source's name as configured.
+    pub source: String,
+    pub users: Vec<SyncUser>,
+    /// Remove this source's accounts that are not in `users`.
+    #[serde(default)]
+    pub prune: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SyncReport {
+    pub created: u32,
+    pub updated: u32,
+    pub removed: u32,
+    /// Names refused, with why.
+    pub skipped: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SignupOutcome {
+    pub user: UserInfo,
+    /// Waiting for approval; signing in works once approved.
+    pub pending: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ContentRules {
+    #[serde(default)]
+    pub rules: Vec<ContentRule>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct CreateKeyBody {
+    pub name: String,
+    /// Permission names, Hydrus ids, or "all".
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    /// admin, moderator or user (the default).
+    #[serde(default)]
+    pub role: Option<Role>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct CreateKeyResponse {
+    pub access_key: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct RevokeResponse {
+    pub revoked: bool,
+}
+
+impl From<&hyrust_core::ServiceRecord> for ServiceInfo {
+    fn from(s: &hyrust_core::ServiceRecord) -> Self {
+        Self {
+            id: s.id.raw(),
+            kind: format!("{:?}", s.kind),
+            name: s.name.clone(),
+            key: hyrust_core::hash::encode_hex(&s.key),
+        }
+    }
+}
+
+// Tag lists over sets of files
+
+/// A tag with how many of the files in question carry it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TagCount {
+    pub tag: String,
+    pub count: u64,
+}
+
+/// Tags of a set of files (a page or a selection), most common first.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TagsSummaryBody {
+    pub ids: Vec<u32>,
+    /// Tag service id, key or name; omitted or "all" means all known tags.
+    pub service: Option<String>,
+    pub limit: Option<usize>,
+    /// Display tags (siblings collapsed, parents added) rather than the
+    /// tags as stored.
+    #[serde(default)]
+    pub display: bool,
+}
+
+/// The same tag edit applied to many files.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TagsBatchBody {
+    pub ids: Vec<u32>,
+    /// Tag service to write to. Defaults to "my tags".
+    pub service: Option<String>,
+    #[serde(default)]
+    pub add: Vec<String>,
+    #[serde(default)]
+    pub remove: Vec<String>,
+    /// "ai" marks the added tags as applied by a model.
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+// Background jobs
+
+/// Options shared by the import job kinds; stored as the job's params.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ImportJobParams {
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub tag_service: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub allow_deleted: bool,
+    /// Gallery jobs: the gallery url generator (name or key) and the query.
+    pub gug: Option<String>,
+    pub query: Option<String>,
+    /// Gallery jobs: stop queueing posts after this many (0 = no limit).
+    #[serde(default)]
+    pub file_limit: u32,
+    /// Service parsed tags are written to. Defaults to "downloader tags".
+    pub parsed_tag_service: Option<String>,
+    /// Subscription checks: which subscription and query this job serves.
+    pub subscription: Option<u64>,
+    pub query_index: Option<u32>,
+    /// Network route (see `NetworkSettings.routes`) every request of this
+    /// job leaves through. None: the route matched by domain, else the
+    /// default.
+    #[serde(default)]
+    pub route: Option<String>,
+}
+
+// Subscriptions
+
+/// One query of a subscription with its check state.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SubscriptionQuery {
+    pub text: String,
+    /// Shown instead of the text when set.
+    #[serde(default)]
+    pub name: String,
+    /// Extra tags for this query's files, on top of the subscription's.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Paused by the user: not checked until resumed.
+    #[serde(default)]
+    pub paused: bool,
+    /// Found nothing new for the whole death window: not checked again
+    /// until "check now" revives it.
+    #[serde(default)]
+    pub dead: bool,
+    /// Files found in the velocity window, and the window's length, from
+    /// which the automatic check period is derived.
+    #[serde(default)]
+    pub velocity_files: u32,
+    #[serde(default)]
+    pub velocity_window_secs: u64,
+    pub last_check_ms: Option<u64>,
+    pub next_check_ms: Option<u64>,
+    pub last_job_id: Option<u64>,
+    #[serde(default)]
+    pub last_new_files: u32,
+    /// When a check last added a file.
+    #[serde(default)]
+    pub last_new_file_ms: Option<u64>,
+    #[serde(default)]
+    pub last_status: String,
+    /// How many post urls this query has seen so far.
+    #[serde(default)]
+    pub seen: u64,
+}
+
+/// A finished or running check, newest first.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SubscriptionRun {
+    pub started_ms: u64,
+    pub finished_ms: Option<u64>,
+    pub query: String,
+    pub job_id: u64,
+    pub new_files: u32,
+    pub status: String,
+    /// Why a failed check failed: the job's error, or the first item's.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SubscriptionInfo {
+    pub id: u64,
+    pub name: String,
+    /// Gallery url generator name or key.
+    pub gug: String,
+    pub queries: Vec<SubscriptionQuery>,
+    pub check_period_secs: u64,
+    /// Files to take on a query's first check (0 = all).
+    pub initial_file_limit: u32,
+    /// Files to take on later checks (0 = all).
+    pub periodic_file_limit: u32,
+    pub paused: bool,
+    /// Tags and import options applied to every file.
+    pub params: ImportJobParams,
+    pub created_ms: u64,
+    pub updated_ms: u64,
+    #[serde(default)]
+    pub history: Vec<SubscriptionRun>,
+}
+
+/// Create or replace a subscription. Queries are matched to existing ones
+/// by text so their state survives edits.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SubscriptionBody {
+    pub name: String,
+    pub gug: String,
+    #[serde(default)]
+    pub queries: Vec<QueryBody>,
+    /// Seconds between checks of each query; 0 (the default) means
+    /// automatic: derived from how many files the query has been finding,
+    /// Hydrus style (see `hyrust-library/src/subscriptions.rs`).
+    #[serde(default = "default_period")]
+    pub check_period_secs: u64,
+    #[serde(default = "default_initial")]
+    pub initial_file_limit: u32,
+    #[serde(default = "default_periodic")]
+    pub periodic_file_limit: u32,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub params: ImportJobParams,
+}
+
+fn default_period() -> u64 {
+    0
+}
+
+/// One query of a subscription as the client sends it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct QueryBody {
+    pub text: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub paused: bool,
+}
+
+fn default_initial() -> u32 {
+    100
+}
+
+fn default_periodic() -> u32 {
+    100
+}
+
+/// One gallery url generator as the UI lists it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GugInfo {
+    pub key: String,
+    pub name: String,
+    pub initial_search_text: String,
+    pub example_search_text: String,
+    pub example_url: String,
+    pub functional: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DownloadersInfo {
+    pub url_classes: u32,
+    pub parsers: u32,
+    pub gugs: Vec<GugInfo>,
+}
+
+/// Import Hydrus downloader objects: the JSON text of an object, a list of
+/// objects, or a network domain manager.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ImportDownloadersBody {
+    pub json: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ImportDownloadersResponse {
+    pub imported: u32,
+    pub downloaders: DownloadersInfo,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct JobInfo {
+    pub id: u64,
+    pub kind: JobKind,
+    pub name: String,
+    pub state: JobState,
+    pub created_ms: u64,
+    pub updated_ms: u64,
+    pub total: u32,
+    pub done: u32,
+    pub skipped: u32,
+    pub failed: u32,
+    /// Files the job added to the library: what "new" means. Done items
+    /// also include gallery pages.
+    #[serde(default)]
+    pub files: u32,
+    pub error: Option<String>,
+    pub params: ImportJobParams,
+}
+
+impl From<&hyrust_core::JobRecord> for JobInfo {
+    fn from(j: &hyrust_core::JobRecord) -> Self {
+        Self {
+            id: j.id,
+            kind: j.kind,
+            name: j.name.clone(),
+            state: j.state,
+            created_ms: j.created_ms,
+            updated_ms: j.updated_ms,
+            total: j.total,
+            done: j.done,
+            skipped: j.skipped,
+            failed: j.failed,
+            files: j.files,
+            error: j.error.clone(),
+            params: serde_json::from_str(&j.params).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct JobItemInfo {
+    pub index: u32,
+    pub source: String,
+    pub status: JobItemStatus,
+    pub note: String,
+    pub file_id: Option<u32>,
+    pub attempts: u32,
+    pub updated_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct JobItemsResponse {
+    pub items: Vec<JobItemInfo>,
+    pub total: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct JobLogLineInfo {
+    pub seq: u32,
+    pub time_ms: u64,
+    pub level: LogLevel,
+    pub text: String,
+}
+
+/// Queue an import job. `urls` for `import_urls`, `paths` for `import_paths`
+/// (directories are expanded on the daemon).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct CreateJobBody {
+    pub kind: JobKind,
+    pub name: Option<String>,
+    #[serde(default)]
+    pub urls: Vec<String>,
+    #[serde(default)]
+    pub paths: Vec<PathBuf>,
+    #[serde(default, flatten)]
+    pub params: ImportJobParams,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DeletedResponse {
+    pub deleted: bool,
+}
+
+// Pages
+//
+// A page is a search with its own name and query. Pages live in the library
+// so every client (the web UI on any device, an external viewer, an agent)
+// sees the same tabs.
+
+/// The query a page shows. Mirrors `SearchRequest` without paging.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct PageQuery {
+    /// Inbox, archive or both; the terms narrow within it. None on pages
+    /// saved before scopes, which held the inbox as a system:inbox term.
+    #[serde(default)]
+    pub scope: Option<InboxScope>,
+    #[serde(default)]
+    pub terms: Vec<String>,
+    #[serde(default)]
+    pub file_domain: Option<String>,
+    #[serde(default)]
+    pub tag_domain: Option<String>,
+    #[serde(default)]
+    pub sort: String,
+    #[serde(default)]
+    pub descending: bool,
+    #[serde(default)]
+    pub seed: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct PageInfo {
+    pub id: String,
+    /// Tab position, lowest first.
+    pub position: u32,
+    /// "search", "downloader", "subscriptions", "stats", "keys", …
+    pub kind: String,
+    pub name: String,
+    pub query: PageQuery,
+    pub updated_ms: u64,
+}
+
+/// Create or replace a page.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct PageBody {
+    pub position: u32,
+    pub kind: String,
+    pub name: String,
+    #[serde(default)]
+    pub query: PageQuery,
+}
+
+/// A slice of a page's files in the page's sort.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct PageFilesResponse {
+    pub total: u64,
+    pub offset: usize,
+    pub ids: Vec<u32>,
+    pub files: Vec<FileSummary>,
+}
+
+// Events
+//
+// Every change to the library is announced on `GET /events` as it is
+// committed, so interfaces and external viewers never need to poll, copy or
+// lock anything: they read through the API and update when told to.
+
+/// What a file-level change touched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum ChangedField {
+    Tags,
+    Inbox,
+    Domain,
+    Urls,
+    Notes,
+    Ratings,
+    /// Import time changed (arranging).
+    Times,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum Change {
+    /// Files imported (new, or re-admitted after a deletion).
+    FilesAdded { ids: Vec<u32> },
+    FilesChanged { ids: Vec<u32>, field: ChangedField },
+    /// Files permanently deleted.
+    FilesPurged { ids: Vec<u32> },
+    PageChanged { id: String },
+    PageDeleted { id: String },
+    JobChanged { id: u64 },
+    SubscriptionChanged { id: u64 },
+    /// Routes, cookies, headers or the FlareSolverr address changed.
+    NetworkChanged,
+    /// The content rules or a key's role changed.
+    ContentRulesChanged,
+    /// Accounts, invites or the sign-up settings changed.
+    AccountsChanged,
+    /// Potential pairs, duplicate groups, alternates or false positives changed.
+    DuplicatesChanged,
+    /// A tag service's siblings or parents changed.
+    TagRulesChanged { service: u16 },
+    IndexRebuilt,
+    /// Something to tell the person: a toast in every open app.
+    Notice { notice: NoticeInfo },
+    /// Notices were read, dismissed or cleared.
+    NoticesChanged,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum NoticeKind {
+    #[default]
+    Info,
+    Success,
+    Warn,
+    Danger,
+}
+
+/// `POST /notices`: a notice for everyone looking at the app. `title` and
+/// `body` take the notice markup (`<b>`, `<good>`, `<warn>`, `<bad>`,
+/// `<tag>`, `<c=#hex>`, ...; see the app's RichText).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NoticeBody {
+    #[serde(default)]
+    pub kind: NoticeKind,
+    pub title: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// How long the toast stays, in ms. Absent: a short while. 0: until
+    /// dismissed.
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
+    /// A stable id replaces an earlier notice with the same id (progress).
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+/// A notice the daemon keeps (`GET /notices`, newest first) until it is
+/// dismissed or pushed out by newer ones.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NoticeInfo {
+    #[serde(default)]
+    pub id: u64,
+    pub kind: NoticeKind,
+    pub title: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// How long the toast stays: absent a short while, 0 until dismissed.
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
+    /// Who raised it: the key's name, or the client it announced.
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub at_ms: u64,
+    /// Seen in the panel (or its toast dismissed).
+    #[serde(default)]
+    pub read: bool,
+    /// The job it reports on, for an "open" action.
+    #[serde(default)]
+    pub job: Option<u64>,
+    /// The caller's stable key, so a later notice replaces this one.
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+/// `POST /notices/read`: these ids, or all of them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NoticesReadBody {
+    #[serde(default)]
+    pub ids: Vec<u64>,
+    #[serde(default)]
+    pub all: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct LibraryEvent {
+    /// Increases by one per event while the daemon runs.
+    pub seq: u64,
+    pub at_ms: u64,
+    /// The `client` the request that caused the change identified itself
+    /// with, so a client can skip echoes of its own writes.
+    #[serde(default)]
+    pub client: Option<String>,
+    pub change: Change,
+}
+
+// Activity
+//
+// Time series for the statistics page: what happened per day over a
+// window, and how the library grew month by month since the first import.
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TimelineSeries {
+    pub name: String,
+    pub values: Vec<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GrowthPoint {
+    /// First millisecond of the month (UTC).
+    pub month_ms: u64,
+    pub imported: u64,
+    /// Files imported up to and including this month.
+    pub cumulative: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct BytesByKind {
+    pub name: String,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct LibraryActivity {
+    /// Start of the first daily bucket (UTC midnight), ms.
+    pub from_ms: u64,
+    pub bucket_ms: u64,
+    pub days: u32,
+    /// Daily series: imported, trashed, purged, tag_events.
+    pub daily: Vec<TimelineSeries>,
+    pub growth: Vec<GrowthPoint>,
+    pub bytes_total: u64,
+    pub bytes_by_kind: Vec<BytesByKind>,
+    pub largest_file_bytes: u64,
+    pub oldest_import_ms: Option<u64>,
+    pub newest_import_ms: Option<u64>,
+    pub files_with_urls: u64,
+    pub files_with_notes: u64,
+    pub ratings: u64,
+    pub deletions: u64,
+    pub duplicate_groups: u64,
+    pub subscriptions: u64,
+    pub jobs: u64,
+    pub pages: u64,
+}
+
+// Arranging
+//
+// Moving files in the newest-first order edits their import times, so the
+// new order holds in every view and every viewer that reads the library.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum Place {
+    /// Immediately newer than the anchor.
+    Newer,
+    /// Immediately older than the anchor.
+    Older,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ArrangeBody {
+    /// The files to move, newest first; they keep this relative order.
+    pub ids: Vec<u32>,
+    /// The file they are placed next to.
+    pub anchor: u32,
+    pub place: Place,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FileTime {
+    pub id: u32,
+    pub import_time_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ArrangeResponse {
+    /// Every file whose import time changed, the moved ones and any
+    /// neighbours nudged to make room.
+    pub times: Vec<FileTime>,
+}
+
+// Network: routes (which proxy requests leave through), per-domain cookies
+// and headers, and the challenge solver. Stored in the library so the
+// interface can manage them; the daemon applies changes without a restart.
+
+/// A named way out: a proxy and the domains it serves. Hyrust on the host
+/// reaches a gluetun container at a published port
+/// (`http://127.0.0.1:8889`); Hyrust in a container on the same Docker
+/// network reaches it by name (`http://vpn-proxy:8888`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NetworkRoute {
+    pub name: String,
+    /// `http://`, `https://`, `socks5://` or `socks5h://` proxy url, with
+    /// credentials in the url if the proxy needs them. Empty: direct.
+    pub proxy: String,
+    /// Domains this route serves by default; subdomains match. Empty: only
+    /// jobs that name the route use it.
+    #[serde(default)]
+    pub domains: Vec<String>,
+    /// Shown in the interface, e.g. "vpn-proxy, an exit in another country".
+    #[serde(default)]
+    pub note: String,
+    /// The proxy url FlareSolverr should use to reach the same exit, when
+    /// it differs from `proxy` (FlareSolverr runs in its own container, so
+    /// `http://vpn-proxy:8888` where Hyrust on the host uses a published
+    /// port). Empty: same as `proxy`.
+    #[serde(default)]
+    pub solver_proxy: String,
+    /// ISO country code the route's exit must be in (`JP`). Checked by a
+    /// geolocation lookup before a job starts and every few minutes
+    /// after; a mismatch fails the job instead of downloading from the
+    /// wrong place. For a desktop VPN app (no proxy, the whole machine is
+    /// tunnelled) this is the guard against the VPN being off. Empty: no
+    /// check.
+    #[serde(default)]
+    pub expect_country: String,
+}
+
+/// How hard a domain may be hit. Built-in defaults keep pixiv and fanbox
+/// slow; the settings can add or override domains.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DomainLimit {
+    pub domain: String,
+    /// Minimum gap between request starts to the domain.
+    pub min_delay_ms: u64,
+    /// Requests in flight at once.
+    pub concurrency: u32,
+    /// Bytes the domain may send in a rolling day; None for the general
+    /// setting.
+    #[serde(default)]
+    pub bytes_per_day: Option<u64>,
+}
+
+/// What a bandwidth context has used over the last day.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct BandwidthUsage {
+    /// `global`, `domain:<host>` or `subscription:<id>`.
+    pub context: String,
+    pub requests: u64,
+    pub bytes: u64,
+    /// The caps that apply, when there are any.
+    pub max_requests: Option<u64>,
+    pub max_bytes: Option<u64>,
+}
+
+/// A query parameter added to every request to a domain (and its
+/// subdomains): how an API key travels when a site wants it in the url,
+/// as rule34.xxx does (`api_key` and `user_id` for `api.rule34.xxx`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DomainParam {
+    pub domain: String,
+    pub name: String,
+    pub value: String,
+}
+
+/// A header sent with every request to a domain (and its subdomains).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DomainHeader {
+    pub domain: String,
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NetworkSettings {
+    #[serde(default)]
+    pub routes: Vec<NetworkRoute>,
+    /// Route for domains no route lists. Empty: direct, or the proxy in
+    /// `hyrust.toml` if one is set there.
+    #[serde(default)]
+    pub default_route: String,
+    /// FlareSolverr base url, e.g. `http://flaresolverr:8191`. Empty: off.
+    #[serde(default)]
+    pub flaresolverr_url: String,
+    #[serde(default)]
+    pub headers: Vec<DomainHeader>,
+    /// Per-domain rate limits on top of the built-in ones.
+    #[serde(default)]
+    pub limits: Vec<DomainLimit>,
+    /// Per-domain query parameters (API keys in the url).
+    #[serde(default)]
+    pub params: Vec<DomainParam>,
+}
+
+/// A cookie for a domain, as a browser or the companion extension sends
+/// it. `value` is write-only in the API: listings mask it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DomainCookie {
+    /// Host or domain, with or without a leading dot: `.pixiv.net`.
+    pub domain: String,
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default = "root_path")]
+    pub path: String,
+    /// Unix ms; None for a session cookie.
+    #[serde(default)]
+    pub expires_ms: Option<u64>,
+    #[serde(default)]
+    pub secure: bool,
+    #[serde(default)]
+    pub http_only: bool,
+    /// When Hyrust received it.
+    #[serde(default)]
+    pub updated_ms: u64,
+}
+
+fn root_path() -> String {
+    "/".into()
+}
+
+/// `POST /network/cookies`: add or replace cookies. With `replace_domains`,
+/// every existing cookie on the domains mentioned is dropped first, which
+/// is what a browser extension sending a fresh snapshot wants.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct CookiesBody {
+    pub cookies: Vec<DomainCookie>,
+    #[serde(default)]
+    pub replace_domains: bool,
+}
+
+/// `GET /network`: settings plus what the daemon is actually using.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NetworkInfo {
+    pub settings: NetworkSettings,
+    /// Cookies with values masked.
+    pub cookies: Vec<DomainCookie>,
+    /// The `[network] proxy` from `hyrust.toml`, used when no route applies.
+    pub config_proxy: Option<String>,
+    pub user_agent: String,
+    /// Hosts whose Cloudflare challenge FlareSolverr passed since the daemon
+    /// started (or since the settings last changed).
+    #[serde(default)]
+    pub solved_hosts: Vec<SolvedHost>,
+    /// The built-in rate limits, for the settings page to show.
+    #[serde(default)]
+    pub builtin_limits: Vec<DomainLimit>,
+    /// The daemon's general politeness: gap and concurrency per host when
+    /// no limit applies.
+    #[serde(default)]
+    pub default_limit: DomainLimit,
+    /// Bytes everything together may fetch in a rolling day.
+    #[serde(default)]
+    pub global_bytes_per_day: u64,
+    /// What one subscription may use in a rolling day.
+    #[serde(default)]
+    pub subscription_requests_per_day: u64,
+    #[serde(default)]
+    pub subscription_bytes_per_day: u64,
+    /// Contexts with traffic in the last day.
+    #[serde(default)]
+    pub usage: Vec<BandwidthUsage>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SolvedHost {
+    pub host: String,
+    pub age_secs: u64,
+}
+
+/// `POST /network/routes/{name}/test`: what the world sees from a route.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct RouteTest {
+    pub route: String,
+    pub ok: bool,
+    pub ip: Option<String>,
+    pub country: Option<String>,
+    pub city: Option<String>,
+    pub elapsed_ms: u64,
+    pub error: Option<String>,
+}
+
+/// `POST /network/solver/test`: FlareSolverr's own health answer.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SolverTest {
+    pub ok: bool,
+    pub version: Option<String>,
+    pub elapsed_ms: u64,
+    pub error: Option<String>,
+}

@@ -1,0 +1,6 @@
+/target
+/.idea/
+/apps/web/node_modules
+/apps/web/dist
+*.redb
+*.log

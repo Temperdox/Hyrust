@@ -1,0 +1,24 @@
+[package]
+name = "hyrust-downloader"
+description = "Hydrus-compatible downloader definitions: URL classes, gallery URL generators, page parsers and string processing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hyrust-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+regex = { workspace = true }
+scraper = { workspace = true }
+ego-tree = "0.11"
+html-escape = { workspace = true }
+jiff = { workspace = true }
+base64 = { workspace = true }
+percent-encoding = { workspace = true }
+url = { workspace = true }
+md-5 = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }

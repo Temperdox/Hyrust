@@ -1,0 +1,3 @@
+# Hyrust is a private library: nothing here is for search engines.
+User-agent: *
+Disallow: /api/

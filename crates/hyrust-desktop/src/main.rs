@@ -1,0 +1,431 @@
+//! Hyrust for desktops. Starts the daemon (the library, the management app
+//! and the booru) and sits in the system tray, so someone who installed
+//! Hyrust never has to open a terminal. Right-click the icon for:
+//!
+//! * open Hyrust (the management app) or the booru in the browser;
+//! * stop or start the booru, or Hyrust (the management app and its APIs),
+//!   each on its own;
+//! * quit, which stops both.
+//!
+//! The daemon runs as a child process with `--control-stdin`; the menu
+//! sends it commands and reads back which listeners are up. If this app
+//! goes away, the daemon's stdin closes and it shuts down too.
+//!
+//! Settings live in `desktop.toml` in the data folder (`%APPDATA%\Hyrust`,
+//! `~/Library/Application Support/Hyrust`, `~/.local/share/hyrust`),
+//! written with the defaults on first run: the library beside it, and
+//! everything on this computer only (127.0.0.1), where no sign-in is
+//! needed. Set `host = "0.0.0.0"` to reach it from other devices; then the
+//! daemon asks for keys and accounts, and the first run writes an admin key
+//! to `admin-key.txt`.
+//!
+//! Servers do not use this: run `hyrustd` directly (see the README).
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIconBuilder};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    /// Where the library lives.
+    library: PathBuf,
+    /// 127.0.0.1: this computer only, no sign-in. 0.0.0.0: other devices
+    /// too, with keys and accounts.
+    host: String,
+    api_port: u16,
+    booru_port: u16,
+    hydrus_port: u16,
+    /// Start the booru with Hyrust.
+    booru: bool,
+}
+
+impl Settings {
+    fn defaults(data: &Path) -> Self {
+        Self { library: data.join("library"), host: "127.0.0.1".into(), api_port: 8787, booru_port: 8872, hydrus_port: 45869, booru: true }
+    }
+
+    fn loopback(&self) -> bool {
+        self.host.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(self.host == "localhost")
+    }
+
+    /// The address a browser on this computer uses.
+    fn local_host(&self) -> &str {
+        if self.host == "0.0.0.0" || self.host == "::" { "127.0.0.1" } else { &self.host }
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self::defaults(&data_dir())
+    }
+}
+
+fn data_dir() -> PathBuf {
+    let home = || std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(home).join("Hyrust")
+    } else if cfg!(target_os = "macos") {
+        home().join("Library/Application Support/Hyrust")
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share")).join("hyrust")
+    }
+}
+
+fn load_settings(data: &Path) -> Result<Settings> {
+    let path = data.join("desktop.toml");
+    if path.exists() {
+        let text = std::fs::read_to_string(&path)?;
+        return toml::from_str(&text).with_context(|| format!("reading {}", path.display()));
+    }
+    let s = Settings::defaults(data);
+    let text = format!(
+        "# Hyrust desktop settings. Restart Hyrust after changing them.\n\
+         # host = \"127.0.0.1\" keeps everything on this computer, with no sign-in.\n\
+         # host = \"0.0.0.0\" lets other devices in; then keys and accounts are needed.\n{}",
+        toml::to_string_pretty(&s)?
+    );
+    std::fs::write(&path, text)?;
+    Ok(s)
+}
+
+/// Which listeners the daemon says are up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Up {
+    hyrust: bool,
+    booru: bool,
+}
+
+fn parse_state(line: &str) -> Option<Up> {
+    let rest = line.trim().strip_prefix("state ")?;
+    let mut up = Up::default();
+    for kv in rest.split_whitespace() {
+        match kv {
+            "hyrust=on" => up.hyrust = true,
+            "booru=on" => up.booru = true,
+            _ => {}
+        }
+    }
+    Some(up)
+}
+
+struct Daemon {
+    child: Child,
+    stdin: ChildStdin,
+    up: Arc<Mutex<Option<Up>>>,
+}
+
+impl Daemon {
+    fn start(s: &Settings, data: &Path) -> Result<Self> {
+        let dir = std::env::current_exe()?.parent().map(Path::to_path_buf).unwrap_or_default();
+        let exe = dir.join(format!("hyrustd{}", std::env::consts::EXE_SUFFIX));
+        if !exe.exists() {
+            bail!("{} is missing; reinstall Hyrust", exe.display());
+        }
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(data.join("hyrustd.log"))?;
+        let key_file = data.join("admin-key.txt");
+        let mut cmd = Command::new(&exe);
+        cmd.arg("--root")
+            .arg(&s.library)
+            .arg("--init")
+            .args(["--bind", &format!("{}:{}", s.host, s.api_port)])
+            .args(["--hydrus-bind", &format!("{}:{}", s.host, s.hydrus_port)])
+            .args(["--booru-bind", &format!("{}:{}", s.host, s.booru_port)])
+            .arg("--control-stdin");
+        // beside the exe (Windows, Linux) or in the app bundle's Resources (macOS)
+        if let Some(web) = [dir.join("web"), dir.join("../Resources/web")].into_iter().find(|w| w.join("index.html").exists()) {
+            cmd.arg("--web-dir").arg(&web);
+        }
+        if !s.booru {
+            cmd.arg("--no-booru");
+        }
+        if s.loopback() {
+            // Only this computer can connect: no keys or sign-in needed.
+            cmd.arg("--no-auth");
+        } else if !key_file.exists() {
+            // Reachable from other devices: make the first admin key once.
+            cmd.args(["--create-key", "desktop"]);
+        }
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd.spawn().with_context(|| format!("starting {}", exe.display()))?;
+        let stdin = child.stdin.take().context("no stdin")?;
+        let stdout = child.stdout.take().context("no stdout")?;
+        let up = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&up);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
+                if let Some(u) = parse_state(&line) {
+                    *seen.lock().expect("state lock") = Some(u);
+                } else if line.len() == 64 && line.bytes().all(|b| b.is_ascii_hexdigit()) && !key_file.exists() {
+                    // --create-key prints the new key once; keep it for the owner.
+                    let _ = std::fs::write(&key_file, format!("{line}\n"));
+                }
+            }
+            // stdout closed: the daemon has exited
+            *seen.lock().expect("state lock") = Some(Up::default());
+        });
+        Ok(Self { child, stdin, up })
+    }
+
+    fn send(&mut self, command: &str) {
+        let _ = writeln!(self.stdin, "{command}");
+        let _ = self.stdin.flush();
+    }
+
+    fn up(&self) -> Option<Up> {
+        *self.up.lock().expect("state lock")
+    }
+
+    fn running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Ask it to stop, and make sure it has after a while.
+    fn quit(mut self) {
+        self.send("quit");
+        drop(self.stdin);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = self.child.kill();
+    }
+}
+
+fn open_url(url: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide = |s: &str| std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let (verb, target) = (wide("open"), wide(url));
+        // SAFETY: both strings are NUL-terminated UTF-16 that outlive the call.
+        unsafe {
+            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+            );
+        }
+    }
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = Command::new("xdg-open").arg(url).spawn();
+}
+
+/// The tray icon, drawn here: a rounded pink square with a white "H".
+fn icon() -> Icon {
+    const N: u32 = 32;
+    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
+    let r = 7.0f32;
+    for y in 0..N {
+        for x in 0..N {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            // distance outside the rounded square, for a soft edge
+            let dx = (r - fx).max(fx - (N as f32 - r)).max(0.0);
+            let dy = (r - fy).max(fy - (N as f32 - r)).max(0.0);
+            let out = (dx * dx + dy * dy).sqrt() - r;
+            let alpha = (0.5 - out).clamp(0.0, 1.0);
+            let h = (8..=12).contains(&x) || (19..=23).contains(&x);
+            let bar = (14..=17).contains(&y) && (8..=23).contains(&x);
+            let stem = h && (7..=24).contains(&y);
+            let (cr, cg, cb) = if stem || bar { (255, 255, 255) } else { (255, 79, 147) };
+            rgba.extend_from_slice(&[cr, cg, cb, (alpha * 255.0) as u8]);
+        }
+    }
+    Icon::from_rgba(rgba, N, N).expect("a 32x32 icon")
+}
+
+/// Let the platform's events through for up to `wait`: the tray's menu
+/// clicks arrive this way. On Linux the tray runs on its own thread.
+fn pump(wait: Duration) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, TranslateMessage,
+        };
+        // SAFETY: plain Win32 message pumping on this thread with a local MSG.
+        unsafe {
+            MsgWaitForMultipleObjects(0, std::ptr::null(), 0, wait.as_millis() as u32, QS_ALLINPUT);
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    mac::pump(wait);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    std::thread::sleep(wait);
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::time::Duration;
+
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask};
+    use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
+
+    /// A menu-bar app: no Dock icon, and the run loop going before the
+    /// tray icon is made, as AppKit wants.
+    pub fn init() {
+        let mtm = MainThreadMarker::new().expect("the main thread");
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        app.finishLaunching();
+        pump(Duration::from_millis(10));
+    }
+
+    pub fn pump(wait: Duration) {
+        let mtm = MainThreadMarker::new().expect("the main thread");
+        let app = NSApplication::sharedApplication(mtm);
+        let mut until = NSDate::dateWithTimeIntervalSinceNow(wait.as_secs_f64());
+        // SAFETY: AppKit event dispatch on the main thread, as NSApplication::run does.
+        unsafe {
+            while let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), NSDefaultRunLoopMode, true) {
+                app.sendEvent(&event);
+                until = NSDate::distantPast();
+            }
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    let data = data_dir();
+    std::fs::create_dir_all(&data)?;
+    let settings = load_settings(&data)?;
+    std::fs::create_dir_all(&settings.library)?;
+    #[cfg(target_os = "macos")]
+    mac::init();
+
+    let mut daemon = Daemon::start(&settings, &data)?;
+    let host = settings.local_host().to_string();
+    let scheme = "http";
+    let manage_url = format!("{scheme}://{host}:{}/", settings.api_port);
+    let booru_url = format!("{scheme}://{host}:{}/", settings.booru_port);
+
+    let open_hyrust = MenuItem::new("Open Hyrust", true, None);
+    let open_booru = MenuItem::new("Open booru", settings.booru, None);
+    let toggle_booru = MenuItem::new("Stop booru", true, None);
+    let toggle_hyrust = MenuItem::new("Stop Hyrust", true, None);
+    let quit = MenuItem::new("Quit (stop both)", true, None);
+    let menu = Menu::new();
+    menu.append_items(&[
+        &open_hyrust,
+        &open_booru,
+        &PredefinedMenuItem::separator(),
+        &toggle_booru,
+        &toggle_hyrust,
+        &PredefinedMenuItem::separator(),
+        &quit,
+    ])?;
+    let tray = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Hyrust: starting").with_icon(icon()).build()?;
+
+    let mut shown: Option<Up> = None;
+    let mut started = Instant::now();
+    let mut restarts = 0u32;
+    loop {
+        pump(Duration::from_millis(50));
+        while let Ok(ev) = MenuEvent::receiver().try_recv() {
+            let up = daemon.up().unwrap_or_default();
+            if ev.id == open_hyrust.id() {
+                if !up.hyrust {
+                    daemon.send("start hyrust");
+                }
+                open_url(&manage_url);
+            } else if ev.id == open_booru.id() {
+                if !up.booru {
+                    daemon.send("start booru");
+                }
+                open_url(&booru_url);
+            } else if ev.id == toggle_booru.id() {
+                daemon.send(if up.booru { "stop booru" } else { "start booru" });
+            } else if ev.id == toggle_hyrust.id() {
+                if !daemon.running() {
+                    // gave up restarting it: try again now
+                    daemon = Daemon::start(&settings, &data)?;
+                    (started, restarts) = (Instant::now(), 0);
+                } else {
+                    daemon.send(if up.hyrust { "stop hyrust" } else { "start hyrust" });
+                }
+            } else if ev.id == quit.id() {
+                drop(tray);
+                daemon.quit();
+                return Ok(());
+            }
+        }
+        // The daemon died (a crash, or another copy holds the library):
+        // start it again a few times, then leave it to the menu (its log is
+        // hyrustd.log in the data folder).
+        if !daemon.running() && restarts < 3 && started.elapsed() > Duration::from_secs(5) {
+            daemon = Daemon::start(&settings, &data)?;
+            started = Instant::now();
+            restarts += 1;
+        }
+        let up = daemon.up();
+        if up != shown && up.is_some() {
+            let u = up.unwrap_or_default();
+            toggle_booru.set_text(if u.booru { "Stop booru" } else { "Start booru" });
+            toggle_hyrust.set_text(if u.hyrust { "Stop Hyrust" } else { "Start Hyrust" });
+            let tip = match (u.hyrust, u.booru) {
+                (true, true) => "Hyrust: running, booru on",
+                (true, false) => "Hyrust: running, booru off",
+                (false, true) => "Hyrust: stopped, booru on",
+                (false, false) => "Hyrust: stopped",
+            };
+            let _ = tray.set_tooltip(Some(tip));
+            shown = up;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_lines() {
+        assert_eq!(parse_state("state hyrust=on booru=off"), Some(Up { hyrust: true, booru: false }));
+        assert_eq!(parse_state("state hyrust=off booru=on\n"), Some(Up { hyrust: false, booru: true }));
+        assert_eq!(parse_state("something else"), None);
+    }
+
+    #[test]
+    fn settings_round_trip_and_loopback() {
+        let s = Settings::defaults(Path::new("/data"));
+        assert!(s.loopback());
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.api_port, 8787);
+        let lan = Settings { host: "0.0.0.0".into(), ..s };
+        assert!(!lan.loopback());
+        assert_eq!(lan.local_host(), "127.0.0.1");
+    }
+
+    #[test]
+    fn the_icon_is_32_square() {
+        let _ = icon();
+    }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "hyrust-store"
+description = "Canonical redb-backed store for Hyrust: files, tags, services, mappings log, and derived bitmaps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hyrust-core = { workspace = true }
+redb = { workspace = true }
+roaring = { workspace = true }
+postcard = { workspace = true }
+serde_json = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+rand = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

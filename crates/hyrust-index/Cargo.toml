@@ -1,0 +1,17 @@
+[package]
+name = "hyrust-index"
+description = "Search and autocomplete over the Hyrust store: bitmap algebra, FST tag lookup, query parsing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hyrust-core = { workspace = true }
+hyrust-store = { workspace = true }
+roaring = { workspace = true }
+fst = { workspace = true }
+parking_lot = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

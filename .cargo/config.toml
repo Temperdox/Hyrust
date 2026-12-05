@@ -1,0 +1,10 @@
+# Cross-compile the headless tools for a Linux NAS from any host without a C
+# toolchain: rustc's bundled lld plus the self-contained musl CRT objects.
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=ld.lld", "-C", "link-self-contained=yes", "-C", "target-feature=+crt-static"]
+
+[env]
+# ts-rs output for `cargo test -p hyrust-api-types --features ts`
+TS_RS_EXPORT_DIR = { value = "apps/web/src/api/bindings", relative = true }
+TS_RS_LARGE_INT = "number"

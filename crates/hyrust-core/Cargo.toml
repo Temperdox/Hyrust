@@ -1,0 +1,15 @@
+[package]
+name = "hyrust-core"
+description = "Domain types for Hyrust: hashes, tags, mime types, file store layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# TypeScript bindings for the API types (ts-rs derives).
+ts = ["dep:ts-rs"]
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+ts-rs = { workspace = true, optional = true }

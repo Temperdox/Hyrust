@@ -1,0 +1,10 @@
+[package]
+name = "hyrust-sqlite"
+description = "Minimal read-only SQLite file reader in pure Rust: full table scans over rowid and WITHOUT ROWID tables"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+memmap2 = { workspace = true }
+thiserror = { workspace = true }

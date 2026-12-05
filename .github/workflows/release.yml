@@ -1,0 +1,176 @@
+# Builds Hyrust for Windows, macOS and Linux and, for a version tag (v1.2.3),
+# publishes a GitHub release with:
+#   - hyrust-<v>-windows-x64-setup.exe   installer (tray app + daemon + CLI + MCP + web app)
+#   - hyrust-<v>-windows-x64.zip         the same, unpacked
+#   - hyrust-<v>-macos-universal.dmg     Hyrust.app (Apple silicon and Intel)
+#   - hyrust-<v>-linux-x64-desktop.tar.gz  tray app and the rest, with install-desktop.sh
+#   - hyrust-<v>-linux-x64-server.tar.gz   static daemon, CLI and MCP server only
+# The desktop builds start the booru with the daemon from the tray app; the
+# server archive starts nothing by itself (see "Install on a server" in the
+# README). Only GitHub's own actions are used; the release is made with the
+# gh CLI the runners carry.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Build the management app
+        working-directory: apps/web
+        run: |
+          npm ci
+          npx tsc --noEmit -p .
+          BUILD_ID="${GITHUB_REF_NAME}-${GITHUB_SHA::7}" npx vite build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: apps/web/dist
+
+  windows:
+    needs: web
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web-dist
+      - name: Toolchain
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Build
+        run: cargo build --release --locked -p hyrustd -p hyrust-cli -p hyrust-mcp -p hyrust-desktop
+      - name: Version
+        id: v
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"; else echo "version=0.0.0-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"; fi
+      - name: Stage
+        shell: bash
+        run: |
+          mkdir -p dist/windows
+          cp target/release/{hyrust-desktop,hyrustd,hyrust,hyrust-mcp}.exe dist/windows/
+          cp -r web-dist dist/windows/web
+          cp README.md dist/windows/
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\iscc.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc "/DAppVersion=${{ steps.v.outputs.version }}" "/DSourceDir=$PWD\dist\windows" packaging\windows\hyrust.iss
+          Compress-Archive -Path dist\windows\* -DestinationPath "dist\hyrust-${{ steps.v.outputs.version }}-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*.exe
+            dist/*.zip
+
+  macos:
+    needs: web
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web-dist
+      - name: Toolchain
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build (Apple silicon and Intel)
+        run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$t" -p hyrustd -p hyrust-cli -p hyrust-mcp -p hyrust-desktop
+          done
+      - name: Hyrust.app and the disk image
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.0-${GITHUB_SHA::7}"; fi
+          app=dist/Hyrust.app
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          for b in hyrust-desktop hyrustd hyrust hyrust-mcp; do
+            lipo -create -output "$app/Contents/MacOS/$b" \
+              "target/aarch64-apple-darwin/release/$b" "target/x86_64-apple-darwin/release/$b"
+          done
+          cp -r web-dist "$app/Contents/Resources/web"
+          sed "s/__VERSION__/$v/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          # ad-hoc signature: Apple silicon will not run unsigned code at all
+          codesign --force --deep --sign - "$app"
+          ln -s /Applications dist/Applications
+          hdiutil create -volname Hyrust -srcfolder dist -ov -format UDZO "hyrust-$v-macos-universal.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: "*.dmg"
+
+  linux:
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web-dist
+      - name: Toolchain
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add x86_64-unknown-linux-musl
+      - name: Build
+        run: |
+          # the desktop build links the system C library (the tray talks D-Bus in pure Rust)
+          cargo build --release --locked -p hyrustd -p hyrust-cli -p hyrust-mcp -p hyrust-desktop
+          # the server build is static (musl, rust-lld; see .cargo/config.toml)
+          cargo build --release --locked --target x86_64-unknown-linux-musl -p hyrustd -p hyrust-cli -p hyrust-mcp
+      - name: Archives
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.0-${GITHUB_SHA::7}"; fi
+          d="hyrust-$v-linux-x64-desktop"
+          mkdir -p "dist/$d"
+          cp target/release/{hyrust-desktop,hyrustd,hyrust,hyrust-mcp} "dist/$d/"
+          cp -r web-dist "dist/$d/web"
+          cp packaging/linux/hyrust.desktop packaging/linux/install-desktop.sh README.md "dist/$d/"
+          chmod +x "dist/$d/install-desktop.sh"
+          s="hyrust-$v-linux-x64-server"
+          mkdir -p "dist/$s"
+          cp target/x86_64-unknown-linux-musl/release/{hyrustd,hyrust,hyrust-mcp} "dist/$s/"
+          cp -r web-dist "dist/$s/web"
+          cp README.md "dist/$s/"
+          tar -C dist -czf "$d.tar.gz" "$d"
+          tar -C dist -czf "$s.tar.gz" "$s"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: "*.tar.gz"
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Hyrust ${GITHUB_REF_NAME#v}" --generate-notes \
+            out/windows/* out/macos/* out/linux/*

@@ -1,0 +1,458 @@
+/* Controls: the one look for buttons, text fields, dropdowns, text areas,
+   checkboxes, sliders and rows of them. Every page uses these as they are;
+   a page sizes and places a control but does not restyle it.
+
+   Buttons, fields and dropdowns are all pills of the same height (the same
+   font, line height, padding and border), so a row that mixes them lines
+   up. Text areas share the colours with smaller corners. Colours come from
+   the theme tokens in styles.css. */
+
+/* buttons */
+
+button {
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  padding: 6px 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.2;
+  transition: background 0.12s, border-color 0.12s, box-shadow 0.12s, color 0.12s;
+}
+
+button:hover:not(:disabled) {
+  background: var(--card-hover);
+  border-color: var(--line-strong);
+}
+
+button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+button.primary,
+button.primary:hover:not(:disabled) {
+  background: var(--primary-bg);
+  border-color: var(--primary-bg);
+  color: var(--primary-fg);
+}
+
+button.primary:hover:not(:disabled) {
+  filter: brightness(1.15);
+}
+
+/* Small is smaller text, not a shorter button: every pill in a row of
+   controls has the same height. */
+button.small {
+  min-height: var(--control-h);
+  padding: 4px 12px;
+  font-size: 12px;
+}
+
+button.link,
+button.link:hover:not(:disabled) {
+  background: none;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+button.link:hover:not(:disabled) {
+  color: var(--text);
+}
+
+button.danger {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: var(--card);
+}
+
+button.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+
+/* a pressed toggle keeps its colours under the pointer */
+button.on,
+button.on:hover:not(:disabled) {
+  background: var(--accent-grad);
+  border-color: transparent;
+  color: #fff;
+}
+
+button.on:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+/* segmented control (Segmented.tsx) */
+
+.seg {
+  position: relative;
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card-soft);
+}
+
+.seg-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  border-radius: 999px;
+  background: var(--text);
+  transition: transform 0.22s cubic-bezier(0.2, 0.7, 0.2, 1), width 0.22s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.seg button {
+  position: relative;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  padding: 2px 10px;
+  font-size: 12px;
+  line-height: 1.3;
+  transition: color 0.2s;
+}
+
+.seg button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--text);
+}
+
+/* the chosen option sits on the thumb, which is drawn in the text colour,
+   so its text is the card colour, hovered or not */
+.seg button.on,
+.seg button.on:hover:not(:disabled) {
+  background: transparent;
+  color: var(--card);
+  filter: none;
+}
+
+/* text fields and dropdowns */
+
+:root {
+  /* a button's height at the body font: fields and dropdowns match it */
+  --control-h: 30px;
+}
+
+input,
+select {
+  height: var(--control-h);
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  line-height: 1.2;
+  color: var(--text);
+  background-color: var(--card-soft);
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  padding: 6px 12px;
+  min-width: 0;
+  transition: box-shadow 0.12s, border-color 0.12s, background-color 0.12s;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  background-color: var(--card);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+input:disabled,
+select:disabled,
+textarea:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Numbers without the browser's stepper: its square buttons poke out of a
+   pill. The arrow keys and the wheel still step. */
+input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* Dropdowns draw their own chevron: the browser's arrow has a square hover
+   box that sticks out of the rounded border. */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 32px;
+  cursor: pointer;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position:
+    calc(100% - 18px) 55%,
+    calc(100% - 13px) 55%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  text-overflow: ellipsis;
+}
+
+select:hover:not(:disabled),
+select:focus {
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--text) 50%),
+    linear-gradient(135deg, var(--text) 50%, transparent 50%);
+}
+
+select option {
+  color: var(--text);
+  background: var(--card);
+}
+
+textarea {
+  height: auto;
+  display: block;
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+/* checkboxes: drawn here, not by the browser, so they match the pills */
+
+input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  /* fields may shrink (min-width: 0 above); a checkbox stays square */
+  min-width: 18px;
+  min-height: 18px;
+  margin: 0;
+  padding: 0;
+  flex-shrink: 0;
+  display: inline-grid;
+  place-content: center;
+  vertical-align: middle;
+  border: 2px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--card-soft);
+  cursor: pointer;
+  transition:
+    background 0.12s,
+    border-color 0.12s,
+    box-shadow 0.12s;
+}
+
+input[type="checkbox"]::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  transform: scale(0);
+  transition: transform 0.12s ease-out;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+  background: #fff;
+}
+
+input[type="checkbox"]:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+input[type="checkbox"]:checked::before {
+  transform: scale(1);
+}
+
+input[type="checkbox"]:focus,
+input[type="checkbox"]:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+input[type="checkbox"]:focus-visible {
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+input[type="checkbox"]:focus:not(:checked) {
+  background: var(--card-soft);
+}
+
+/* Sliders: a thin rounded track filled in the accent up to a round thumb.
+   Chrome cannot fill the track by itself, so Slider.tsx sets --fill. */
+
+input[type="range"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 180px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+input[type="range"]:focus {
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background:
+    linear-gradient(var(--accent), var(--accent)) 0 / var(--fill, 0%) 100% no-repeat,
+    var(--line-strong);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: var(--card);
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  transition: box-shadow 0.12s, transform 0.12s;
+}
+
+input[type="range"]::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line-strong);
+}
+
+input[type="range"]::-moz-range-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--card);
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+input[type="range"]:hover::-webkit-slider-thumb {
+  transform: scale(1.1);
+}
+
+input[type="range"]:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px var(--accent-ring);
+}
+
+input[type="range"]:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 4px var(--accent-ring);
+}
+
+/* labels */
+
+label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+label.inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* A row of controls side by side, wrapping when narrow. (The thumbnail
+   grid's rows are `.rows > .row`, a grid of their own.) */
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A box inside a card for one part of it: a head strip with the part's
+   name and its buttons, a line, then the part's rows. The border keeps a
+   button with what it acts on, however wide the card. */
+.sub-box {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--card-soft) 45%, transparent);
+  min-width: 0;
+}
+
+.sub-box-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 8px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+}
+
+.sub-box-head .count {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.sub-box-body {
+  display: grid;
+  gap: 6px;
+  padding: 10px 14px;
+}
+
+/* Forms of one field per line: the names in a column of their own so
+   every control starts at the same place. */
+.form-rows {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.form-rows > label.inline {
+  display: contents;
+}
+
+.form-rows .field-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--muted);
+}

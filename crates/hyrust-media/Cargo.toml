@@ -1,0 +1,30 @@
+[package]
+name = "hyrust-media"
+description = "Media handling for Hyrust: multi-hashing, type sniffing, image probing, thumbnails"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["webp"]
+# Lossy WebP thumbnails through `webp-lossy`: pure safe Rust, MIT OR Apache-2.0.
+# Pinned to an exact version because the crate is very new; bump deliberately
+# after re-reviewing the source (see docs/ARCHITECTURE.md, "Dependency policy").
+webp = ["dep:webp-lossy"]
+# Faster SIMD WebP through `zenwebp`. AGPL-3.0 (or Imazen commercial): enabling
+# this feature makes the resulting binary AGPL. Off by default on purpose.
+zenwebp = ["dep:zenwebp"]
+
+[dependencies]
+hyrust-core = { workspace = true }
+blake3 = { workspace = true }
+sha2 = { workspace = true }
+md-5 = { workspace = true }
+sha1 = { workspace = true }
+infer = { workspace = true }
+image = { workspace = true }
+fast_image_resize = { workspace = true }
+thiserror = { workspace = true }
+serde_json = { workspace = true }
+webp-lossy = { version = "=0.1.0", features = ["vp8l"], optional = true }
+zenwebp = { version = "0.4.6", optional = true }

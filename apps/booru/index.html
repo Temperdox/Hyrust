@@ -1,0 +1,1104 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>booru</title>
+<meta name="description" content="A booru for your Hyrust library: search by tags, browse and view posts.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1420'/%3E%3Cpath d='M9 7h8a6 6 0 0 1 2 11.7A6.5 6.5 0 0 1 17.5 26H9z' fill='none' stroke='%234de1c1' stroke-width='3' stroke-linejoin='round'/%3E%3Cpath d='M9 16h8' stroke='%234de1c1' stroke-width='3'/%3E%3C/svg%3E">
+<style>
+  :root{
+    --bg:#0a0e17; --bg2:#0d1420; --box:#26314a; --box-soft:#1a2334;
+    --fg:#c6d2e2; --dim:#738095; --faint:#313c52;
+    --accent:#4de1c1; --g1:#57e389; --g2:#e8cf5b; --g3:#f0685a;
+    --mono:'Fira Code','JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%;background:#05070d;color:var(--fg);font-family:var(--mono);
+    -webkit-font-smoothing:antialiased;font-variant-ligatures:none;overscroll-behavior:none}
+  a{color:var(--accent);text-decoration:none}
+  .hidden{display:none!important}
+  /* neutralise the Hydrus Companion extension's injected send-to-Hydrus (Ψ) action icons on this page */
+  .hydrus-action-icon,hydrus-action-icon,[class*="hydrus"],[id*="hydrus"]{display:none!important}
+
+  /* ---- scrollbars: themed, thin, rounded ---- */
+  ::-webkit-scrollbar{width:11px;height:11px}
+  ::-webkit-scrollbar-track{background:transparent}
+  ::-webkit-scrollbar-thumb{background:var(--box);border-radius:999px;border:3px solid transparent;background-clip:padding-box}
+  ::-webkit-scrollbar-thumb:hover{background:var(--accent);background-clip:padding-box}
+  ::-webkit-scrollbar-corner{background:transparent}
+  @supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--box) transparent}}
+
+  /* ---- shell: e621-style sidebar (search + tags) beside the grid ---- */
+  .shell{display:grid;grid-template-columns:270px minmax(0,1fr);min-height:100vh}
+  #side{position:sticky;top:0;height:100vh;overflow-y:auto;padding:14px 14px 44px;background:var(--bg2);
+    border-right:1px solid var(--box-soft)}
+  .brand{color:var(--accent);font-weight:700;letter-spacing:.14em;font-size:13px;white-space:nowrap;margin-bottom:14px}
+  .brand b{color:var(--fg)}
+  .side-h{display:flex;align-items:baseline;justify-content:space-between;margin:0 0 7px;font-size:15px;font-weight:700;color:var(--fg)}
+  .side-h .count{color:var(--dim);font-size:11px;font-weight:400}
+  .sform{display:flex;align-items:stretch;background:#05070d;border:1px solid var(--box);border-radius:7px;margin-bottom:8px}
+  #side>.sform{margin-bottom:8px}
+  .side-tools{display:flex;justify-content:flex-end;gap:6px;margin-bottom:16px}
+  .tool{display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11.5px;color:var(--fg);background:#05070d;
+    border:1px solid var(--box);border-radius:7px;padding:5px 9px;cursor:pointer}
+  .tool:hover,.tool.on{border-color:var(--accent);color:var(--accent)} .tool svg{width:15px;height:15px}
+  /* layout settings popover */
+  #layout-pop{position:fixed;z-index:45;width:286px;background:var(--bg2);border:1px solid var(--box);border-radius:12px;
+    padding:12px 14px 14px;box-shadow:0 16px 48px rgba(0,0,0,.6)}
+  .lp-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+  .lp-head b{font-size:14px;color:var(--fg)}
+  .lp-x{background:transparent;border:1px solid var(--box);color:var(--fg);border-radius:7px;width:28px;height:26px;cursor:pointer;font-size:14px}
+  .lp-x:hover{border-color:var(--accent);color:var(--accent)}
+  .lp-row{display:grid;grid-template-columns:96px 1fr;align-items:center;gap:8px;margin:9px 0;font-size:12px;color:var(--fg)}
+  .seg{display:flex;flex-wrap:wrap;background:#05070d;border:1px solid var(--box);border-radius:7px;overflow:hidden}
+  .seg.col{flex-direction:column}
+  .seg button{flex:1;display:flex;align-items:center;gap:7px;justify-content:center;font-family:var(--mono);font-size:12px;
+    color:var(--fg);background:transparent;border:0;padding:5px 9px;cursor:pointer}
+  .seg.col button{justify-content:flex-start}
+  .seg button:hover{color:var(--accent)}
+  .seg button.cur{background:var(--accent);color:var(--bg);font-weight:700}
+  .seg svg{width:14px;height:14px;flex:0 0 auto}
+  .sw{justify-self:end;width:38px;height:20px;border-radius:999px;background:var(--box);border:0;position:relative;cursor:pointer;transition:background .15s}
+  .sw::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:var(--dim);transition:left .15s,background .15s}
+  .sw.on{background:color-mix(in srgb,var(--accent) 40%,var(--box))} .sw.on::after{left:21px;background:var(--accent)}
+  /* hover text */
+  #hovtip{position:fixed;z-index:44;max-width:340px;background:var(--bg2);border:1px solid var(--box);border-radius:8px;padding:8px 10px;
+    font-size:11.5px;line-height:1.5;color:var(--fg);pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #hovtip .ht-meta{color:var(--dim)} #hovtip .ht-tags{margin-top:5px;word-break:break-word}
+  /* layout choices */
+  html.lay-full .cell img{object-fit:contain}
+  html.lay-small .grid{grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:8px}
+  html.lay-large .grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+  html.lay-no-ribbons .badge{display:none}
+  html.lay-no-sticky #side{position:relative;height:auto;align-self:start}
+  .sform:focus-within{border-color:var(--accent)}
+  .sform input{flex:1;min-width:0;background:transparent;border:0;color:var(--fg);font-family:inherit;font-size:13px;padding:9px 10px}
+  .sform input:focus{outline:none}
+  .sform button{background:transparent;border:0;color:var(--dim);padding:0 10px;cursor:pointer;display:flex;align-items:center}
+  .sform button:hover{color:var(--accent)}
+  .sform svg{width:17px;height:17px}
+  #side-tags-h{cursor:default}
+  #side-tags-h .tgl{display:none;color:var(--dim);font-size:11px;font-weight:400}
+  .stags{list-style:none;margin:0;padding:0}
+  .stag{display:flex;align-items:baseline;gap:7px;padding:2px 0;font-size:12.5px;white-space:nowrap;min-width:0}
+  .stag .op{color:var(--dim);cursor:pointer;width:9px;text-align:center;flex:0 0 auto;user-select:none}
+  .stag .op:hover{color:var(--accent)}
+  .stag .nm{color:var(--fg);cursor:pointer;overflow:hidden;text-overflow:ellipsis}
+  .stag .nm:hover{text-decoration:underline}
+  .stag .cnt{color:var(--dim);font-size:10.5px;flex:0 0 auto}
+  .stag.k-creator .nm,.stag.k-artist .nm{color:var(--g3)} .stag.k-character .nm{color:var(--g1)}
+  .stag.k-series .nm{color:var(--g2)} .stag.k-meta .nm{color:var(--accent)}
+  .stag.inq .nm{font-weight:700}
+  .side-empty{color:var(--dim);font-size:11.5px;font-style:italic}
+  button.b{font-family:var(--mono);font-size:12px;background:var(--bg2);color:var(--fg);border:1px solid var(--box);
+    border-radius:6px;padding:7px 11px;cursor:pointer;transition:.12s;white-space:nowrap}
+  button.b:hover{border-color:var(--accent);color:var(--accent)}
+  @media(max-width:720px){
+    .shell{grid-template-columns:1fr;min-height:0}
+    #side{height:auto;max-height:70vh;z-index:20;padding:10px 12px 8px;border-right:0;border-bottom:1px solid var(--box-soft)}
+    .brand{display:none}
+    .sform{margin-bottom:8px}
+    #side-tags-h{cursor:pointer;margin:0}
+    #side-tags-h .tgl{display:inline}
+    #side:not(.open) .stags,#side:not(.open) .side-empty{display:none}
+    #side.open .stags{margin-top:6px}
+  }
+
+  /* ---- grid ---- */
+  main{padding:14px 14px 44px;min-width:0}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+  .cell{position:relative;border-radius:10px;overflow:hidden;background:var(--box-soft);cursor:pointer;
+    aspect-ratio:1/1;border:1px solid transparent;transition:border-color .12s,transform .08s}
+  .cell:hover{border-color:var(--accent)} .cell:active{transform:scale(.99)}
+  .cell img{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .3s}
+  .cell img.on{opacity:1}
+  /* format + length badges on anything that is not a still picture */
+  .badge{position:absolute;bottom:6px;z-index:2;display:flex;align-items:center;gap:4px;padding:2px 6px;border-radius:5px;
+    font-size:10.5px;font-weight:700;letter-spacing:.04em;line-height:1.35;color:var(--fg);pointer-events:none;
+    background:color-mix(in srgb,var(--bg2) 86%,transparent);border:1px solid var(--box)}
+  .badge.fmt{left:6px} .badge.len{right:6px}
+  .badge svg{width:12px;height:12px;color:var(--accent)}
+  /* stream mode: blurred pictures (the badges stay readable) */
+  .sblur>img,.sblur>video,img.sblur,video.sblur{filter:blur(var(--stream-blur,28px)) saturate(.6)}
+  #sentinel{height:40px} .end{color:var(--dim);text-align:center;padding:20px;font-size:12px}
+  .empty{color:var(--dim);text-align:center;padding:60px;font-style:italic}
+
+  /* ---- status ---- */
+  .status{position:fixed;bottom:0;left:0;right:0;z-index:15;display:flex;gap:12px;align-items:center;
+    padding:6px 14px;background:color-mix(in srgb,var(--bg2) 80%, transparent);backdrop-filter:blur(8px);
+    border-top:1px solid var(--box-soft);font-size:11px;color:var(--dim)}
+  .status .sep{color:var(--faint)} .status .clock{margin-left:auto;color:var(--fg)}
+  .who{white-space:nowrap} .who b{color:var(--fg);font-weight:600} .who a{color:var(--accent);cursor:pointer}
+  .spill{font-family:var(--mono);font-size:11px;color:var(--dim);background:transparent;border:1px solid var(--box);
+    border-radius:999px;padding:2px 10px;cursor:pointer;white-space:nowrap}
+  .spill:hover{color:var(--accent);border-color:var(--accent)}
+  .spill.on{color:var(--bg);background:var(--g3);border-color:var(--g3)}
+  .gear{display:flex;align-items:center;background:transparent;border:0;color:var(--dim);cursor:pointer;padding:0 2px}
+  .gear:hover{color:var(--accent)} .gear svg{width:15px;height:15px}
+  .theme-dot{width:11px;height:11px;border-radius:50%;border:1px solid var(--box);cursor:pointer;display:inline-block}
+
+  /* ---- viewer overlay ---- */
+  #viewer{position:fixed;inset:0;z-index:50;background:#04060b;display:none;flex-direction:column;
+    touch-action:none;user-select:none}
+  #viewer.on{display:flex}
+  #viewer.full .vchrome{opacity:0;pointer-events:none}
+  /* the strip/buttons keep pointer-events in chrome mode; kill them in full/zoom so the faded-but-present
+     chrome can't intercept the cursor and freeze hover-pan over the bottom (or top) band */
+  #viewer.full .strip,#viewer.full .vbtn{pointer-events:none}
+  /* positioned + high z-index so the opacity-fade stacking context stays ABOVE the image (no clip);
+     pointer-events:none lets image clicks pass through to the stage (buttons/strip re-enable below) */
+  .vchrome{position:absolute;inset:0;z-index:8;pointer-events:none;transition:opacity .25s}
+  .vtop{position:absolute;top:0;left:0;right:0;z-index:6;display:flex;align-items:center;justify-content:center;
+    padding:16px;gap:10px;pointer-events:none}
+  .vtop .vbtn{pointer-events:auto}
+  .vbtn{background:var(--bg2);border:1px solid var(--accent);color:var(--fg);
+    border-radius:999px;padding:11px 20px;cursor:pointer;font-family:var(--mono);font-size:14px;font-weight:600;
+    box-shadow:0 4px 18px rgba(0,0,0,.55)}
+  .vbtn:hover{background:color-mix(in srgb,var(--accent) 22%, var(--bg2));color:var(--accent)}
+  .vback{position:absolute;left:16px;padding:10px 16px;font-size:19px;line-height:1}
+  .stage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:3.2vmin;overflow:hidden;transition:padding .25s ease}
+  #viewer.full .stage{padding:0}
+  .stage.zoom{cursor:none} .stage.zoom.drag{cursor:grabbing}
+  #vimg{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px;
+    transform-origin:center center;will-change:transform;transition:none}
+  #vimg.settle{transition:transform .2s ease}
+  #vfull-space{position:absolute;inset:0} /* click target for fullscreen toggle handled in JS */
+
+  /* film strip */
+  .strip{position:absolute;left:0;right:0;bottom:0;z-index:6;height:104px;pointer-events:auto;
+    display:flex;align-items:center;overflow:hidden;
+    background:linear-gradient(0deg,#04060b 30%,transparent)}
+  .strip-track{display:flex;align-items:center;transition:transform .28s cubic-bezier(.22,.61,.36,1);will-change:transform}
+  .sthumb{flex:0 0 auto;width:66px;height:66px;margin:0 5px;border-radius:10px;overflow:hidden;
+    background:var(--box-soft);opacity:.55;transition:opacity .2s,width .2s,height .2s;cursor:pointer;border:1px solid transparent}
+  .sthumb img{width:100%;height:100%;object-fit:cover;display:block}
+  .sthumb.cur{opacity:1;width:82px;height:82px;margin:0 18px;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+  .sthumb:hover{opacity:.85}
+
+  /* ---- post page ---- */
+  #post{position:fixed;inset:0;z-index:60;background:var(--bg);display:none;overflow:auto}
+  #post.on{display:block}
+  .post-wrap{display:grid;grid-template-columns:300px 1fr;gap:0;min-height:100%}
+  @media(max-width:720px){.post-wrap{grid-template-columns:1fr}}
+  .post-side{border-right:1px solid var(--box-soft);padding:16px;background:var(--bg2);overflow:auto}
+  .post-side .pbtn{margin-bottom:14px}
+  .post-side .sform{margin-bottom:6px}
+  .taggroup{margin:14px 0}
+  .taggroup h4{margin:0 0 6px;font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim)}
+  .tag{display:block;padding:2px 0;font-size:12.5px;cursor:pointer;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tag:hover{color:var(--accent)} .tag .cnt{color:var(--dim);font-size:10px;margin-left:6px}
+  .tag.k-creator,.tag.k-artist{color:var(--g3)} .tag.k-character{color:var(--g1)} .tag.k-series{color:var(--g2)} .tag.k-meta{color:var(--accent)}
+  .pinfo{margin-top:14px;font-size:11.5px;color:var(--dim);border-top:1px solid var(--box-soft);padding-top:12px}
+  .pinfo div{margin:3px 0} .pinfo b{color:var(--fg)}
+  .post-main{display:flex;align-items:flex-start;justify-content:center;padding:20px}
+  .post-main img{max-width:100%;max-height:calc(100vh - 40px);object-fit:contain;border-radius:8px;cursor:zoom-in}
+  /* ---- settings page ---- */
+  #settings{position:fixed;inset:0;z-index:70;background:var(--bg);display:none;overflow:auto}
+  #settings.on{display:block}
+  .set-wrap{max-width:860px;margin:0 auto;padding:18px 16px 60px}
+  .set-head{display:flex;align-items:center;gap:14px;margin-bottom:18px}
+  .set-head h2{margin:0;font-size:17px;color:var(--fg)}
+  .card{background:var(--bg2);border:1px solid var(--box-soft);border-radius:12px;padding:16px;margin-bottom:16px}
+  .card h3{margin:0 0 4px;font-size:14px;color:var(--fg)}
+  .card .hint{color:var(--dim);font-size:11.5px;line-height:1.6;margin:0 0 14px}
+  .card code{color:var(--accent)}
+  .stream-cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:720px){.stream-cols{grid-template-columns:1fr}}
+  .chk{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--fg);cursor:pointer;margin-bottom:8px}
+  .chk input{appearance:none;-webkit-appearance:none;margin:0;flex:none;width:16px;height:16px;border:1px solid var(--box);
+    border-radius:4px;background:#05070d;display:grid;place-items:center;cursor:pointer;transition:border-color .12s,background .12s}
+  .chk input::after{content:"";width:4px;height:8px;margin-top:-2px;border:solid var(--bg);border-width:0 2px 2px 0;
+    transform:rotate(45deg) scale(0);transition:transform .12s}
+  .chk:hover input,.chk input:focus-visible{border-color:var(--accent);outline:none}
+  .chk input:checked{background:var(--accent);border-color:var(--accent)} .chk input:checked::after{transform:rotate(45deg) scale(1)}
+  .card textarea{width:100%;min-height:120px;resize:vertical;background:#05070d;color:var(--fg);border:1px solid var(--box);
+    border-radius:7px;padding:8px 10px;font-family:var(--mono);font-size:12.5px;line-height:1.5}
+  .card textarea:focus{outline:none;border-color:var(--accent)}
+  .slider{display:flex;align-items:center;gap:10px;margin-top:10px;font-size:11.5px;color:var(--dim)}
+  .slider b{color:var(--fg);min-width:34px;text-align:right}
+  .slider input{flex:1;min-width:0;appearance:none;-webkit-appearance:none;height:16px;margin:0;background:transparent;cursor:pointer;--p:50%}
+  .slider input:focus{outline:none}
+  .slider input::-webkit-slider-runnable-track{height:4px;border-radius:2px;border:0;
+    background:linear-gradient(90deg,var(--accent) var(--p),var(--box) var(--p))}
+  .slider input::-moz-range-track{height:4px;border-radius:2px;border:0;background:var(--box)}
+  .slider input::-moz-range-progress{height:4px;border-radius:2px;background:var(--accent)}
+  .slider input::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:-5px;border-radius:50%;
+    background:var(--bg);border:2px solid var(--accent);transition:transform .12s}
+  .slider input::-moz-range-thumb{box-sizing:border-box;width:14px;height:14px;border-radius:50%;background:var(--bg);border:2px solid var(--accent)}
+  .slider input:hover::-webkit-slider-thumb,.slider input:focus-visible::-webkit-slider-thumb{transform:scale(1.2);background:var(--accent)}
+  .slider input:hover::-moz-range-thumb,.slider input:focus-visible::-moz-range-thumb{background:var(--accent)}
+  /* ---- cheatsheet ---- */
+  .cs-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px 26px}
+  .cs-sec h4{margin:0 0 4px;padding-bottom:5px;border-bottom:1px solid var(--box-soft);font-size:10.5px;font-weight:700;
+    letter-spacing:.14em;text-transform:uppercase;color:var(--dim)}
+  .cs-row{display:grid;grid-template-columns:150px 1fr;gap:12px;align-items:baseline;padding:5px 0;font-size:12px;line-height:1.5}
+  .cs-row+.cs-row{border-top:1px dashed var(--box-soft)}
+  .card .cs-row code{justify-self:start;background:#05070d;border:1px solid var(--box);border-radius:5px;padding:1px 7px;
+    color:var(--fg);white-space:nowrap}
+  .card .cs-row code.ml{white-space:pre;line-height:1.6}
+  .cs-row span{color:var(--dim)} .cs-row span b{color:var(--fg);font-weight:600}
+  .q-not{color:var(--g3);font-style:normal;font-weight:700} .q-or{color:var(--g2);font-style:normal;font-weight:700}
+  .q-par{color:var(--dim);font-style:normal} .q-wild{color:var(--accent);font-style:normal;font-weight:700}
+  @media(max-width:520px){.cs-row{grid-template-columns:1fr;gap:3px}}
+  /* ---- search builder (Blockly, loaded when the settings open) ---- */
+  .bk{position:relative;height:380px;overflow:hidden;background:#05070d;border:1px solid var(--box);border-radius:10px}
+  @media(max-width:620px){.bk{height:320px}}
+  .bk-wait{display:grid;place-items:center;height:100%;color:var(--dim);font-size:12px}
+  .bk .blocklyFlyoutLabelText{fill:var(--dim)!important;font-family:var(--mono)!important}
+  .bk .blocklyMainBackground{stroke:none}
+  .pz-out{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:12px}
+  .pz-out input{flex:1;min-width:220px;background:#05070d;color:var(--fg);border:1px solid var(--box);border-radius:7px;
+    padding:8px 10px;font-family:var(--mono);font-size:12.5px}
+  .pz-out input:focus{outline:none;border-color:var(--accent)}
+  .pz-count{color:var(--dim);font-size:11.5px;white-space:nowrap}
+  .pz-say{margin:8px 2px 0;font-size:12.5px;line-height:1.6;color:var(--dim)} .pz-say:empty{display:none}
+  .pz-say b{color:var(--g1);font-weight:600}
+  .set-actions{display:flex;align-items:center;gap:10px;margin-top:12px}
+  .set-actions .note{color:var(--dim);font-size:11px}
+  button.b:disabled{opacity:.45;cursor:default;border-color:var(--box);color:var(--fg)}
+  .theme-list{display:flex;flex-wrap:wrap;gap:8px}
+  .theme-btn{display:flex;align-items:center;gap:7px;font-family:var(--mono);font-size:12px;color:var(--fg);background:#05070d;
+    border:1px solid var(--box);border-radius:999px;padding:5px 12px 5px 7px;cursor:pointer}
+  .theme-btn:hover,.theme-btn.cur{border-color:var(--accent);color:var(--accent)}
+  .theme-btn i{width:13px;height:13px;border-radius:50%;display:inline-block}
+  #toast{position:fixed;bottom:34px;left:50%;transform:translateX(-50%);z-index:99;padding:9px 16px;border-radius:7px;
+    font-size:12px;background:var(--bg2);border:1px solid var(--box);opacity:0;transition:opacity .3s}
+  #toast.top{top:24px;bottom:auto}
+  .ac{position:fixed;z-index:80;background:var(--bg2);border:1px solid var(--box);border-radius:8px;max-height:360px;
+    overflow:auto;box-shadow:0 14px 44px rgba(0,0,0,.6)}
+  .ac-item{display:flex;align-items:center;gap:8px;padding:7px 11px;cursor:pointer;font-size:12.5px;white-space:nowrap}
+  .ac-item:hover,.ac-item.sel{background:color-mix(in srgb,var(--accent) 16%, var(--bg2))}
+  .ac-item .ac-ns{color:var(--dim)} .ac-item .ac-cnt{margin-left:auto;color:var(--dim);font-size:10.5px}
+</style>
+
+<div class="shell">
+<aside id="side">
+  <div class="brand">booru<b>·</b></div>
+  <div class="side-h">Posts <span class="count" id="count"></span></div>
+  <form class="sform" onsubmit="event.preventDefault();doSearch()">
+    <input id="search" placeholder="search tags…" autocomplete="off" spellcheck="false">
+    <button type="submit" title="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg></button>
+  </form>
+  <div class="side-tools"><button class="tool" id="layout-btn" title="layout settings" onclick="toggleLayoutPop()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg> layout</button></div>
+  <div class="side-h" id="side-tags-h" onclick="$('#side').classList.toggle('open')">Tags <span class="tgl">show / hide</span></div>
+  <ul class="stags" id="stags"></ul>
+  <div class="side-empty hidden" id="stags-empty">no tags on these posts</div>
+</aside>
+<main>
+  <div class="grid" id="grid"></div>
+  <div id="sentinel"></div>
+  <div class="empty hidden" id="empty">no results</div>
+</main>
+</div>
+<div class="status">
+  <span id="s-total">—</span><span class="sep">│</span>
+  <span id="s-mode">grid</span><span class="sep">│</span>
+  <button class="spill" id="spill" onclick="toggleStream()"></button>
+  <span class="sep">│</span><span id="who" class="who"></span>
+  <span style="margin-left:auto;display:flex;gap:5px;align-items:center" id="themes"></span>
+  <span class="sep">│</span><button class="gear" title="settings" onclick="openSettings()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+  <span class="sep">│</span><span class="clock" id="clock">--:--:--</span>
+</div>
+
+<div id="viewer">
+  <div class="vchrome">
+    <div class="vtop">
+      <button class="vbtn vback" onclick="closeViewer()">←</button>
+      <button class="vbtn" onclick="openPost()">open post</button>
+    </div>
+    <div class="strip"><div class="strip-track" id="strip"></div></div>
+  </div>
+  <div class="stage" id="stage"><img id="vimg" draggable="false" alt=""><video id="vvid" controls loop playsinline style="display:none;max-width:100%;max-height:100%;object-fit:contain;border-radius:6px"></video></div>
+</div>
+
+<div id="post">
+  <div class="post-wrap">
+    <div class="post-side">
+      <button class="b pbtn" onclick="closePost()">← back to search</button>
+      <form class="sform" onsubmit="event.preventDefault();postSearch()">
+        <input id="psearch" placeholder="search tags…" autocomplete="off" spellcheck="false">
+        <button type="submit" title="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg></button>
+      </form>
+      <div id="ptags"></div>
+      <div class="pinfo" id="pinfo"></div>
+    </div>
+    <div class="post-main"><img id="pimg" alt="" onclick="viewFromPost()"><video id="pvid" controls loop playsinline style="display:none;max-width:100%;max-height:100%;object-fit:contain"></video></div>
+  </div>
+</div>
+<div id="settings">
+  <div class="set-wrap">
+    <div class="set-head"><button class="b" onclick="closeSettings()">← back</button><h2>settings</h2></div>
+    <section class="card">
+      <h3>stream mode</h3>
+      <p class="hint">Blur pictures, or leave posts out entirely, so the booru can be shown on a stream or a shared screen.
+        One search per line; a post any line catches is blurred (or hidden). Build lines with the search builder below,
+        or see the cheatsheet. Kept in this browser. The footer's <b>stream mode</b> button turns it all off and back on.</p>
+      <div class="stream-cols">
+        <div>
+          <label class="chk"><input type="checkbox" id="st-blur-on"> blur posts matching</label>
+          <textarea id="st-blur" spellcheck="false" placeholder="*"></textarea>
+          <div class="slider">blur strength <input type="range" id="st-strength" min="4" max="60"><b id="st-strength-v"></b></div>
+        </div>
+        <div>
+          <label class="chk"><input type="checkbox" id="st-hide-on"> hide posts matching</label>
+          <textarea id="st-hide" spellcheck="false" placeholder="one search per line"></textarea>
+        </div>
+      </div>
+      <div class="set-actions"><button class="b" id="st-save" onclick="saveStreamLists()">save tag lists</button><span class="note" id="st-note"></span></div>
+    </section>
+    <section class="card">
+      <h3>search builder</h3>
+      <p class="hint">Drag pieces from the left into the <b>catch posts that are</b> block: they snap into its slot and into
+        each other. <b>all of</b> and <b>any of</b> grow another slot whenever theirs are full; <b>not</b> holds one piece.
+        Drag a piece back to the left, or onto the bin, to remove it. The line underneath is the search; type or paste a
+        line there to see it as pieces.</p>
+      <div class="bk" id="bk"></div>
+      <div class="pz-out"><input id="pz-line" spellcheck="false" autocomplete="off" placeholder="the search appears here"><span class="pz-count" id="pz-count"></span></div>
+      <p class="pz-say" id="pz-say"></p>
+      <div class="set-actions">
+        <button class="b" id="pz-blur" onclick="pzAdd('blur')">add to blur list</button>
+        <button class="b" id="pz-hide" onclick="pzAdd('hide')">add to hide list</button>
+        <button class="b" id="pz-clear" onclick="pzClear()">clear</button>
+      </div>
+    </section>
+    <section class="card">
+      <h3>search cheatsheet</h3>
+      <p class="hint">e621's search syntax, as the stream mode lists read it.</p>
+      <div class="cs-grid">
+        <div class="cs-sec">
+          <h4>tags</h4>
+          <div class="cs-row"><code>cat</code><span>posts tagged <b>cat</b></span></div>
+          <div class="cs-row"><code>long_hair</code><span><b>_</b> for a space inside a tag; tags stored either way are found</span></div>
+          <div class="cs-row"><code>cat*</code><span>a <b>word</b> starting with cat, anywhere in a tag: cat, cat_ears, black_cat</span></div>
+          <div class="cs-row"><code>*cat*</code><span>cat <b>anywhere</b>, even inside a word: bobcat</span></div>
+          <div class="cs-row"><code>*</code><span>on its own: <b>every</b> post</span></div>
+        </div>
+        <div class="cs-sec">
+          <h4>a line</h4>
+          <div class="cs-row"><code>cat dog</code><span><b>either</b>: each item on a line counts on its own</span></div>
+          <div class="cs-row"><code>cat -kitten</code><span>cat, but <b>spare</b> posts tagged kitten</span></div>
+          <div class="cs-row"><code>-cat</code><span><b>every post except</b> cat</span></div>
+          <div class="cs-row"><code class="ml">cat
+dog</code><span>two lines: two searches; a post <b>any line</b> catches</span></div>
+        </div>
+        <div class="cs-sec">
+          <h4>groups</h4>
+          <div class="cs-row"><code>( cat dog )</code><span><b>all</b> of them: cat and dog together</span></div>
+          <div class="cs-row"><code>( ~cat ~dog )</code><span>at least <b>one</b> of the ~ tags</span></div>
+          <div class="cs-row"><code>( cat -dog )</code><span>cat <b>without</b> dog</span></div>
+          <div class="cs-row"><code>( cat ~dog ~fox )</code><span>cat, with dog <b>or</b> fox</span></div>
+        </div>
+        <div class="cs-sec">
+          <h4>nesting</h4>
+          <div class="cs-row"><code>-( cat dog )</code><span><b>not</b> the whole group</span></div>
+          <div class="cs-row"><code>( ~( a b ) ~c )</code><span>a group can be one of the <b>or</b> choices</span></div>
+          <div class="cs-row"><code>( a ( b -c ) )</code><span>groups inside groups, up to <b>ten</b> deep</span></div>
+          <div class="cs-row"><code>( a b )</code><span>keep a space after <b>(</b> and before <b>)</b>, so tags like <b>name_(series)</b> stay whole</span></div>
+        </div>
+      </div>
+    </section>
+    <section class="card">
+      <h3>theme</h3>
+      <p class="hint">Also on the footer's colour dots.</p>
+      <div class="theme-list" id="theme-list"></div>
+    </section>
+  </div>
+</div>
+<div id="layout-pop" class="hidden">
+  <div class="lp-head"><b>Layout Settings</b><button class="lp-x" onclick="toggleLayoutPop(false)" title="close">✕</button></div>
+  <div class="lp-row">Image Crop<div class="seg" data-k="crop"><button data-v="crop">Crop</button><button data-v="full">Full</button></div></div>
+  <div class="lp-row">Card Size<div class="seg col" data-k="size">
+    <button data-v="small"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="3" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="3" width="4.5" height="4.5" rx="1"/><rect x="3" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="3" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="16.5" width="4.5" height="4.5" rx="1"/></svg>Small</button>
+    <button data-v="medium"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>Medium</button>
+    <button data-v="large"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>Large</button></div></div>
+  <div class="lp-row">Hover Text<div class="seg col" data-k="hover">
+    <button data-v="short"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M7.5 10h9"/></svg>Short</button>
+    <button data-v="long"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M7.5 9h9M7.5 12.5h9M7.5 16h6"/></svg>Long</button>
+    <button data-v="none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M4 20 20 4"/></svg>None</button></div></div>
+  <div class="lp-row">Corner Ribbons<button class="sw" data-k="ribbons" title="format and length on videos and animations"></button></div>
+  <div class="lp-row">Sticky Searchbar<button class="sw" data-k="sticky"></button></div>
+</div>
+<div id="hovtip" class="hidden"></div>
+<div id="toast"></div>
+<div id="ac" class="ac hidden"></div>
+
+<script>
+"use strict";
+const $=s=>document.querySelector(s), $$=s=>document.querySelectorAll(s);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const PAGESIZE=72;  // Hybooru's default; do NOT send an explicit pageSize (page>=1 is buggy with one)
+const state={q:"",page:0,total:0,posts:[],loading:false,done:false,idx:0,mode:"chrome"}; // mode: chrome|full|zoom
+
+/* ---------- themes ---------- */
+const THEMES={
+  terminal:['#0a0e17','#0d1420','#26314a','#1a2334','#c6d2e2','#738095','#313c52','#4de1c1','#57e389','#e8cf5b','#f0685a'],
+  neon:['#0b0714','#120a1f','#34204a','#1c1230','#f0e9ff','#8575a3','#3a2a52','#33e6ff','#33e6ff','#c04dff','#ff3d9a'],
+  mocha:['#1e1e2e','#181825','#45475a','#313244','#cdd6f4','#8287a0','#313244','#cba6f7','#a6e3a1','#f9e2af','#f38ba8'],
+  gruvbox:['#282828','#1d2021','#504945','#3c3836','#ebdbb2','#9d8e7b','#3c3836','#8ec07c','#b8bb26','#fabd2f','#f95b43'],
+  tokyo:['#1a1b26','#16161e','#2f334d','#24283b','#c0caf5','#7a83ae','#24283b','#7aa2f7','#9ece6a','#e0af68','#f7768e'],
+  dracula:['#282a36','#21222c','#44475a','#343746','#f8f8f2','#8692b7','#343746','#bd93f9','#50fa7b','#f1fa8c','#ff5555'],
+  nord:['#2e3440','#272c36','#434c5e','#3b4252','#e5e9f0','#969ead','#3b4252','#88c0d0','#a3be8c','#ebcb8b','#cb8d95'],
+  amber:['#0a0700','#120c02','#3a2a08','#221806','#ffb642','#a47223','#3a2a08','#ffcf6b','#cc7a1a','#ffb642','#ffe08a'],
+  matrix:['#000600','#001200','#0a3a0a','#052605','#7dffa0','#2c8e48','#0a3a0a','#5cff8f','#1f9a3f','#45e070','#b6ffcf'],
+};
+const VARS=['--bg','--bg2','--box','--box-soft','--fg','--dim','--faint','--accent','--g1','--g2','--g3'];
+function applyTheme(n){const t=THEMES[n];if(!t)return;const r=document.documentElement.style;VARS.forEach((v,i)=>r.setProperty(v,t[i]));
+  try{localStorage.setItem('booru.theme',n)}catch(e){} $$('.theme-dot').forEach(d=>d.style.outline=d.dataset.t===n?'2px solid var(--fg)':'none');
+  $$('.theme-btn').forEach(b=>b.classList.toggle('cur',b.dataset.t===n));bkRetheme();}
+function buildThemes(){const c=$('#themes');Object.entries(THEMES).forEach(([n,t])=>{const d=document.createElement('span');
+  d.className='theme-dot';d.dataset.t=n;d.style.background=t[7];d.title=n;d.onclick=()=>applyTheme(n);c.appendChild(d);
+  const b=document.createElement('button');b.className='theme-btn';b.dataset.t=n;b.innerHTML=`<i style="background:${t[7]}"></i>${n}`;
+  b.onclick=()=>applyTheme(n);$('#theme-list').appendChild(b);});}
+
+/* ---------- api ---------- */
+/* signed out (or guests turned off): the sign-in page, coming back here after */
+const toLogin=()=>{location.href='/login?return='+encodeURIComponent(location.pathname+location.hash);};
+async function api(path){const r=await fetch(path);if(r.status===401){toLogin();throw new Error('sign in to browse');}
+  if(!r.ok)throw new Error(r.status);return r.json();}
+const thumb=p=>`/files/t${p.hash}.thumbnail`;
+/* what a picture is, for screen readers: the post, and that it is a video or animation when it moves */
+const postAlt=p=>`${isVid(p)?'video':isMoving(p)?'animation':'picture'}, post ${p.id}`;
+const full =p=>`/files/f${p.hash}${p.extension||''}`;
+/* anything that is not a still picture: videos, and animations (more than one frame, or a length) */
+const isMoving=p=>isVid(p)||(p.frames||0)>1||(p.duration||0)>0;
+function clockTime(sec){let t=Math.max(1,Math.round(sec));const h=Math.floor(t/3600),m=Math.floor(t%3600/60),s=t%60;
+  return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(s).padStart(2,'0');}
+const isVid=p=>/\.(mp4|webm|mkv|mov|m4v|avi)$/i.test(p.extension||'')||String(p.mime||'').startsWith('video');
+
+/* ---------- grid + search ---------- */
+async function doSearch(){const q=$('#search').value.trim();state.q=q;state.page=0;state.posts=[];state.done=false;
+  $('#grid').innerHTML='';$('#empty').classList.add('hidden');closeAC();history.replaceState(null,'','#'+encodeURIComponent(q));await loadPage();maybeLoad();}
+async function loadPage(){if(state.loading||state.done)return;state.loading=true;
+  try{const d=await api(`/api/post?query=${encodeURIComponent(state.q)}&page=${state.page}`);
+    state.total=d.total||0;$('#count').textContent=state.total.toLocaleString();if(d.tags)renderSideTags(d.tags);$('#s-total').textContent=state.total.toLocaleString()+' posts';
+    const got=d.posts||[];await streamReady('hide');
+    const posts=got.filter(p=>!isHidden(p.id));posts.forEach(p=>appendCell(p));state.posts.push(...posts);
+    state.page++; if(got.length<PAGESIZE)state.done=true;
+    if(!state.posts.length)$('#empty').classList.remove('hidden');
+  }catch(e){toast('search failed: '+e.message,1);}
+  state.loading=false;}
+/* e621-style tag list: + adds the tag, − excludes it, the name searches for it alone */
+const short=n=>n>=1e6?(n/1e6).toFixed(1).replace(/\.0$/,'')+'m':n>=1e4?Math.round(n/1e3)+'k':n>=1e3?(n/1e3).toFixed(1).replace(/\.0$/,'')+'k':String(n);
+function queryToks(){return state.q.split(/\s+/).filter(Boolean);}
+function renderSideTags(tags){const ul=$('#stags'),inq=new Set(queryToks());ul.innerHTML='';
+  $('#stags-empty').classList.toggle('hidden',tags.length>0);
+  for(const[t,c]of tags){const ci=t.indexOf(':'),ns=ci>0?t.slice(0,ci):'',name=(ns?t.slice(ci+1):t).replace(/_/g,' ');
+    const li=document.createElement('li');li.className='stag '+nsClass(ns)+(inq.has(t)?' inq':'');li.title=t.replace(/_/g,' ');
+    li.innerHTML=`<span class="op" data-a="add" title="add to search">+</span><span class="op" data-a="not" title="exclude">−</span>`+
+      `<span class="nm" data-a="only">${esc(name)}</span><span class="cnt">${short(c||0)}</span>`;
+    li.onclick=e=>{const a=e.target.dataset&&e.target.dataset.a;if(a)sideTag(t,a);};ul.appendChild(li);}}
+function sideTag(t,a){let toks=queryToks().filter(x=>x!==t&&x!=='-'+t);
+  if(a==='only')toks=[t];else toks.push(a==='not'?'-'+t:t);
+  $('#search').value=toks.join(' ');doSearch();window.scrollTo(0,0);}
+function appendCell(p){const i=state.posts.length; // index BEFORE push happens in caller order — recompute on click
+  const c=document.createElement('div');c.className='cell'+(isBlurred(p.id)?' sblur':'');c.dataset.id=p.id;
+  const im=new Image();im.alt=postAlt(p);im.loading='lazy';im.onload=()=>im.classList.add('on');im.onerror=()=>c.remove();im.src=thumb(p);
+  c.appendChild(im);
+  if(isMoving(p)){const f=document.createElement('span');f.className='badge fmt';
+    f.innerHTML=esc((p.extension||'').replace(/^\./,'').toUpperCase()||'VIDEO')+(p.has_audio?'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>':'');c.appendChild(f);
+    if(p.duration>0){const l=document.createElement('span');l.className='badge len';l.textContent=clockTime(p.duration);c.appendChild(l);}}c.onclick=()=>openViewer(state.posts.indexOf(p));$('#grid').appendChild(c);}
+async function maybeLoad(){
+  if(state.loading||state.done||viewer.classList.contains('on')||$('#post').classList.contains('on'))return;
+  const r=$('#sentinel').getBoundingClientRect();
+  if(r.top < innerHeight+1000){ await loadPage(); maybeLoad(); }   // keep filling while the sentinel stays in reach
+}
+addEventListener('scroll',maybeLoad,{passive:true});
+new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting))maybeLoad();},{rootMargin:'1000px'}).observe($('#sentinel'));
+
+/* ---------- viewer ---------- */
+const viewer=$('#viewer'),stage=$('#stage'),vimg=$('#vimg');
+function setMode(m){state.mode=m;viewer.classList.toggle('full',m==='full'||m==='zoom');
+  stage.classList.toggle('zoom',m==='zoom');$('#s-mode').textContent='image · '+m;if(m!=='zoom')resetZoom();}
+async function openViewer(i){if(i<0)return;state.idx=i;viewer.classList.add('on');document.body.style.overflow='hidden';
+  setMode('chrome');await showCurrent();buildStrip();}
+function closeViewer(){viewer.classList.remove('on');document.body.style.overflow='';$('#s-mode').textContent='grid';
+  const c=$('#grid').children[state.idx];if(c)c.scrollIntoView({block:'center'});}
+async function showCurrent(){const p=state.posts[state.idx];if(!p)return;resetZoom();const vv=$('#vvid');blurMedia();
+  if(isVid(p)){vimg.style.display='none';vimg.removeAttribute('src');vv.style.display='';vv.src=full(p);}
+  else{try{vv.pause()}catch(e){}vv.removeAttribute('src');vv.style.display='none';vimg.style.display='';vimg.classList.add('settle');vimg.alt=postAlt(p);vimg.src=full(p);}
+  setTimeout(()=>vimg.classList.remove('settle'),200);
+  if(state.idx>state.posts.length-8)loadPage(); // preload more as you approach the end
+  centerStrip();}
+function nav(d){const ni=state.idx+d;if(ni<0||ni>=state.posts.length)return;state.idx=ni;
+  if(state.mode==='zoom')setMode(state.prevMode||'chrome');showCurrent();markStrip();}
+/* Ctrl/Cmd+C copies the image you're viewing to the clipboard (same-origin /files, so no canvas taint) */
+async function copyCurrentImage(){const p=state.posts[state.idx];if(!p)return;
+  if(isVid(p)){toast('can’t copy a video',1,1);return;}
+  if(!navigator.clipboard||!window.ClipboardItem){toast('copy needs https or localhost',1,1);return;}
+  try{const blob=await currentPng();await navigator.clipboard.write([new ClipboardItem({[blob.type]:blob})]);toast('image copied',0,1);}
+  catch(err){toast('copy failed: '+(err&&err.message||err),1,1);}}
+function currentPng(){return (async()=>{
+  let im=vimg;                                             // the viewer image is already loaded same-origin
+  if(!(im.complete&&im.naturalWidth))im=await new Promise((res,rej)=>{const x=new Image();x.onload=()=>res(x);x.onerror=rej;x.src=full(state.posts[state.idx]);});
+  const cv=document.createElement('canvas');cv.width=im.naturalWidth;cv.height=im.naturalHeight;
+  cv.getContext('2d').drawImage(im,0,0);
+  return await new Promise((res,rej)=>cv.toBlob(b=>b?res(b):rej(new Error('encode failed')),'image/png'));
+})();}
+/* film strip */
+function buildStrip(){const t=$('#strip');t.innerHTML='';state.posts.forEach((p,i)=>{const d=document.createElement('div');
+  d.className='sthumb'+(i===state.idx?' cur':'')+(isBlurred(p.id)?' sblur':'');d.dataset.i=i;d.dataset.id=p.id;const im=new Image();im.alt=postAlt(p);im.loading='lazy';im.src=thumb(p);
+  d.appendChild(im);d.onclick=()=>{state.idx=i;showCurrent();markStrip();};t.appendChild(d);});requestAnimationFrame(centerStrip);}
+function markStrip(){$$('#strip .sthumb').forEach(d=>d.classList.toggle('cur',+d.dataset.i===state.idx));centerStrip();
+  // extend strip if new posts loaded
+  if($('#strip').children.length<state.posts.length)buildStrip();}
+function centerStrip(){const t=$('#strip'),cur=t.children[state.idx];if(!cur)return;
+  const off=cur.offsetLeft+cur.offsetWidth/2-window.innerWidth/2;t.style.transform=`translateX(${-off}px)`;}
+
+/* ---------- video ----------
+   The bottom strip of a video is the player's own control bar. A click or drag there belongs to the
+   player (play, scrub, volume): it must not toggle fullscreen or count as a swipe to the next post. */
+function onVideoControls(t){const v=t.target&&t.target.closest&&t.target.closest('video');if(!v)return false;
+  return t.clientY>v.getBoundingClientRect().bottom-72;}
+/* Shift+Left/Right skips 5 s in the video being viewed; the plain arrows stay prev/next post. */
+function seekVideo(d){const p=state.posts[state.idx],vv=$('#vvid');if(!p||!isVid(p)||!isFinite(vv.duration))return false;
+  vv.currentTime=clamp(vv.currentTime+d,0,vv.duration);return true;}
+
+/* single click = fullscreen toggle · double click = zoom toggle.
+   Manual click-count detection (don't rely on the native dblclick racing the fullscreen timer). */
+let clickN=0, clickT=null, lastClick=null, suppressTap=false;
+stage.addEventListener('click',e=>{if(suppressTap){suppressTap=false;return;} if(onVideoControls(e))return; lastClick=e; clickN++; clearTimeout(clickT);
+  clickT=setTimeout(()=>{const dbl=clickN>=2; clickN=0;
+    if(dbl){ if(state.mode==='zoom') setMode(state.prevMode||'chrome');
+             else { state.prevMode=state.mode; enterZoom(lastClick); } }
+    else if(state.mode==='chrome') setMode('full');
+    else if(state.mode==='full')  setMode('chrome');
+    /* single click while zoomed: no-op (exit is a double-click) */
+  },240);});
+stage.addEventListener('dblclick',e=>e.preventDefault());  /* kill native double-click text-select */
+
+/* ---------- zoom / pan ----------
+   PC: cursor position maps to which part of the image sits at screen centre (hover-pan);
+       so moving to the right edge brings the image's right side to centre. Wheel = zoom,
+       clamped to >=1 (fit) so scrolling can never drop you out of zoom. Exit = double-click.
+   Mobile: one-finger drag = pan, pinch = zoom (pinch back to fit exits).                    */
+let z={scale:1,tx:0,ty:0,baseW:0,baseH:0}, lastMouse={x:0,y:0}, tdrag=null;
+function applyZoom(){vimg.style.transform=`translate(${z.tx}px,${z.ty}px) scale(${z.scale})`;}
+function resetZoom(){z={scale:1,tx:0,ty:0,baseW:0,baseH:0};vimg.style.transformOrigin='center center';vimg.style.transform='';}
+function panToMouse(mx,my){const W=innerWidth,H=innerHeight,iw=z.baseW*z.scale,ih=z.baseH*z.scale;
+  const rx=clamp(mx/W,0,1),ry=clamp(my/H,0,1);
+  z.tx=iw>W?-(rx-.5)*iw:0; z.ty=ih>H?-(ry-.5)*ih:0; applyZoom();}
+function enterZoom(e){setMode('zoom');vimg.style.transform='';const r=vimg.getBoundingClientRect();
+  z.baseW=r.width;z.baseH=r.height;z.scale=2.4;vimg.style.transformOrigin='center center';vimg.classList.add('settle');
+  lastMouse={x:e?e.clientX:innerWidth/2,y:e?e.clientY:innerHeight/2};panToMouse(lastMouse.x,lastMouse.y);
+  setTimeout(()=>vimg.classList.remove('settle'),200);}
+/* wheel: nav when not zoomed; zoom when zoomed (never exits) */
+viewer.addEventListener('wheel',e=>{e.preventDefault();
+  if(state.mode==='zoom'){z.scale=clamp(z.scale*(e.deltaY<0?1.18:1/1.18),1,12);panToMouse(e.clientX,e.clientY);}
+  else{if(!nav._t||Date.now()-nav._t>90){nav(e.deltaY>0?1:-1);nav._t=Date.now();}}},{passive:false});
+/* pointer move: PC MOUSE hover-pan ONLY (touch handled by the gesture block below to avoid conflicts) */
+stage.addEventListener('pointermove',e=>{if(state.mode==='zoom'&&e.pointerType==='mouse'){lastMouse={x:e.clientX,y:e.clientY};panToMouse(e.clientX,e.clientY);}});
+
+/* ---------- touch gestures: swipe-nav (unzoomed) · drag-pan + momentum (zoomed) · anchored pinch-zoom ---------- */
+let touch=null, momo=null;
+const _d=(a,b)=>Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY), _m=(a,b)=>({x:(a.clientX+b.clientX)/2,y:(a.clientY+b.clientY)/2});
+function stopMomo(){if(momo){cancelAnimationFrame(momo);momo=null;}}
+function fling(vx,vy){ if(Math.hypot(vx,vy)<0.06)return; let last=performance.now();
+  const step=()=>{const now=performance.now(),dt=Math.min(32,now-last);last=now;
+    z.tx+=vx*dt;z.ty+=vy*dt;const dec=Math.pow(0.9,dt/16);vx*=dec;vy*=dec;applyZoom();
+    momo=(Math.hypot(vx,vy)>0.02)?requestAnimationFrame(step):null;};
+  momo=requestAnimationFrame(step); }
+function zoomBase(){const r=vimg.getBoundingClientRect();z.baseW=r.width;z.baseH=r.height;vimg.style.transformOrigin='center center';}
+stage.addEventListener('touchstart',e=>{stopMomo();
+  if(e.touches.length===2){const[a,b]=e.touches;
+    if(state.mode!=='zoom'){state.prevMode=state.mode;zoomBase();z.scale=1;z.tx=0;z.ty=0;setMode('zoom');}
+    touch={type:'pinch',d0:_d(a,b)||1,s0:z.scale,m0:_m(a,b),tx0:z.tx,ty0:z.ty};e.preventDefault();
+  }else if(e.touches.length===1){const t=e.touches[0];
+    if(state.mode==='zoom')touch={type:'pan',x:t.clientX,y:t.clientY,tx0:z.tx,ty0:z.ty,lx:t.clientX,ly:t.clientY,lt:performance.now(),vx:0,vy:0};
+    else if(onVideoControls(t))touch=null;   /* a drag on the player's bar is a scrub, not a swipe */
+    else touch={type:'swipe',x0:t.clientX,y0:t.clientY,moved:false};
+  }},{passive:false});
+stage.addEventListener('touchmove',e=>{if(!touch)return;
+  if(touch.type==='pinch'&&e.touches.length>=2){e.preventDefault();const[a,b]=e.touches,d=_d(a,b),m=_m(a,b),W=innerWidth,H=innerHeight;
+    const ns=clamp(touch.s0*(d/touch.d0),1,12),f=ns/touch.s0;
+    z.scale=ns; z.tx=m.x-W/2-(touch.m0.x-W/2-touch.tx0)*f; z.ty=m.y-H/2-(touch.m0.y-H/2-touch.ty0)*f; applyZoom();
+  }else if(touch.type==='pan'&&e.touches.length===1){e.preventDefault();const t=e.touches[0];
+    z.tx=touch.tx0+(t.clientX-touch.x); z.ty=touch.ty0+(t.clientY-touch.y);
+    const now=performance.now(),dt=now-touch.lt; if(dt>0){touch.vx=(t.clientX-touch.lx)/dt;touch.vy=(t.clientY-touch.ly)/dt;}
+    touch.lx=t.clientX;touch.ly=t.clientY;touch.lt=now; applyZoom();
+  }else if(touch.type==='swipe'&&e.touches.length===1){const t=e.touches[0];if(Math.abs(t.clientX-touch.x0)>10||Math.abs(t.clientY-touch.y0)>10)touch.moved=true;}
+  },{passive:false});
+stage.addEventListener('touchend',e=>{if(!touch)return;
+  if(touch.type==='pinch'){ if(z.scale<=1.03)setMode(state.prevMode||'chrome');
+    if(e.touches.length===1){const t=e.touches[0];touch={type:'pan',x:t.clientX,y:t.clientY,tx0:z.tx,ty0:z.ty,lx:t.clientX,ly:t.clientY,lt:performance.now(),vx:0,vy:0};return;}
+    touch=null;
+  }else if(touch.type==='pan'){ fling(touch.vx,touch.vy); touch=null;
+  }else if(touch.type==='swipe'){const t=e.changedTouches[0],dx=t.clientX-touch.x0,dy=t.clientY-touch.y0;
+    if(touch.moved&&Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)*1.2){suppressTap=true;setTimeout(()=>suppressTap=false,450);nav(dx<0?1:-1);}
+    else if(touch.moved&&dy>80&&dy>Math.abs(dx)*1.2){suppressTap=true;setTimeout(()=>suppressTap=false,450);closeViewer();} // swipe down -> back to search
+    touch=null;
+  }},{passive:false});
+
+/* keyboard */
+addEventListener('keydown',e=>{if($('#settings').classList.contains('on')){if(e.key==='Escape')closeSettings();return;}
+  if(!viewer.classList.contains('on')){if($('#post').classList.contains('on')&&e.key==='Escape')closePost();return;}
+  if((e.ctrlKey||e.metaKey)&&(e.key==='c'||e.key==='C')){copyCurrentImage();e.preventDefault();return;}
+  if(e.shiftKey&&(e.key==='ArrowRight'||e.key==='ArrowLeft')&&seekVideo(e.key==='ArrowRight'?5:-5)){e.preventDefault();return;}
+  if(e.key==='ArrowRight'){nav(1);e.preventDefault();}
+  else if(e.key==='ArrowLeft'){nav(-1);e.preventDefault();}
+  else if(e.key==='Escape'){if(state.mode==='zoom')setMode(state.prevMode||'chrome');else if(state.mode==='full')setMode('chrome');else closeViewer();}});
+addEventListener('resize',()=>{if(viewer.classList.contains('on'))centerStrip();});
+
+/* ---------- post page ---------- */
+const NS_ORDER=[['creator','artist'],['character'],['series','copyright'],['meta','medium'],['']];
+function nsClass(ns){if(ns==='creator'||ns==='artist')return'k-creator';if(ns==='character')return'k-character';
+  if(ns==='series'||ns==='copyright')return'k-series';if(ns==='meta'||ns==='medium')return'k-meta';return'';}
+async function openPost(){const p=state.posts[state.idx];if(!p)return;
+  try{const d=await api(`/api/post/${p.id}`);state.postId=p.id;renderPost(d.post||d);$('#psearch').value=state.q;$('#post').classList.add('on');$('#post').scrollTop=0;$('#s-mode').textContent='post';}
+  catch(e){toast('post load failed',1);}}
+function closePost(){$('#post').classList.remove('on');$('#s-mode').textContent=viewer.classList.contains('on')?'image':'grid';}
+function viewFromPost(){/* clicking the post image opens the viewer */ closePost(); if(!viewer.classList.contains('on'))openViewer(state.idx);}
+function renderPost(post){const pv=$('#pvid');blurMedia(post.id);
+  if(isVid(post)){$('#pimg').style.display='none';$('#pimg').removeAttribute('src');pv.style.display='';pv.src=full(post);}
+  else{try{pv.pause()}catch(e){}pv.removeAttribute('src');pv.style.display='none';$('#pimg').style.display='';$('#pimg').alt=postAlt(post);$('#pimg').src=full(post);}
+  renderPostInfo(post);}
+/* the post page's tags and details, apart from its picture (so a live update leaves a playing video alone) */
+function renderPostInfo(post){
+  // tags: dict {tag: count} where tag may be "namespace:value"
+  const groups={};for(const[tag,cnt]of Object.entries(post.tags||{})){const ci=tag.indexOf(':');
+    const ns=ci>0?tag.slice(0,ci):'';(groups[ns]=groups[ns]||[]).push([tag,cnt]);}
+  const seen=new Set();let html='';
+  /* each group in alphabetical order, as e621 lists a post's tags */
+  const emit=ns=>{const arr=groups[ns];if(!arr||seen.has(ns))return;seen.add(ns);arr.sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true,sensitivity:'base'}));
+    const label=ns||'general';html+=`<div class="taggroup"><h4>${esc(label)}</h4>`+
+      arr.map(([t,c])=>`<span class="tag ${nsClass(ns)}" onclick="tagSearch('${esc(t).replace(/'/g,"\\'")}')">${esc((ns?t.slice(ns.length+1):t).replace(/_/g,' '))}<span class="cnt">${c}</span></span>`).join('')+`</div>`;};
+  NS_ORDER.forEach(g=>g.forEach(emit));Object.keys(groups).forEach(emit);
+  $('#ptags').innerHTML=html||'<div class="empty" style="padding:20px">no tags</div>';
+  const mb=b=>b?(b/1048576).toFixed(1)+' MB':'?';
+  $('#pinfo').innerHTML=`<div>id <b>${post.id}</b></div><div>size <b>${mb(post.size)}</b></div>
+    <div>dims <b>${post.width||'?'}×${post.height||'?'}</b></div><div>rating <b>${post.rating??'—'}</b></div>
+    <div>posted <b>${(post.posted||'').slice(0,10)}</b></div>`+
+    ((post.sources||[]).length?`<div style="margin-top:8px">sources</div>`+post.sources.map(s=>`<div><a href="${esc(s)}" target="_blank">${esc(s).slice(0,42)}…</a></div>`).join(''):'');}
+function tagSearch(t){closePost();closeViewer();$('#search').value=t;doSearch();window.scrollTo(0,0);}
+function postSearch(){closePost();closeViewer();$('#search').value=$('#psearch').value;doSearch();window.scrollTo(0,0);}
+
+/* ---------- stream mode ----------
+   The same rules as Hyrust's stream mode: two lists of e621-syntax searches, one blurs and one hides.
+   Each tag a line mentions is one /api/ids search; the line is then worked out here, so an unknown tag
+   finds nothing without spoiling the rest of the line. Until the matches are known everything counts
+   as caught, so nothing shows early. */
+const SKEY='booru.stream-mode';
+const SDEF={enabled:false,patterns:['*'],strength:28,hideEnabled:false,hidePatterns:[],resume:{enabled:true,hideEnabled:false}};
+function loadStream(){try{const v=JSON.parse(localStorage.getItem(SKEY)||'null');if(!v)return{...SDEF};
+  const list=x=>Array.isArray(x)?x.filter(p=>typeof p==='string'):null;
+  return{enabled:!!v.enabled,patterns:list(v.patterns)??SDEF.patterns,strength:typeof v.strength==='number'?clamp(v.strength,4,60):SDEF.strength,
+    hideEnabled:!!v.hideEnabled,hidePatterns:list(v.hidePatterns)??[],
+    resume:v.resume&&(v.resume.enabled||v.resume.hideEnabled)?{enabled:!!v.resume.enabled,hideEnabled:!!v.resume.hideEnabled}:SDEF.resume};}
+  catch(e){return{...SDEF};}}
+let stream=loadStream();
+function cleanPatterns(ps){const out=[...new Set(ps.map(p=>p.trim().toLowerCase().split(/\s+/).filter(Boolean).join(' ')).filter(Boolean))];
+  return out.includes('*')?['*']:out;}
+/* e621 query lines (port of Hyrust's tagQuery.ts) */
+function qCount(s,c){let n=0;for(const ch of s)if(ch===c)n++;return n;}
+function qTokens(line){const out=[];for(const m of line.matchAll(/\S+/g)){let raw=m[0];
+  for(;;){const b=/^([-~]?)\(/.exec(raw);if(!b||qCount(raw,'(')<=qCount(raw,')'))break;out.push(b[1]+'(');raw=raw.slice(b[0].length);}
+  let trail=0;while(raw.endsWith(')')&&qCount(raw,')')>qCount(raw,'(')){trail++;raw=raw.slice(0,-1);}
+  if(raw)out.push(raw);for(let i=0;i<trail;i++)out.push(')');}return out;}
+function qParse(line){const t=qTokens(line);let i=0;
+  const items=depth=>{const out=[];while(i<t.length){const x=t[i++];
+    if(x===')'){if(depth>0)return out;continue;}
+    if(x==='('||x==='-('||x==='~('){const op=x.length===2?x[0]:'';const inner=items(depth+1);
+      if(depth+1>10)out.push(...inner);else if(inner.length)out.push({op,node:{kind:'group',items:inner}});continue;}
+    let op='',tag=x;if((x[0]==='-'||x[0]==='~')&&x.length>1){op=x[0];tag=x.slice(1);}
+    out.push({op,node:{kind:'tag',tag}});}return out;};
+  return items(0);}
+function qTags(items){const out=new Set();const walk=l=>{for(const it of l)it.node.kind==='tag'?out.add(it.node.tag):walk(it.node.items);};walk(items);return[...out];}
+function qNeedsAll(items){if(items.length&&items.every(it=>it.op==='-'))return true;return items.some(it=>it.node.kind==='group'&&qNeedsAll(it.node.items));}
+function qEval(items,files,all){
+  const node=n=>n.kind==='tag'?files(n.tag):group(n.items);
+  const group=list=>{let acc=null;const and=s=>{acc=acc===null?new Set(s):new Set([...acc].filter(id=>s.has(id)));};
+    for(const it of list)if(it.op==='')and(node(it.node));
+    const ors=list.filter(it=>it.op==='~');if(ors.length){const any=new Set();for(const it of ors)for(const id of node(it.node))any.add(id);and(any);}
+    let out=acc??new Set(all);for(const it of list){if(it.op!=='-')continue;const not=node(it.node);out=new Set([...out].filter(id=>!not.has(id)));}
+    return out;};
+  const caught=new Set(),plain=items.filter(it=>it.op!=='-');
+  if(!plain.length)for(const id of all)caught.add(id);
+  for(const it of plain)for(const id of node(it.node))caught.add(id);
+  for(const it of items){if(it.op!=='-')continue;for(const id of node(it.node))caught.delete(id);}
+  return caught;}
+const idCache=new Map();
+function idsFor(q){const c=idCache.get(q);if(c&&Date.now()-c.at<30000)return c.p;
+  const p=api(`/api/ids?query=${encodeURIComponent(q)}`).then(d=>new Set(d.ids||[])).catch(()=>new Set());
+  idCache.set(q,{at:Date.now(),p});return p;}
+async function matchLine(line){const items=qParse(line),tags=qTags(items);
+  const by=new Map(await Promise.all(tags.map(async t=>[t,await idsFor(t)])));
+  const all=qNeedsAll(items)?await idsFor('*'):new Set();
+  return qEval(items,t=>by.get(t)||new Set(),all);}
+/* one matcher per list: {key, all, set (null while working it out), ready} */
+const SM={blur:{key:'',all:false,set:null,ready:Promise.resolve()},hide:{key:'',all:false,set:null,ready:Promise.resolve()}};
+function streamKey(kind){const on=kind==='blur'?stream.enabled:stream.hideEnabled;
+  return on?cleanPatterns(kind==='blur'?stream.patterns:stream.hidePatterns).join('\n'):'';}
+function refreshMatcher(kind){const key=streamKey(kind),m=SM[kind];if(m.key===key&&m.set)return m.ready;
+  m.key=key;m.all=key==='*';m.set=null;
+  if(!key||m.all){m.set=new Set();m.ready=Promise.resolve();return m.ready;}
+  m.ready=Promise.all(key.split('\n').map(matchLine)).then(sets=>{if(m.key!==key)return;const u=new Set();for(const s of sets)for(const id of s)u.add(id);m.set=u;});
+  return m.ready;}
+function caught(kind,id){const m=SM[kind];if(!m.key)return false;if(m.all||!m.set)return true;return m.set.has(id);}
+const isBlurred=id=>caught('blur',id), isHidden=id=>caught('hide',id);
+function streamReady(kind){refreshMatcher(kind);return SM[kind].ready;}
+function blurMedia(postId){const id=postId??state.posts[state.idx]?.id,on=id!=null&&isBlurred(id);
+  for(const el of postId!=null?[$('#pimg'),$('#pvid')]:[vimg,$('#vvid')])el.classList.toggle('sblur',on);}
+function applyBlur(){$$('.cell,.sthumb').forEach(c=>c.classList.toggle('sblur',isBlurred(+c.dataset.id)));
+  if(viewer.classList.contains('on'))blurMedia();if($('#post').classList.contains('on')&&state.postId!=null)blurMedia(state.postId);}
+function renderStreamUi(){const on=stream.enabled||stream.hideEnabled,pill=$('#spill');
+  pill.classList.toggle('on',on);pill.textContent=on?'stream mode active':'stream mode';
+  pill.title=on?'click to turn stream mode off (settings has the tags)':'click to turn stream mode back on (settings has the tags)';
+  document.documentElement.style.setProperty('--stream-blur',stream.strength+'px');
+  $('#st-blur-on').checked=stream.enabled;$('#st-hide-on').checked=stream.hideEnabled;
+  $('#st-strength').value=stream.strength;$('#st-strength').style.setProperty('--p',(stream.strength-4)/56*100+'%');$('#st-strength-v').textContent=stream.strength+'px';}
+async function setStream(patch){const hideBefore=streamKey('hide');stream={...stream,...patch};
+  try{localStorage.setItem(SKEY,JSON.stringify(stream))}catch(e){}
+  renderStreamUi();refreshMatcher('blur');applyBlur();SM.blur.ready.then(applyBlur);
+  if(streamKey('hide')!==hideBefore){if(viewer.classList.contains('on'))closeViewer();doSearch();}}
+/* the footer button: everything off if anything is on, otherwise back to whatever was on before */
+function toggleStream(){if(stream.enabled||stream.hideEnabled)setStream({enabled:false,hideEnabled:false,resume:{enabled:stream.enabled,hideEnabled:stream.hideEnabled}});
+  else setStream({...stream.resume});}
+function streamDirty(){return $('#st-blur').value!==stream.patterns.join('\n')||$('#st-hide').value!==stream.hidePatterns.join('\n');}
+function saveStreamLists(){const blur=cleanPatterns($('#st-blur').value.split('\n')),hide=cleanPatterns($('#st-hide').value.split('\n'));
+  setStream({patterns:blur,hidePatterns:hide});$('#st-blur').value=blur.join('\n');$('#st-hide').value=hide.join('\n');
+  $('#st-save').disabled=true;$('#st-note').textContent='saved';}
+function openSettings(){$('#st-blur').value=stream.patterns.join('\n');$('#st-hide').value=stream.hidePatterns.join('\n');
+  $('#st-save').disabled=true;$('#st-note').textContent='';renderStreamUi();$('#settings').classList.add('on');$('#s-mode').textContent='settings';bkOpen();}
+function closeSettings(){$('#settings').classList.remove('on');$('#s-mode').textContent=viewer.classList.contains('on')?'image':'grid';}
+$('#st-blur-on').onchange=e=>setStream({enabled:e.target.checked});
+$('#st-hide-on').onchange=e=>setStream({hideEnabled:e.target.checked});
+$('#st-strength').oninput=e=>setStream({strength:+e.target.value});
+for(const t of [$('#st-blur'),$('#st-hide')])t.addEventListener('input',()=>{$('#st-save').disabled=!streamDirty();$('#st-note').textContent=streamDirty()?'unsaved changes':'';});
+
+/* ---------- layout settings (kept in this browser) ---------- */
+const LKEY='booru.layout';
+const LDEF={crop:'crop',size:'medium',hover:'long',ribbons:true,sticky:true};
+let layout=(()=>{try{return{...LDEF,...JSON.parse(localStorage.getItem(LKEY)||'{}')}}catch(e){return{...LDEF}}})();
+function applyLayout(){const h=document.documentElement.classList;
+  h.toggle('lay-full',layout.crop==='full');h.toggle('lay-small',layout.size==='small');h.toggle('lay-large',layout.size==='large');
+  h.toggle('lay-no-ribbons',!layout.ribbons);h.toggle('lay-no-sticky',!layout.sticky);
+  $$('#layout-pop .seg').forEach(g=>g.querySelectorAll('button').forEach(b=>b.classList.toggle('cur',layout[g.dataset.k]===b.dataset.v)));
+  $$('#layout-pop .sw').forEach(b=>b.classList.toggle('on',!!layout[b.dataset.k]));
+  if(layout.hover==='none')hideTip();}
+function setLayout(k,v){layout={...layout,[k]:v};try{localStorage.setItem(LKEY,JSON.stringify(layout))}catch(e){}applyLayout();
+  if(k==='size'||k==='sticky')maybeLoad();}
+$$('#layout-pop .seg').forEach(g=>g.addEventListener('click',e=>{const b=e.target.closest('button');if(b)setLayout(g.dataset.k,b.dataset.v);}));
+$$('#layout-pop .sw').forEach(b=>b.addEventListener('click',()=>setLayout(b.dataset.k,!layout[b.dataset.k])));
+function placeLayoutPop(){const pop=$('#layout-pop'),r=$('#layout-btn').getBoundingClientRect();
+  const left=Math.max(12,Math.min(r.right-286,innerWidth-286-12));pop.style.left=left+'px';pop.style.top=(r.bottom+6)+'px';}
+function toggleLayoutPop(open){const pop=$('#layout-pop'),on=open??pop.classList.contains('hidden');
+  pop.classList.toggle('hidden',!on);$('#layout-btn').classList.toggle('on',on);if(on){applyLayout();placeLayoutPop();}}
+addEventListener('mousedown',e=>{const pop=$('#layout-pop');if(!pop.classList.contains('hidden')&&!pop.contains(e.target)&&!$('#layout-btn').contains(e.target))toggleLayoutPop(false);});
+addEventListener('resize',()=>{if(!$('#layout-pop').classList.contains('hidden'))placeLayoutPop();});
+$('#side').addEventListener('scroll',()=>{if(!$('#layout-pop').classList.contains('hidden'))placeLayoutPop();},{passive:true});
+addEventListener('scroll',()=>{if(!$('#layout-pop').classList.contains('hidden'))placeLayoutPop();hideTip();},{passive:true});
+
+/* hover text: short = what the post is; long adds its tags (fetched once per post, never for a blurred one) */
+const tagCache=new Map();let tipFor=null,tipT=null;
+function hideTip(){clearTimeout(tipT);tipFor=null;$('#hovtip').classList.add('hidden');}
+function tipMeta(p){const mb=b=>b?(b/1048576).toFixed(1)+' MB':'';
+  const bits=[(p.extension||'').replace(/^\./,'').toUpperCase(),p.width&&p.height?`${p.width}×${p.height}`:'',mb(p.size),
+    p.duration>0?clockTime(p.duration):'',p.has_audio?'sound':'',(p.posted||'').slice(0,10)].filter(Boolean);
+  return `<div><b>#${p.id}</b> <span class="ht-meta">${esc(bits.join(' · '))}</span></div>`;}
+function showTip(cell,p,html){const t=$('#hovtip');t.innerHTML=html;t.classList.remove('hidden');
+  const r=cell.getBoundingClientRect(),w=t.offsetWidth,h=t.offsetHeight;
+  let x=r.left+r.width/2-w/2,y=r.bottom+6;if(y+h>innerHeight-30)y=r.top-h-6;
+  t.style.left=clamp(x,8,innerWidth-w-8)+'px';t.style.top=Math.max(8,y)+'px';}
+async function hoverCell(cell,p){if(layout.hover==='none'||matchMedia('(hover: none)').matches)return;tipFor=p.id;
+  showTip(cell,p,tipMeta(p));
+  if(layout.hover!=='long'||isBlurred(p.id))return;
+  let tags=tagCache.get(p.id);
+  if(!tags){try{const d=await api(`/api/post/${p.id}`);tags=Object.keys((d.post||d).tags||{});tagCache.set(p.id,tags);}catch(e){return;}}
+  if(tipFor!==p.id||layout.hover!=='long')return;
+  const shown=tags.slice(0,60).map(t=>t.replace(/_/g,' '));
+  showTip(cell,p,tipMeta(p)+(shown.length?`<div class="ht-tags">${esc(shown.join(', '))}${tags.length>60?` … +${tags.length-60}`:''}</div>`:''));}
+$('#grid').addEventListener('mouseover',e=>{const c=e.target.closest('.cell');if(!c||c.contains(e.relatedTarget))return;
+  const p=state.posts.find(x=>x.id===+c.dataset.id);if(!p)return;clearTimeout(tipT);tipT=setTimeout(()=>hoverCell(c,p),350);});
+$('#grid').addEventListener('mouseout',e=>{const c=e.target.closest('.cell');if(c&&!c.contains(e.relatedTarget))hideTip();});
+$('#grid').addEventListener('click',hideTip,true);
+applyLayout();
+
+/* ---------- who is browsing ---------- */
+fetch('/auth/me').then(r=>r.ok?r.json():null).then(me=>{const w=$('#who');if(!me)return;
+  if(me.kind==='guest')w.innerHTML='guest · <a href="/login">sign in</a> · <a href="/login?signup=1">sign up</a>';
+  else if(me.kind==='session')w.innerHTML=`<b>${esc(me.name)}</b>${me.role!=='user'?' · '+esc(me.role):''} · <a href="/logout">sign out</a>`;
+  else w.innerHTML=`<b>${esc(me.name)}</b>`;   /* an access key, or the daemon without auth */}).catch(()=>{});
+
+/* ---------- misc ---------- */
+function esc(s){return(s??'').toString().replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+let tT;function toast(m,bad,top){const t=$('#toast');t.textContent=m;t.style.color=bad?'var(--g3)':'var(--accent)';
+  t.style.borderColor=bad?'var(--g3)':'var(--accent)';t.classList.toggle('top',!!top);t.style.opacity='1';clearTimeout(tT);tT=setTimeout(()=>t.style.opacity='0',2600);}
+/* ---------- fuzzy tag autocomplete (*token*), completes the last space-separated token ---------- */
+let acItems=[],acSel=-1,acT=null,acEl=null;
+function lastTok(){const v=acEl.value,i=acEl.dataset.single?-1:v.lastIndexOf(' ');return{pre:i<0?'':v.slice(0,i+1),tok:v.slice(i+1)};}
+async function runAC(){const {tok}=lastTok();if(tok.trim().length<1){closeAC();return;}
+  try{const d=await api(`/api/tags?query=${encodeURIComponent('*'+tok.trim()+'*')}`);
+    acItems=Object.entries(d.tags||{}).sort((a,b)=>b[1]-a[1]).slice(0,14);
+    acSel=acItems.length?0:-1; acItems.length?renderAC():closeAC();
+  }catch(e){closeAC();}}
+function renderAC(){const el=$('#ac'),s=(acEl.closest('.sform')||acEl).getBoundingClientRect();
+  el.style.left=s.left+'px';el.style.top=(s.bottom+5)+'px';el.style.width=Math.max(s.width,240)+'px';
+  el.innerHTML=acItems.map((it,i)=>{const t=it[0],ci=t.indexOf(':');
+    const disp=ci>0?`<span class="ac-ns">${esc(t.slice(0,ci+1))}</span>${esc(t.slice(ci+1))}`:esc(t);
+    return `<div class="ac-item${i===acSel?' sel':''}" data-t="${esc(t)}">${disp}<span class="ac-cnt">${(it[1]||0).toLocaleString()}</span></div>`;}).join('');
+  el.classList.remove('hidden');
+  $$('#ac .ac-item').forEach(d=>d.addEventListener('mousedown',ev=>{ev.preventDefault();acceptAC(d.dataset.t);}));}
+function acceptAC(tag){const {pre}=lastTok();
+  /* a builder tag box: tell Blockly's editor (it listens for input; ours skips this one) */
+  if(acEl.dataset.single){acEl.value=tag;acEl.dispatchEvent(new CustomEvent('input'));}else acEl.value=pre+tag+' ';
+  closeAC();acEl.focus();}
+function closeAC(){$('#ac').classList.add('hidden');acSel=-1;}
+for(const inp of [$('#search'),$('#psearch')])attachAC(inp);
+/* completions for an input; `single` takes the whole value as one tag (the builder's tag pieces). Keys are
+   caught first, so an editor of its own (Blockly's) does not act on the Enter that picks a tag. */
+function attachAC(inp,single){if(single)inp.dataset.single='1';
+  inp.addEventListener('input',e=>{if(e instanceof CustomEvent)return;acEl=inp;clearTimeout(acT);acT=setTimeout(runAC,130);});
+  inp.addEventListener('blur',()=>setTimeout(closeAC,160));
+  inp.addEventListener('keydown',e=>{
+    const open=acEl===inp&&!$('#ac').classList.contains('hidden');
+    if(open){
+      const done=()=>{e.preventDefault();e.stopImmediatePropagation();};
+      if(e.key==='ArrowDown'){acSel=Math.min(acItems.length-1,acSel+1);renderAC();done();return;}
+      if(e.key==='ArrowUp'){acSel=Math.max(0,acSel-1);renderAC();done();return;}
+      if((e.key==='Tab'||e.key==='Enter')&&acSel>=0){acceptAC(acItems[acSel][0]);done();return;}
+      if(e.key==='Escape'){closeAC();done();return;}
+    }
+  },{capture:true});}
+addEventListener('scroll',()=>{if(!$('#ac').classList.contains('hidden'))renderAC();},{passive:true});
+for(const el of [$('#side'),$('#post'),$('#settings')])el.addEventListener('scroll',()=>{if(!$('#ac').classList.contains('hidden'))renderAC();},{passive:true});
+/* ---------- search builder ----------
+   Blockly (vendored under /vendor/, loaded the first time the settings open) with Scratch's look (the
+   zelos renderer): tag pieces are pills, "all of", "any of" and "not" hexagons. The groups take
+   block-dynamic-connection's growing inputs, kept with one empty slot at the end. The pieces are read into
+   a small tree ({t:'tag',v} or {t:'all'|'any'|'not',k:[...]}) and written out as one line of the lists'
+   syntax; a line typed or pasted there is read back into pieces. */
+const PZ={root:null};
+/* writing the tree out */
+const pzNorm=v=>v.trim().toLowerCase().replace(/^[-~]+/,'').replace(/\s+/g,'_');
+const pzPre=(op,c)=>/^[-~]/.test(c)?`${op}( ${c} )`:op+c;
+function pzEmit(n){if(!n)return'';if(n.t==='tag')return pzNorm(n.v);
+  if(n.t==='not'){const c=pzEmit(n.k[0]);return c?pzPre('-',c):'';}
+  const cs=n.k.map(pzEmit).filter(Boolean);if(!cs.length)return'';if(cs.length===1)return cs[0];
+  return`( ${(n.t==='any'?cs.map(c=>pzPre('~',c)):cs).join(' ')} )`;}
+/* at the top of a line every item counts on its own and a -item spares, so "any of" needs no brackets
+   there, nor "all of" made of one piece and some "not"s: ( ( ~a ~b ) -c ) is written a b -c */
+function pzLine(){const r=PZ.root,plain=c=>c&&!/^[-~]/.test(c);
+  const top=n=>{if(n?.t!=='any')return pzEmit(n);const cs=n.k.map(pzEmit).filter(Boolean);
+    return cs.length>1&&cs.every(plain)?cs.join(' '):pzEmit(n);};
+  if(r?.t==='all'){const kept=r.k.filter(c=>pzEmit(c)),pos=kept.filter(c=>c.t!=='not'),nots=kept.filter(c=>c.t==='not');
+    if(kept.length>1&&pos.length<=1){const p=pos.length?top(pos[0]):'';
+      if(!pos.length||plain(p))return[p,...nots.map(pzEmit)].filter(Boolean).join(' ');}}
+  return top(r);}
+/* reading a line back: inside a group plain items are all needed, ~ items any one, - items none */
+function pzNode(it){return it.node.kind==='tag'?{t:'tag',v:it.node.tag}:pzGroup(it.node.items);}
+function pzJoin(parts){return parts.length===1?parts[0]:parts.length?{t:'all',k:parts}:null;}
+function pzGroup(items){const ors=items.filter(it=>it.op==='~').map(pzNode);
+  const parts=items.filter(it=>it.op==='').map(pzNode);
+  if(ors.length)parts.push(ors.length===1?ors[0]:{t:'any',k:ors});
+  for(const it of items)if(it.op==='-')parts.push({t:'not',k:[pzNode(it)]});
+  return pzJoin(parts);}
+function pzTop(items){const pos=items.filter(it=>it.op!=='-').map(pzNode);
+  const parts=pos.length>1?[{t:'any',k:pos}]:pos;
+  for(const it of items)if(it.op==='-')parts.push({t:'not',k:[pzNode(it)]});
+  return pzJoin(parts);}
+/* the search in words, from the same tree: "Catches posts tagged a, but not tagged b or c." */
+const pzTags=(names,conj)=>{const b=names.map(n=>`<b>${esc(n)}</b>`);
+  return b.length<2?b.join(''):`${b.slice(0,-1).join(', ')} ${conj} ${b.at(-1)}`;};
+const pzIsTag=n=>n.t==='tag'&&!pzNorm(n.v).includes('*');
+const pzKids=n=>(n.k||[]).filter(c=>pzEmit(c));
+function pzSay(n,nested){if(n.t==='tag'){const v=pzNorm(n.v);
+    if(v==='*')return'of any kind';if(!v.includes('*'))return`tagged <b>${esc(v)}</b>`;
+    /* the two common wildcards in words; anything else as written */
+    const word=/^([^*]+)\*$/.exec(v),inside=/^\*([^*]+)\*$/.exec(v);
+    return word?`with a tag that has a word starting with <b>${esc(word[1])}</b>`
+      :inside?`with a tag containing <b>${esc(inside[1])}</b>`:`with a tag like <b>${esc(v)}</b>`;}
+  const kids=pzKids(n),names=cs=>cs.map(c=>pzNorm(c.v));
+  if(n.t==='not'){const c=kids[0];if(!c)return'';
+    if(c.t==='not')return pzKids(c)[0]?pzSay(pzKids(c)[0],nested):'';
+    const cs=c.t==='tag'?[c]:pzKids(c);
+    if(cs.every(pzIsTag)&&(c.t!=='all'||cs.length===1))return`not tagged ${pzTags(names(cs),'or')}`;
+    if(cs.every(pzIsTag))return`not tagged both ${pzTags(names(cs),'and')}`;
+    return`not ${pzSay(c,true)}`;}
+  if(kids.length===1&&!(n.t==='all'&&kids[0].t==='not'))return pzSay(kids[0],nested);
+  if(n.t==='any')return kids.every(pzIsTag)?`tagged ${nested?'either ':''}${pzTags(names(kids),'or')}`
+    :`either ${kids.map(c=>pzSay(c,true)).join(', or ')}`;
+  /* all of: what it needs, then "excluding posts tagged …" for its "not" pieces, the plain tags gathered into
+     one list; with nothing needed (or only *) it reads "every post excluding …" */
+  const pos=kids.filter(c=>c.t!=='not'),banned=[],other=[];
+  let out=pos.length&&pos.every(pzIsTag)?`tagged ${nested&&pos.length>1?'both ':''}${pzTags(names(pos),'and')}`
+    :pos.map(c=>pzSay(c,true)).join(', and ');
+  if(out==='of any kind')out='';
+  for(const g of kids.filter(c=>c.t==='not')){const c=pzKids(g)[0];
+    if(pzIsTag(c)||(c.t==='any'&&pzKids(c).every(pzIsTag)))banned.push(...names(c.t==='tag'?[c]:pzKids(c)));
+    else other.push(pzSay(c,true));}
+  const neg=[banned.length?`tagged ${pzTags(banned,'or')}`:'',...other].filter(Boolean).join(', or ');
+  if(!neg)return out;
+  return out?`${out}${out.includes(',')?',':''} excluding posts ${neg}`:`${nested?'any post':'every post'} excluding posts ${neg}`;}
+function pzSentence(){const r=PZ.root;if(!pzEmit(r))return'';
+  /* a search that is only a "not" reads as everything excluding it */
+  const s=pzSay(r.t==='not'&&pzKids(r)[0]?.t!=='not'?{t:'all',k:[r]}:r,false);
+  return s==='of any kind'?'Catches every post.':s.startsWith('every post')?`Catches ${s}.`:`Catches posts ${s}.`;}
+function pzOutput(keepLine){const line=pzLine();if(!keepLine)$('#pz-line').value=line;$('#pz-say').innerHTML=pzSentence();
+  for(const id of ['#pz-blur','#pz-hide'])$(id).disabled=!line;$('#pz-clear').disabled=!PZ.root&&!$('#pz-line').value;
+  pzCount(line);}
+let pzCountT,pzCountSeq=0;
+function pzCount(line){clearTimeout(pzCountT);const el=$('#pz-count'),seq=++pzCountSeq;
+  if(!line){el.textContent='';return;}if(line==='*'){el.textContent='catches every post';return;}
+  el.textContent='counting…';
+  pzCountT=setTimeout(async()=>{const s=await matchLine(line);
+    if(seq===pzCountSeq)el.textContent=`catches ${s.size.toLocaleString()} post${s.size===1?'':'s'}`;},350);}
+function pzClear(){PZ.root=null;if(BK)bkLoad(null);pzOutput();}
+function pzAdd(kind){const line=pzLine();if(!line)return;const ta=$(kind==='blur'?'#st-blur':'#st-hide');
+  let lines=ta.value.split('\n').map(s=>s.trim()).filter(Boolean);
+  /* "*" already catches everything, so a list that was only "*" is narrowed to the new line */
+  const was=lines.length===1&&lines[0]==='*';if(was)lines=[];
+  if(!lines.includes(line))lines.push(line);ta.value=lines.join('\n');ta.dispatchEvent(new Event('input'));
+  toast(`${was?'replaced * in':'added to'} the ${kind} list: save to use it`);}
+/* Blockly */
+const BK_DIR='/vendor/blockly-13.5.0/';
+let BK=null,bkLoading=null,bkThemeN=0;
+function loadScript(src){return new Promise((ok,bad)=>{const s=document.createElement('script');s.src=src;s.onload=ok;
+  s.onerror=()=>bad(new Error(src));document.head.appendChild(s);});}
+function bkOpen(){if(BK){requestAnimationFrame(()=>Blockly.svgResize(BK));return;}
+  bkLoading??=(async()=>{const el=$('#bk');el.innerHTML='<div class="bk-wait">loading the builder…</div>';
+    try{await loadScript(BK_DIR+'blockly_compressed.js');
+      await Promise.all([loadScript(BK_DIR+'en.js'),loadScript(BK_DIR+'block-dynamic-connection.js')]);}
+    catch(e){el.innerHTML='<div class="bk-wait">the builder did not load; the line below still works</div>';bkLoading=null;return;}
+    el.innerHTML='';requestAnimationFrame(bkInject);})();}
+function hexMix(a,b,t){const p=h=>{h=h.trim().replace('#','');if(h.length===3)h=[...h].map(c=>c+c).join('');
+    return[0,2,4].map(i=>parseInt(h.slice(i,i+2),16));},x=p(a),y=p(b);
+  if(x.some(isNaN)||y.some(isNaN))return a;
+  return'#'+x.map((v,i)=>Math.round(v*(1-t)+y[i]*t).toString(16).padStart(2,'0')).join('');}
+/* the blocks in the booru's colours: a dark fill of each colour with a bright edge */
+function bkTheme(){const cs=getComputedStyle(document.documentElement),v=n=>cs.getPropertyValue(n).trim();
+  const bg2=v('--bg2')||'#0d1420',st=c=>({colourPrimary:hexMix(c,bg2,.55),colourSecondary:hexMix(c,bg2,.8),colourTertiary:c});
+  return Blockly.Theme.defineTheme('booru'+(++bkThemeN),{base:Blockly.Themes.Classic,
+    blockStyles:{hy_tag:st(v('--g1')),hy_all:st(v('--accent')),hy_any:st(v('--g2')),hy_not:st(v('--g3')),
+      hy_root:{...st(v('--fg')),colourPrimary:hexMix(v('--box'),bg2,.2),hat:'cap'}},
+    componentStyles:{workspaceBackgroundColour:'#05070d',toolboxBackgroundColour:bg2,flyoutBackgroundColour:bg2,
+      flyoutForegroundColour:v('--dim'),flyoutOpacity:1,scrollbarColour:v('--box'),scrollbarOpacity:.9,
+      insertionMarkerColour:v('--accent'),insertionMarkerOpacity:.3,selectedGlowColour:v('--accent'),
+      replacementGlowColour:v('--accent'),cursorColour:v('--accent'),markerColour:v('--accent')},
+    fontStyle:{family:v('--mono')||'monospace',weight:'600',size:11}});}
+function bkRetheme(){if(BK)BK.setTheme(bkTheme());}
+function bkDefine(){const B=Blockly;if(B.Blocks.hy_tag)return;
+  const HEXAGON=1,ROUND=2;
+  /* a tag's text box completes tags like the search bar */
+  class TagField extends B.FieldTextInput{showEditor_(e,quiet){super.showEditor_(e,quiet);if(this.htmlInput_)attachAC(this.htmlInput_,true);}}
+  B.Blocks.hy_root={init(){this.appendValueInput('X').setCheck('Boolean').appendField('catch posts that are');
+    this.setInputsInline(true);this.setStyle('hy_root');this.setDeletable(false);this.setTooltip('The search: whatever is in this block.');}};
+  B.Blocks.hy_tag={init(){this.appendDummyInput().appendField('tag').appendField(new TagField('',v=>v.replace(/\s/g,'_'),{spellcheck:false}),'TAG');
+    this.setOutput(true,'Boolean');this.setOutputShape(ROUND);this.setStyle('hy_tag');
+    this.setTooltip('One tag. * is a wildcard: cat* is any tag with a word starting with cat, *cat* has cat anywhere.');}};
+  B.Blocks.hy_not={init(){this.appendValueInput('X').setCheck('Boolean').appendField('not');this.setInputsInline(true);
+    this.setOutput(true,'Boolean');this.setOutputShape(HEXAGON);this.setStyle('hy_not');this.setTooltip('Anything but the piece inside.');}};
+  /* the plugin's growing list, with our words between the slots and always one empty slot at the end */
+  const base=B.Blocks.dynamic_list_create;
+  const group=(word,join,style,tip)=>({...base,minInputs:2,
+    init(){this.itemCount=2;this.setStyle(style);this.addFirstInput();this.appendValueInput('ADD1');this.setInputsInline(true);
+      this.setOutput(true,'Boolean');this.setOutputShape(HEXAGON);this.setTooltip(tip);},
+    appendValueInput(name){const i=B.Block.prototype.appendValueInput.call(this,name).setCheck('Boolean');
+      if(this.inputList.length>1)i.appendField(join);return i;},
+    addFirstInput(){return this.appendValueInput('ADD0').appendField(word);},
+    removeUnnecessaryEmptyConns(conns){const full=conns.filter(Boolean);
+      return[...full,...Array(Math.max(this.minInputs,full.length+1)-full.length).fill(null)];}});
+  B.Blocks.hy_all=group('all of','and','hy_all','Needs every piece in it.');
+  B.Blocks.hy_any=group('any of','or','hy_any','Needs at least one piece in it.');}
+/* the pieces on the left keep their size when the workspace is zoomed */
+const BK_PANEL_SCALE=.8;
+function bkInject(){const B=Blockly;bkDefine();
+  class Panel extends B.VerticalFlyout{getFlyoutScale(){return BK_PANEL_SCALE;}}
+  BK=B.inject($('#bk'),{renderer:'zelos',theme:bkTheme(),media:BK_DIR+'media/',sounds:false,modalInputs:false,
+    toolbox:{kind:'flyoutToolbox',contents:[{kind:'label',text:'drag a piece'},
+      ...['hy_tag','hy_all','hy_any','hy_not'].map(type=>({kind:'block',type}))]},
+    trashcan:true,comments:false,collapse:false,disable:false,maxInstances:{hy_root:1},
+    zoom:{controls:true,wheel:false,startScale:.8,maxScale:1.6,minScale:.5},move:{scrollbars:true,drag:true,wheel:false},
+    plugins:{connectionPreviewer:window.decoratePreviewer(B.InsertionMarkerPreviewer),flyoutsVerticalToolbox:Panel}});
+  if(B.Events.disableOrphans)BK.addChangeListener(B.Events.disableOrphans);
+  BK.addChangeListener(bkChanged);
+  bkLoad(PZ.root);}
+/* a group with its slots out of order (one emptied in the middle, or no empty one at the end) */
+function bkShapeOk(b){const conns=b.inputList.map(i=>i.connection?.targetConnection),full=conns.filter(Boolean).length;
+  return b.isCorrectlyFormatted()&&conns.length===Math.max(2,full+1)&&conns.slice(0,full).every(Boolean);}
+function bkFix(e){const E=Blockly.Events;if(![E.BLOCK_MOVE,E.BLOCK_DELETE,E.BLOCK_CREATE].includes(e.type))return;
+  for(const b of BK.getAllBlocks(false))
+    if(b.finalizeConnections&&b.onPendingConnection&&!b.isDeadOrDying()&&!b.isInsertionMarker()&&!bkShapeOk(b)){
+      const g=E.getGroup();E.setGroup(e.group);b.finalizeConnections();E.setGroup(g);}}
+function bkNode(b){if(!b||b.isInsertionMarker())return null;
+  if(b.type==='hy_tag')return{t:'tag',v:b.getFieldValue('TAG')||''};
+  const t={hy_not:'not',hy_all:'all',hy_any:'any'}[b.type];if(!t)return null;
+  return{t,k:b.inputList.map(i=>bkNode(i.connection?.targetBlock())).filter(Boolean)};}
+function bkState(n){if(n.t==='tag')return{type:'hy_tag',fields:{TAG:n.v}};
+  if(n.t==='not')return{type:'hy_not',inputs:n.k[0]?{X:{block:bkState(n.k[0])}}:{}};
+  return{type:'hy_'+n.t,extraState:{itemCount:Math.max(2,n.k.length+1)},
+    inputs:Object.fromEntries(n.k.map((c,i)=>['ADD'+i,{block:bkState(c)}]))};}
+/* a loaded line that runs past the right edge is zoomed out to fit (to half size at most) */
+function bkLoad(n){Blockly.serialization.workspaces.load({blocks:{languageVersion:0,
+  blocks:[{type:'hy_root',x:20,y:20,deletable:false,inputs:n?{X:{block:bkState(n)}}:{}}]}},BK);
+  requestAnimationFrame(()=>{const r=BK.getBlocksByType('hy_root',false)[0];if(!r)return;
+    const w=r.getHeightWidth().width,view=BK.getMetricsManager().getViewMetrics().width;
+    BK.setScale(Math.max(.5,Math.min(.8,(view-40)/w)));BK.scrollBoundsIntoView(r.getBoundingRectangle());});}
+function bkChanged(e){if(e.isUiEvent||BK.isDragging())return;bkFix(e);
+  const r=BK.getBlocksByType('hy_root',false)[0];if(!r)return;
+  PZ.root=bkNode(r.getInputTargetBlock('X'));pzOutput(document.activeElement===$('#pz-line'));}
+$('#pz-line').addEventListener('input',e=>{const v=e.target.value.trim().toLowerCase();PZ.root=v?pzTop(qParse(v)):null;
+  if(BK)bkLoad(PZ.root);pzOutput(true);});
+pzOutput();
+/* the syntax's operators in colour */
+function qColor(s){return esc(s).replace(/\*/g,'<i class="q-wild">*</i>').replace(/[()]/g,m=>`<i class="q-par">${m}</i>`)
+  .replace(/(^|\s)([-~])(?=\S)/g,(m,sp,op)=>`${sp}<i class="${op==='-'?'q-not':'q-or'}">${op}</i>`);}
+for(const c of $$('.cs-row code'))c.innerHTML=qColor(c.textContent);
+/* ---------- live updates ----------
+   The booru follows the library as it changes: /api/events says which posts this visitor may see were
+   added, changed or deleted (or "resync" when something broader changed), and the page re-reads just
+   those, read-only. Stream mode is matched again before anything else, so a tag that should blur or hide
+   a post does so at once; an open post's tags, the hover text and the sidebar's counts follow. Bursts
+   (a bulk retag) are gathered for a moment and handled together. */
+const live={changed:new Set(),gone:new Set(),domain:new Set(),resync:false,side:false,t:null,es:null,retry:2000,seen:false,sideAt:0,sideT:null};
+function liveConnect(){if(!window.EventSource)return;
+  const es=new EventSource('/api/events');live.es=es;
+  const take=(e,into,side)=>{try{const c=JSON.parse(e.data).change||{};
+      const set=c.field==='domain'?live.domain:into;for(const id of c.ids||[])set.add(id);}catch(_){}
+    if(side)live.side=true;liveSoon();};
+  es.addEventListener('hello',()=>{live.retry=2000;if(live.seen){live.resync=true;liveSoon();}live.seen=true;});
+  es.addEventListener('files_changed',e=>take(e,live.changed,true));
+  es.addEventListener('files_added',e=>take(e,live.changed,true));
+  es.addEventListener('files_purged',e=>take(e,live.gone,true));
+  es.addEventListener('resync',()=>{live.resync=true;liveSoon();});
+  /* the browser reconnects by itself after a dropped connection; one it gave up on is retried here */
+  es.onerror=()=>{if(es.readyState===EventSource.CLOSED){es.close();setTimeout(liveConnect,live.retry);live.retry=Math.min(live.retry*2,60000);}};}
+function liveSoon(){if(!live.t)live.t=setTimeout(liveApply,250);}
+function streamRematch(kind){const m=SM[kind],key=streamKey(kind);if(!key||m.all)return Promise.resolve();
+  /* the old matches stay in use until the new ones are known, so nothing flickers */
+  return Promise.all(key.split('\n').map(matchLine)).then(sets=>{if(m.key!==key)return;const u=new Set();
+    for(const s of sets)for(const id of s)u.add(id);m.set=u;});}
+/* posts leaving the page: their cells, and the viewer or post page if it showed one */
+function dropPosts(ids){if(!ids.size)return;const cur=state.posts[state.idx],n=state.posts.length;
+  state.posts=state.posts.filter(p=>!ids.has(p.id));if(state.posts.length===n)return;
+  for(const id of ids)$(`#grid .cell[data-id="${id}"]`)?.remove();
+  const i=state.posts.indexOf(cur);state.idx=i>=0?i:Math.max(0,Math.min(state.idx,state.posts.length-1));
+  if($('#post').classList.contains('on')&&ids.has(state.postId))closePost();
+  if(viewer.classList.contains('on')){if(!state.posts.length)closeViewer();else{if(i<0)showCurrent();buildStrip();markStrip();}}
+  if(!state.posts.length)$('#empty').classList.remove('hidden');}
+async function liveApply(){live.t=null;
+  const changed=new Set(live.changed),gone=new Set(live.gone),domain=new Set(live.domain),all=live.resync,side=live.side||all;
+  live.changed.clear();live.gone.clear();live.domain.clear();live.resync=false;live.side=false;
+  idCache.clear();
+  if(all)tagCache.clear();else for(const id of [...changed,...gone,...domain])tagCache.delete(id);
+  dropPosts(gone);
+  /* moved to the trash or out of view: a shown post that no longer answers leaves the page */
+  const shown=new Set(state.posts.map(p=>p.id)),lost=new Set();
+  await Promise.all([...domain].filter(id=>shown.has(id)).slice(0,100).map(id=>
+    fetch(`/api/post/${id}`).then(r=>{if(r.status===404)lost.add(id);}).catch(()=>{})));
+  dropPosts(lost);
+  await Promise.all([streamRematch('blur'),streamRematch('hide')]);
+  applyBlur();dropPosts(new Set(state.posts.filter(p=>isHidden(p.id)).map(p=>p.id)));
+  if($('#post').classList.contains('on')&&state.postId!=null&&(all||changed.has(state.postId)||domain.has(state.postId))){
+    const id=state.postId;try{const d=await api(`/api/post/${id}`);if(state.postId===id)renderPostInfo(d.post||d);}catch(e){}}
+  if(side)liveSide();}
+/* the sidebar's tags and the totals, at most every few seconds while changes keep coming */
+function liveSide(){clearTimeout(live.sideT);const wait=live.sideAt+4000-Date.now();
+  if(wait>0){live.sideT=setTimeout(liveSide,wait);return;}live.sideAt=Date.now();const q=state.q;
+  api(`/api/post?query=${encodeURIComponent(q)}&page=0`).then(d=>{if(state.q!==q)return;if(d.tags)renderSideTags(d.tags);
+    state.total=d.total||0;$('#count').textContent=state.total.toLocaleString();$('#s-total').textContent=state.total.toLocaleString()+' posts';}).catch(()=>{});}
+function clock(){$('#clock').textContent=new Date().toTimeString().slice(0,8);}
+renderStreamUi();refreshMatcher('blur');SM.blur.ready.then(applyBlur);
+buildThemes();applyTheme((()=>{try{return localStorage.getItem('booru.theme')||'terminal'}catch(e){return'terminal'}})());
+clock();setInterval(clock,1000);
+$('#search').value=decodeURIComponent(location.hash.slice(1));doSearch();
+liveConnect();
+</script>

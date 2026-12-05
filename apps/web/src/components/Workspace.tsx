@@ -1,0 +1,452 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useLibraryEvents } from "../api/events";
+import { usePageSync } from "../state/sync";
+import { useQuery } from "@tanstack/react-query";
+import { useClient } from "../api/context";
+import {
+  loadWorkspace,
+  newDownloaderPage,
+  newKeysPage,
+  newAccountsPage,
+  newSettingsPage,
+  inboxQuery,
+  newSearchPage,
+  newDuplicatesPage,
+  newStatsPage,
+  newSubscriptionsPage,
+  pageTitle,
+  saveWorkspace,
+  type Page,
+  type QueryState,
+  type Workspace as WorkspaceState,
+} from "../state/pages";
+import SearchPage from "./SearchPage";
+import DownloaderPage from "./DownloaderPage";
+import StatsPage from "./StatsPage";
+import DuplicatesPage from "./DuplicatesPage";
+import SubscriptionsPage from "./SubscriptionsPage";
+import KeysPage from "./KeysPage";
+import AccountsPage from "./AccountsPage";
+import SettingsPage from "./SettingsPage";
+import JobToasts from "./JobToasts";
+import { DismissAllToasts, NotificationBell, NoticeSync, NoticeToasts } from "./Notifications";
+import Tooltips from "./Tooltips";
+import { toggleStreamMode, useStreamMode } from "../state/streamMode";
+import { plainText } from "./RichText";
+import { notify } from "../state/notifications";
+import ThemeControls from "./ThemeControls";
+import {
+  BarChartIcon,
+  CalendarCheckIcon,
+  DuplicatesIcon,
+  CogIcon,
+  GridIcon,
+  ImportIcon,
+  InboxTrayIcon,
+  RoundKeyIcon,
+  UsersIcon,
+  LogoMark,
+  LogoutIcon,
+  PlusIcon,
+  RefreshIcon,
+  ArchiveBoxIcon,
+  TrashCanIcon,
+} from "./Icons";
+
+/// Inbox size from which the reminder shows on arrival.
+const INBOX_REMINDER_AT = 100;
+
+export default function Workspace({ onDisconnect }: { onDisconnect: () => void }) {
+  const client = useClient();
+  const [ws, setWs] = useState<WorkspaceState>(() => loadWorkspace());
+  const [status, setStatus] = useState<string>("");
+  const [totals, setTotals] = useState<Record<string, number>>({});
+
+  useEffect(() => saveWorkspace(ws), [ws]);
+
+  const stats = useQuery({ queryKey: ["stats"], queryFn: () => client.stats(), refetchInterval: 120_000 });
+
+  // Pages live in the library; changes from anywhere arrive as events.
+  const sync = usePageSync(client, ws, setWs);
+  const live = useLibraryEvents(client, sync.onPageEvent);
+
+  // A media element must never take the browser fullscreen (a double-click
+  // on a video's controls does by default): the app's full view is the
+  // viewer. Anything that slips through is backed out at once.
+  useEffect(() => {
+    const onChange = () => {
+      const el = document.fullscreenElement;
+      if (el && (el.tagName === "VIDEO" || el.tagName === "AUDIO")) void document.exitFullscreen().catch(() => {});
+    };
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
+  const active = ws.pages.find((p) => p.id === ws.activeId) ?? ws.pages[0]!;
+
+  const updatePage = useCallback((id: string, patch: Partial<Page>) => {
+    setWs((w) => ({ ...w, pages: w.pages.map((p) => (p.id === id ? { ...p, ...patch } : p)) }));
+  }, []);
+
+  const openPage = useCallback((page: Page) => {
+    setWs((w) => ({ pages: [...w.pages, page], activeId: page.id }));
+  }, []);
+
+  const closePage = useCallback((id: string) => {
+    setWs((w) => {
+      if (w.pages.length === 1) return w;
+      const idx = w.pages.findIndex((p) => p.id === id);
+      const pages = w.pages.filter((p) => p.id !== id);
+      const activeId = w.activeId === id ? pages[Math.max(0, idx - 1)]!.id : w.activeId;
+      return { pages, activeId };
+    });
+  }, []);
+
+  const openSearch = useCallback((query: Partial<QueryState>, name?: string) => openPage(newSearchPage(name ?? "new page", query)), [openPage]);
+
+  /// Pages in the order they were last shown, most recent first, so a rail
+  /// button returns to the page of its kind the user was on last.
+  const recent = useRef<string[]>([]);
+  useEffect(() => {
+    recent.current = [active.id, ...recent.current.filter((id) => id !== active.id)].slice(0, 64);
+  }, [active.id]);
+
+  /// Opening a job's files goes back to a page already showing them: it
+  /// stays on the current page if it matches, otherwise switches to the
+  /// matching page shown most recently, and creates one only when none does.
+  const focusPage = useCallback((matches: (p: Page) => boolean, create: () => Page) => {
+    setWs((w) => {
+      const current = w.pages.find((p) => p.id === w.activeId);
+      if (current && matches(current)) return w;
+      const byRecency = recent.current.map((id) => w.pages.find((p) => p.id === id)).filter((p): p is Page => !!p && matches(p));
+      const existing = byRecency[0] ?? w.pages.find(matches);
+      if (existing) return { ...w, activeId: existing.id };
+      const page = create();
+      return { pages: [...w.pages, page], activeId: page.id };
+    });
+  }, []);
+
+  /// Rail buttons turn the current page into the one they stand for, in its
+  /// tab, rather than adding a tab or jumping to another: a page of its own
+  /// comes from "new page" (or ctrl+T) followed by a rail button. A page
+  /// that already is what the button stands for is left as it is.
+  const switchPage = useCallback((matches: (p: Page) => boolean, create: () => Page) => {
+    setWs((w) => {
+      const current = w.pages.find((p) => p.id === w.activeId);
+      if (current && matches(current)) return w;
+      const page = create();
+      if (!current) return { pages: [...w.pages, page], activeId: page.id };
+      return { pages: w.pages.map((p) => (p.id === current.id ? page : p)), activeId: page.id };
+    });
+  }, []);
+  // By scope and domain, not by name: a renamed page is still the inbox.
+  const isTrash = (p: Page) => p.kind === "search" && p.query.fileDomain === "trash";
+  const isInbox = (p: Page) => p.kind === "search" && p.query.scope === "inbox" && !isTrash(p);
+  const isArchive = (p: Page) => p.kind === "search" && p.query.scope === "archive" && !isTrash(p);
+  const isSearch = (p: Page) => p.kind === "search";
+  const isFiles = (p: Page) => isSearch(p) && p.query.scope === "all" && !isTrash(p);
+  /// A job's files as a page: reuse the page already showing that job.
+  const openJob = useCallback(
+    (q: Partial<QueryState>, name?: string) => {
+      const term = q.terms?.[0];
+      focusPage(
+        (p) => isSearch(p) && p.query.terms.length === 1 && p.query.terms[0] === term,
+        () => newSearchPage(name ?? "job", q),
+      );
+    },
+    [focusPage],
+  );
+
+  const setTotal = useCallback((id: string, total: number) => {
+    setTotals((t) => (t[id] === total ? t : { ...t, [id]: total }));
+  }, []);
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.ctrlKey && e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        openPage(newSearchPage("new page", inboxQuery()));
+      } else if (e.ctrlKey && e.key.toLowerCase() === "w") {
+        e.preventDefault();
+        closePage(active.id);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active.id, openPage, closePage]);
+
+  const files = stats.data?.domains[0]?.files ?? 0;
+
+  // Once per visit: a nudge when the inbox has piled up.
+  const reminded = useRef(false);
+  useEffect(() => {
+    if (reminded.current || !stats.data) return;
+    reminded.current = true;
+    const inbox = stats.data.inbox;
+    if (inbox >= INBOX_REMINDER_AT) {
+      notify({
+        id: "inbox-reminder",
+        kind: "warn",
+        title: `${inbox.toLocaleString()} files are waiting in your inbox`,
+        body: "Archive the ones you want to keep and trash the rest. A short inbox makes new imports easy to review.",
+        ttl_ms: 15_000,
+        action: { label: "open inbox", run: () => openSearch(inboxQuery(), "inbox") },
+      });
+    }
+  }, [stats.data, openSearch]);
+
+  return (
+    <div className="app">
+      <nav className="rail" aria-label="main">
+        <div className="logo" title="hyrust">
+          <LogoMark />
+        </div>
+        <button
+          className={"rail-btn" + (isFiles(active) ? " active" : "")}
+          onClick={() => switchPage(isFiles, () => newSearchPage("files", { terms: [] }))}
+          title="files: everything, inbox and archive"
+        >
+          <GridIcon />
+        </button>
+        <button
+          className={"rail-btn" + (active.kind === "downloader" ? " active" : "")}
+          onClick={() => switchPage((p) => p.kind === "downloader", newDownloaderPage)}
+          title="downloader: import files, urls, galleries"
+        >
+          <ImportIcon />
+        </button>
+        <button
+          className={"rail-btn" + (isInbox(active) ? " active" : "")}
+          onClick={() => switchPage(isInbox, () => newSearchPage("inbox", inboxQuery()))}
+          title="inbox"
+        >
+          <InboxTrayIcon />
+          {stats.data && stats.data.inbox > 0 && <span className="badge">{compact(stats.data.inbox)}</span>}
+        </button>
+        <button
+          className={"rail-btn" + (isArchive(active) ? " active" : "")}
+          onClick={() => switchPage(isArchive, () => newSearchPage("archive", { ...inboxQuery(), scope: "archive" }))}
+          title="archive: files you kept, out of the inbox"
+        >
+          <ArchiveBoxIcon />
+        </button>
+        <button
+          className={"rail-btn" + (isTrash(active) ? " active" : "")}
+          onClick={() => switchPage(isTrash, () => newSearchPage("trash", { terms: [], fileDomain: "trash" }))}
+          title="trash"
+        >
+          <TrashCanIcon />
+        </button>
+        <button
+          className={"rail-btn" + (active.kind === "subscriptions" ? " active" : "")}
+          onClick={() => switchPage((p) => p.kind === "subscriptions", newSubscriptionsPage)}
+          title="subscriptions"
+        >
+          <CalendarCheckIcon />
+        </button>
+        <button
+          className={"rail-btn" + (active.kind === "duplicates" ? " active" : "")}
+          onClick={() => switchPage((p) => p.kind === "duplicates", newDuplicatesPage)}
+          title="duplicates: decide potential pairs"
+        >
+          <DuplicatesIcon />
+        </button>
+        <button
+          className={"rail-btn" + (active.kind === "stats" ? " active" : "")}
+          onClick={() => switchPage((p) => p.kind === "stats", newStatsPage)}
+          title="statistics"
+        >
+          <BarChartIcon />
+        </button>
+        <button
+          className={"rail-btn" + (active.kind === "keys" ? " active" : "")}
+          onClick={() => switchPage((p) => p.kind === "keys", newKeysPage)}
+          title="agents & access keys: what AI agents and other clients may do"
+        >
+          <RoundKeyIcon />
+        </button>
+        <button
+          className={"rail-btn" + (active.kind === "accounts" ? " active" : "")}
+          onClick={() => switchPage((p) => p.kind === "accounts", newAccountsPage)}
+          title="accounts: people, roles, sign-ups and invite codes"
+        >
+          <UsersIcon />
+        </button>
+        <button
+          className={"rail-btn" + (active.kind === "settings" ? " active" : "")}
+          onClick={() => switchPage((p) => p.kind === "settings", newSettingsPage)}
+          title="settings: network routes, cookies, FlareSolverr"
+        >
+          <CogIcon />
+        </button>
+        <button className="rail-btn" onClick={() => stats.refetch()} title="refresh statistics">
+          <RefreshIcon />
+        </button>
+        <span className="spacer" />
+        <button className="rail-btn" onClick={onDisconnect} title="disconnect">
+          <LogoutIcon />
+        </button>
+      </nav>
+      <div className="main">
+        <header className="topbar">
+          <h1>{pageTitle(active)}</h1>
+          <div className="tabs" role="tablist">
+            {ws.pages.map((p) => (
+              <div
+                key={p.id}
+                role="tab"
+                className={"tab" + (p.id === active.id ? " active" : "")}
+                onClick={() => setWs((w) => ({ ...w, activeId: p.id }))}
+                onAuxClick={(e) => {
+                  if (e.button === 1) closePage(p.id);
+                }}
+              >
+                <span className="tab-title">{pageTitle(p)}</span>
+                {p.kind === "search" && totals[p.id] !== undefined && <span className="tab-count">{totals[p.id]!.toLocaleString()}</span>}
+                {ws.pages.length > 1 && (
+                  <button
+                    className="close"
+                    aria-label="close page"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closePage(p.id);
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          <span className="spacer" />
+          <NotificationBell />
+          {stats.data && (
+            <div className="stat-pills">
+              <span className="pill">
+                <b>{files.toLocaleString()}</b> files
+              </span>
+              <span className="pill">
+                <b>{stats.data.inbox.toLocaleString()}</b> inbox
+              </span>
+              <span className="pill">
+                <b>{stats.data.tags.toLocaleString()}</b> tags
+              </span>
+            </div>
+          )}
+          <button className="primary" onClick={() => openPage(newSearchPage("new page", inboxQuery()))} title="ctrl+T">
+            <PlusIcon /> new page
+          </button>
+        </header>
+        <div className="page-host">
+          {ws.pages.map((p) => (
+            <div key={p.id} className="page-slot" hidden={p.id !== active.id}>
+              {p.kind === "search" ? (
+                <SearchPage
+                  page={p}
+                  active={p.id === active.id}
+                  onQueryChange={(query) => updatePage(p.id, { query })}
+                  onPageChange={(patch) => updatePage(p.id, patch)}
+                  onOpenSearch={openSearch}
+                  onStatus={setStatus}
+                  onTotal={(t) => setTotal(p.id, t)}
+                  onLibraryChanged={() => stats.refetch()}
+                />
+              ) : p.kind === "stats" ? (
+                <StatsPage active={p.id === active.id} />
+              ) : p.kind === "duplicates" ? (
+                <DuplicatesPage active={p.id === active.id} onStatus={setStatus} />
+              ) : p.kind === "subscriptions" ? (
+                <SubscriptionsPage active={p.id === active.id} onStatus={setStatus} onOpenSearch={openSearch} />
+              ) : p.kind === "keys" ? (
+                <KeysPage active={p.id === active.id} onStatus={setStatus} />
+              ) : p.kind === "accounts" ? (
+                <AccountsPage onStatus={setStatus} />
+              ) : p.kind === "settings" ? (
+                <SettingsPage active={p.id === active.id} onStatus={setStatus} />
+              ) : (
+                <DownloaderPage active={p.id === active.id} onStatus={setStatus} onLibraryChanged={() => stats.refetch()} />
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="toasts" aria-live="polite">
+          <NoticeSync
+            onOpenJob={(job, title) =>
+              openJob(
+                { terms: [`system:job=${job}`], fileDomain: "my files" },
+                plainText(title).split(" subscription ")[0]?.split(" download")[0] ?? `job ${job}`,
+              )
+            }
+          />
+          <NoticeToasts />
+          <Tooltips />
+          <JobToasts onOpenSearch={openJob} />
+          <DismissAllToasts />
+        </div>
+        <footer className="statusbar">
+          <span>{status}</span>
+          <span className="spacer" />
+          <span
+            className={"live " + live}
+            title={
+              live === "live"
+                ? "connected to the daemon's event stream: changes show up as they happen"
+                : live === "offline"
+                  ? "event stream lost; reconnecting"
+                  : "connecting to the event stream"
+            }
+          >
+            {live === "live" ? "connected to Hyrust" : live === "offline" ? "disconnected" : "connecting…"}
+          </span>
+          <span
+            className={"sync " + (sync.state === "synced" ? "good" : sync.state === "loading" ? "busy" : "bad")}
+            title={
+              sync.state === "synced"
+                ? "pages and arrangements are stored in the library"
+                : sync.state === "read-only"
+                  ? "this key cannot manage pages; changes stay in this browser"
+                  : sync.state === "local"
+                    ? "pages are kept in this browser only"
+                    : "loading pages"
+            }
+          >
+            {sync.state === "synced" ? "pages synced" : sync.state === "loading" ? "pages syncing…" : "pages not synced"}
+          </span>
+          <StreamPill />
+          <span className="build" title="web build">
+            build {__BUILD_ID__}
+          </span>
+          <ThemeControls />
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function compact(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 10_000) return (n / 1000).toFixed(1).replace(/\.0$/, "") + "k";
+  if (n < 1_000_000) return Math.round(n / 1000) + "k";
+  return (n / 1_000_000).toFixed(1) + "m";
+}
+
+/// Stream mode at a glance, and its quick toggle.
+function StreamPill() {
+  const mode = useStreamMode();
+  return (
+    <button
+      className={"stream-pill" + (mode.enabled || mode.hideEnabled ? " on" : "")}
+      onClick={toggleStreamMode}
+      title={
+        mode.enabled || mode.hideEnabled
+          ? [mode.enabled && "matching pictures are blurred", mode.hideEnabled && "matching files are hidden"].filter(Boolean).join("; ") +
+            ". Click to turn stream mode off (settings has the tags)"
+          : "click to turn stream mode back on (settings has the tags)"
+      }
+    >
+      {mode.enabled || mode.hideEnabled ? "stream mode active" : "stream mode"}
+    </button>
+  );
+}

@@ -1,0 +1,113 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>booru · sign in</title>
+<style>
+  :root{
+    --bg:#0a0e17; --bg2:#0d1420; --box:#26314a; --box-soft:#1a2334;
+    --fg:#c6d2e2; --dim:#56637a; --faint:#313c52;
+    --accent:#4de1c1; --g1:#57e389; --g2:#e8cf5b; --g3:#f0685a;
+    --mono:'Fira Code','JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%;background:#05070d;color:var(--fg);font-family:var(--mono);-webkit-font-smoothing:antialiased}
+  body{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px}
+  .box{background:var(--bg2);border:1px solid var(--box);border-radius:14px;padding:24px 22px;width:min(360px,100%);
+    display:flex;flex-direction:column;gap:12px;box-shadow:0 16px 60px rgba(0,0,0,.6)}
+  h1{margin:0;font-size:15px;color:var(--accent);letter-spacing:.16em}
+  h1 b{color:var(--fg)}
+  .tabs{display:flex;background:#05070d;border:1px solid var(--box);border-radius:8px;overflow:hidden}
+  .tabs button{flex:1;background:transparent;border:0;color:var(--fg);font-family:inherit;font-size:13px;padding:8px;cursor:pointer}
+  .tabs button.cur{background:var(--accent);color:var(--bg);font-weight:700}
+  form{display:flex;flex-direction:column;gap:10px}
+  input{background:#05070d;border:1px solid var(--box);color:var(--fg);font-family:inherit;font-size:14px;padding:11px;border-radius:7px;width:100%}
+  input:focus{outline:none;border-color:var(--accent)}
+  .go{background:color-mix(in srgb,var(--accent) 14%,var(--bg2));border:1px solid var(--accent);color:var(--accent);font-family:inherit;
+    font-size:14px;padding:11px;border-radius:7px;cursor:pointer;font-weight:600}
+  .go:hover{background:color-mix(in srgb,var(--accent) 24%,var(--bg2))}
+  .go:disabled{opacity:.5;cursor:default}
+  .alt{display:block;text-align:center;color:var(--fg);border:1px solid var(--box);border-radius:7px;padding:10px;text-decoration:none;font-size:13px}
+  .alt:hover{border-color:var(--accent);color:var(--accent)}
+  .note{color:var(--dim);font-size:11.5px;line-height:1.55;margin:0}
+  .err{color:var(--g3);font-size:12px;margin:0}
+  .ok{color:var(--g1);font-size:12.5px;line-height:1.55;margin:0}
+  .or{display:flex;align-items:center;gap:10px;color:var(--dim);font-size:11px}
+  .or::before,.or::after{content:"";flex:1;border-top:1px solid var(--box)}
+  .hidden{display:none!important}
+</style>
+<div class="box">
+  <h1>booru<b>·</b></h1>
+  <div class="tabs hidden" id="tabs"><button id="t-in" class="cur" type="button">sign in</button><button id="t-up" type="button">sign up</button></div>
+  <form id="f-in">
+    <input id="in-name" placeholder="name" autocomplete="username" autofocus>
+    <input id="in-pass" type="password" placeholder="password" autocomplete="current-password">
+    <button class="go" id="in-go">sign in</button>
+  </form>
+  <form id="f-up" class="hidden">
+    <input id="up-name" placeholder="name (3 to 32: letters, digits, _ - .)" autocomplete="username">
+    <input id="up-pass" type="password" placeholder="password (8 or more)" autocomplete="new-password">
+    <input id="up-pass2" type="password" placeholder="password again" autocomplete="new-password">
+    <input id="up-invite" class="hidden" placeholder="invite code" autocomplete="off" spellcheck="false">
+    <p class="note" id="up-note"></p>
+    <button class="go" id="up-go">sign up</button>
+  </form>
+  <p class="err hidden" id="err"></p>
+  <p class="ok hidden" id="ok"></p>
+  <div class="or hidden" id="or">or</div>
+  <a class="alt hidden" id="sso" href="#">sign in with SSO</a>
+  <a class="alt hidden" id="guest" href="/">browse as a guest</a>
+</div>
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+/* the theme chosen on the booru (kept in this browser) */
+const THEMES={
+  terminal:['#0a0e17','#0d1420','#26314a','#1a2334','#c6d2e2','#56637a','#313c52','#4de1c1','#57e389','#e8cf5b','#f0685a'],
+  neon:['#0b0714','#120a1f','#34204a','#1c1230','#f0e9ff','#7a6a9a','#3a2a52','#33e6ff','#33e6ff','#c04dff','#ff3d9a'],
+  mocha:['#1e1e2e','#181825','#45475a','#313244','#cdd6f4','#7f849c','#313244','#cba6f7','#a6e3a1','#f9e2af','#f38ba8'],
+  gruvbox:['#282828','#1d2021','#504945','#3c3836','#ebdbb2','#928374','#3c3836','#8ec07c','#b8bb26','#fabd2f','#fb4934'],
+  tokyo:['#1a1b26','#16161e','#2f334d','#24283b','#c0caf5','#565f89','#24283b','#7aa2f7','#9ece6a','#e0af68','#f7768e'],
+  dracula:['#282a36','#21222c','#44475a','#343746','#f8f8f2','#6272a4','#343746','#bd93f9','#50fa7b','#f1fa8c','#ff5555'],
+  nord:['#2e3440','#272c36','#434c5e','#3b4252','#e5e9f0','#6c7689','#3b4252','#88c0d0','#a3be8c','#ebcb8b','#bf616a'],
+  amber:['#0a0700','#120c02','#3a2a08','#221806','#ffb642','#8a5f1a','#3a2a08','#ffcf6b','#cc7a1a','#ffb642','#ffe08a'],
+  matrix:['#000600','#001200','#0a3a0a','#052605','#7dffa0','#2a8a45','#0a3a0a','#5cff8f','#1f9a3f','#45e070','#b6ffcf'],
+};
+try{const t=THEMES[localStorage.getItem('booru.theme')];
+  if(t)['--bg','--bg2','--box','--box-soft','--fg','--dim','--faint','--accent','--g1','--g2','--g3'].forEach((v,i)=>document.documentElement.style.setProperty(v,t[i]));}catch(e){}
+
+const back=(()=>{const r=new URLSearchParams(location.search).get('return')||'/';return r.startsWith('/')&&!r.startsWith('//')?r:'/';})();
+function say(el,msg){$('#err').classList.add('hidden');$('#ok').classList.add('hidden');if(!msg)return;const e=$(el);e.textContent=msg;e.classList.remove('hidden');}
+async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  let d=null;try{d=await r.json()}catch(e){}
+  if(!r.ok)throw new Error((d&&d.error)||('error '+r.status));return d;}
+function tab(up){$('#f-in').classList.toggle('hidden',up);$('#f-up').classList.toggle('hidden',!up);
+  $('#t-in').classList.toggle('cur',!up);$('#t-up').classList.toggle('cur',up);say();(up?$('#up-name'):$('#in-name')).focus();}
+$('#t-in').onclick=()=>tab(false);$('#t-up').onclick=()=>tab(true);
+
+$('#f-in').onsubmit=async e=>{e.preventDefault();const b=$('#in-go');b.disabled=true;say();
+  try{await post('/auth/login',{name:$('#in-name').value.trim(),password:$('#in-pass').value});location.href=back;}
+  catch(err){say('#err',err.message);}finally{b.disabled=false;}};
+
+$('#f-up').onsubmit=async e=>{e.preventDefault();say();
+  const name=$('#up-name').value.trim(),password=$('#up-pass').value,invite=$('#up-invite').value.trim();
+  if(password!==$('#up-pass2').value){say('#err','the passwords differ');return;}
+  const b=$('#up-go');b.disabled=true;
+  try{const out=await post('/auth/signup',{name,password,invite:invite||undefined});
+    if(out.pending){say('#ok','Thanks, '+out.user.name+'. Your account is waiting for a moderator to approve it; sign in once it is.');$('#f-up').reset();}
+    else{await post('/auth/login',{name,password});location.href=back;}}
+  catch(err){say('#err',err.message);}finally{b.disabled=false;}};
+
+fetch('/auth/config').then(r=>r.json()).then(c=>{
+  if(c.signup_enabled){$('#tabs').classList.remove('hidden');
+    if(c.signup_invites)$('#up-invite').classList.remove('hidden');
+    $('#up-note').textContent=c.signup_open?'You can use the booru as soon as you sign up.'
+      :c.signup_approval&&c.signup_invites?'With an invite code you are in at once; without one, a moderator approves your account first.'
+      :c.signup_invites?'Signing up needs an invite code.':'A moderator approves new accounts before they can sign in.';}
+  let alt=false;
+  if(c.oidc&&c.oidc.enabled&&c.oidc.booru){const a=$('#sso');a.textContent=c.oidc.label||'sign in with SSO';
+    a.href='/auth/oidc/start?return='+encodeURIComponent(back);a.classList.remove('hidden');alt=true;}
+  if(c.guest_browse){$('#guest').href=back;$('#guest').classList.remove('hidden');alt=true;}
+  if(alt)$('#or').classList.remove('hidden');
+  if(new URLSearchParams(location.search).get('signup')==='1'&&c.signup_enabled)tab(true);
+}).catch(()=>{});
+</script>

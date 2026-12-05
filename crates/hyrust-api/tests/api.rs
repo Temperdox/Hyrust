@@ -1,0 +1,2053 @@
+//! End-to-end tests through the router with an in-memory request.
+
+use std::io::Cursor;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use hyrust_api::{ApiConfig, AppState, router};
+use hyrust_core::Permission;
+use hyrust_library::{ImportOptions, Library};
+use tower::ServiceExt;
+
+fn png(w: u32, h: u32, seed: u8) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        image::Rgb([(x as u8).wrapping_mul(seed), y as u8, seed])
+    });
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    state: Arc<AppState>,
+    key: String,
+    read_only_key: String,
+}
+
+fn fixture(no_auth: bool) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Library::init(dir.path()).unwrap();
+    let opts = ImportOptions {
+        tags: vec!["species:cat".parse().unwrap(), "red".parse().unwrap()],
+        ..Default::default()
+    };
+    lib.import_bytes(png(300, 200, 3), None, &opts).unwrap();
+    lib.import_bytes(png(640, 480, 7), None, &ImportOptions::default())
+        .unwrap();
+    let key = lib.create_access_key("test", &Permission::ALL, hyrust_core::Role::Admin).unwrap();
+    let read_only_key = lib
+        .create_access_key("ro", &[Permission::SearchForAndFetchFiles], hyrust_core::Role::Admin)
+        .unwrap();
+    Fixture {
+        _dir: dir,
+        state: Arc::new({
+            let library = Arc::new(lib);
+            let fetcher = Arc::new(
+                hyrust_net::Fetcher::new(hyrust_net::NetConfig {
+                    per_domain_min_delay_ms: 0,
+                    retries: 0,
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
+            let jobs = hyrust_jobs::Runner::new(Arc::clone(&library), fetcher, 1);
+            jobs.start();
+            AppState {
+                library,
+                config: ApiConfig { no_auth, ..Default::default() },
+                jobs,
+                hydrus: hyrust_api::hydrus::HydrusState::new(),
+                metrics: Default::default(),
+            }
+        }),
+        key,
+        read_only_key,
+    }
+}
+
+async fn call(
+    fx: &Fixture,
+    method: &str,
+    path: &str,
+    key: Option<&str>,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value, Vec<u8>) {
+    let mut req = Request::builder().method(method).uri(path);
+    if let Some(k) = key {
+        req = req.header("Hyrust-Access-Key", k);
+    }
+    let req = match body {
+        Some(b) => req
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(b.to_string()))
+            .unwrap(),
+        None => req.body(Body::empty()).unwrap(),
+    };
+    let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json, bytes)
+}
+
+#[tokio::test]
+async fn version_is_open_and_everything_else_needs_a_key() {
+    let fx = fixture(false);
+    let (status, json, _) = call(&fx, "GET", "/api/v1/version", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["api_version"], 1);
+    let (status, _, _) = call(&fx, "GET", "/api/v1/stats", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, _) = call(&fx, "GET", "/api/v1/stats", Some("deadbeef"), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, json, _) = call(&fx, "GET", "/api/v1/verify", Some(&fx.key), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["permissions"].as_array().unwrap().len(), 14);
+    // The same key in a Bearer header, and as a query parameter.
+    let req = Request::builder()
+        .uri("/api/v1/verify")
+        .header(header::AUTHORIZATION, format!("Bearer {}", fx.key))
+        .body(Body::empty())
+        .unwrap();
+    let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let (status, _, _) = call(
+        &fx,
+        "GET",
+        &format!("/api/v1/verify?access_key={}", fx.read_only_key),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn permissions_are_enforced() {
+    let fx = fixture(false);
+    let (status, _, _) = call(&fx, "GET", "/api/v1/search", Some(&fx.read_only_key), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/files/archive",
+        Some(&fx.read_only_key),
+        Some(serde_json::json!({"ids": [1]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = call(
+        &fx,
+        "GET",
+        "/api/v1/access-keys",
+        Some(&fx.read_only_key),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn search_detail_thumbnail_content() {
+    let fx = fixture(true);
+    let (status, json, _) = call(
+        &fx,
+        "GET",
+        "/api/v1/search?q=species:cat&sort=size&order=asc",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["total"], 1);
+    assert_eq!(json["files"][0]["mime"], "image/png");
+    let id = json["ids"][0].as_u64().unwrap();
+
+    let (status, json, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/search",
+        None,
+        Some(serde_json::json!({"terms": ["system:inbox"], "sort": "id"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["total"], 2);
+
+    let (status, json, _) = call(&fx, "GET", &format!("/api/v1/files/{id}"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["width"], 300);
+    assert_eq!(json["tags"][0]["tags"].as_array().unwrap().len(), 2);
+    assert_eq!(json["domains"].as_array().unwrap().len(), 1);
+
+    let (status, _, bytes) = call(
+        &fx,
+        "GET",
+        &format!("/api/v1/files/{id}/thumbnail"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(&bytes[..4], b"RIFF");
+
+    // The pack carries the same bytes for many ids in one response; unknown
+    // ids are skipped rather than failing the whole request.
+    let (status, _, pack) = call(
+        &fx,
+        "GET",
+        &format!("/api/v1/files/thumbnails?ids={id},2,999999"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let mut pos = 0;
+    let mut seen = Vec::new();
+    while pos < pack.len() {
+        let pid = u32::from_le_bytes(pack[pos..pos + 4].try_into().unwrap());
+        let mlen = u16::from_le_bytes(pack[pos + 4..pos + 6].try_into().unwrap()) as usize;
+        let mime = std::str::from_utf8(&pack[pos + 6..pos + 6 + mlen]).unwrap();
+        let dlen =
+            u32::from_le_bytes(pack[pos + 6 + mlen..pos + 10 + mlen].try_into().unwrap()) as usize;
+        let data = &pack[pos + 10 + mlen..pos + 10 + mlen + dlen];
+        assert_eq!(mime, "image/webp");
+        if pid == id as u32 {
+            assert_eq!(data, &bytes[..]);
+        }
+        seen.push(pid);
+        pos += 10 + mlen + dlen;
+    }
+    assert_eq!(seen.len(), 2, "{seen:?}");
+
+    let (status, _, bytes) = call(
+        &fx,
+        "GET",
+        &format!("/api/v1/files/{id}/content"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(&bytes[1..4], b"PNG");
+
+    let (status, _, _) = call(&fx, "GET", "/api/v1/files/999", None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn tags_archive_trash_and_upload() {
+    let fx = fixture(true);
+    let (_, json, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/files/1/tags",
+        None,
+        Some(serde_json::json!({"add": ["blue", "creator:alice"], "remove": ["red"]})),
+    )
+    .await;
+    assert_eq!(json["changes"], 3);
+    let (_, json, _) = call(&fx, "GET", "/api/v1/search?q=creator:*", None, None).await;
+    assert_eq!(json["total"], 1);
+    let (_, json, _) = call(
+        &fx,
+        "GET",
+        "/api/v1/tags/autocomplete?prefix=bl",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(json[0]["tag"], "blue");
+
+    let (_, json, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/files/archive",
+        None,
+        Some(serde_json::json!({"ids": [1]})),
+    )
+    .await;
+    assert_eq!(json["affected"], 1);
+    let (_, json, _) = call(&fx, "GET", "/api/v1/search?q=system:archive", None, None).await;
+    assert_eq!(json["total"], 1);
+
+    let (_, json, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/files/trash",
+        None,
+        Some(serde_json::json!({"ids": [2], "reason": "test"})),
+    )
+    .await;
+    assert_eq!(json["affected"], 1);
+    let (_, json, _) = call(&fx, "GET", "/api/v1/search", None, None).await;
+    assert_eq!(json["total"], 1);
+    let (_, json, _) = call(&fx, "GET", "/api/v1/search?file_domain=trash", None, None).await;
+    assert_eq!(json["total"], 1);
+    let (status, _, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/files/purge",
+        None,
+        Some(serde_json::json!({"ids": [2]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "purge needs confirm");
+    let (_, json, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/files/purge",
+        None,
+        Some(serde_json::json!({"ids": [2], "confirm": true})),
+    )
+    .await;
+    assert_eq!(json["purged"].as_array().unwrap().len(), 1);
+
+    // Upload a new file with tags.
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/import/upload?tags=uploaded&tags=species:dog")
+        .body(Body::from(png(120, 90, 11)))
+        .unwrap();
+    let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["result"]["status"], "added");
+    assert_eq!(json["file"]["width"], 120);
+    let (_, json, _) = call(&fx, "GET", "/api/v1/search?q=species:dog", None, None).await;
+    assert_eq!(json["total"], 1);
+}
+
+#[tokio::test]
+async fn all_known_tags_default_batch_edit_and_summary() {
+    let fx = fixture(true);
+    // Put a tag on file 2 in the second tag service ("downloader tags").
+    let (status, json, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/files/tags",
+        None,
+        Some(serde_json::json!({"ids": [1, 2], "service": "downloader tags", "add": ["species:fox"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["changes"], 2);
+    // Default search spans every tag service.
+    let (_, json, _) = call(&fx, "GET", "/api/v1/search?q=species:fox", None, None).await;
+    assert_eq!(json["total"], 2);
+    let (_, json, _) = call(
+        &fx,
+        "GET",
+        "/api/v1/search?q=species:fox&tag_domain=my%20tags",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(json["total"], 0);
+    // Autocomplete counts files across services.
+    let (_, json, _) = call(
+        &fx,
+        "GET",
+        "/api/v1/tags/autocomplete?prefix=species",
+        None,
+        None,
+    )
+    .await;
+    let fox = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["tag"] == "species:fox")
+        .unwrap();
+    assert_eq!(fox["count"], 2);
+    // Summary over a selection.
+    let (status, json, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/files/tags-summary",
+        None,
+        Some(serde_json::json!({"ids": [1, 2]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json[0]["tag"], "species:fox");
+    assert_eq!(json[0]["count"], 2);
+    let (_, json, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/files/tags-summary",
+        None,
+        Some(serde_json::json!({"ids": [1], "service": "my tags"})),
+    )
+    .await;
+    assert_eq!(
+        json.as_array().unwrap().len(),
+        2,
+        "species:cat and red from the fixture"
+    );
+}
+
+#[tokio::test]
+async fn jobs_queue_run_and_report() {
+    use axum::routing::get;
+    let fx = fixture(false);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new().route(
+                "/p.png",
+                get(|| async { ([(header::CONTENT_TYPE, "image/png")], png(32, 32, 5)) }),
+            ),
+        )
+        .await
+        .unwrap()
+    });
+    let url = format!("http://{addr}/p.png");
+
+    // Read-only keys cannot queue jobs.
+    let (st, _, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/jobs",
+        Some(&fx.read_only_key),
+        Some(serde_json::json!({ "kind": "import_urls", "urls": [url] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Validation.
+    let (st, j, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/jobs",
+        Some(&fx.key),
+        Some(serde_json::json!({ "kind": "import_urls", "urls": ["not a url"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{j}");
+    let (st, _, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/jobs",
+        Some(&fx.key),
+        Some(serde_json::json!({ "kind": "import_paths", "paths": [] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, j, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/jobs",
+        Some(&fx.key),
+        Some(serde_json::json!({
+            "kind": "import_urls",
+            "urls": [url, url],
+            "tags": ["creator:net"],
+            "archived": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    let id = j["id"].as_u64().unwrap();
+    assert_eq!(j["kind"], "import_urls");
+    assert_eq!(j["total"], 1, "duplicate urls collapse: {j}");
+    assert_eq!(j["params"]["tags"][0], "creator:net");
+
+    let mut job = serde_json::Value::Null;
+    for _ in 0..200 {
+        let (st, j, _) = call(
+            &fx,
+            "GET",
+            &format!("/api/v1/jobs/{id}"),
+            Some(&fx.key),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        if matches!(j["state"].as_str(), Some("done" | "failed" | "cancelled")) {
+            job = j;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(job["state"], "done", "{job}");
+    assert_eq!(job["done"], 1);
+
+    let (st, items, _) = call(
+        &fx,
+        "GET",
+        &format!("/api/v1/jobs/{id}/items?status=done"),
+        Some(&fx.key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(items["total"], 1);
+    let file_id = items["items"][0]["file_id"].as_u64().unwrap();
+    assert_eq!(items["items"][0]["note"], "added");
+    let (st, detail, _) = call(
+        &fx,
+        "GET",
+        &format!("/api/v1/files/{file_id}"),
+        Some(&fx.key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(detail["inbox"], false, "archived option honoured");
+    assert_eq!(
+        detail["urls"][0].as_str().unwrap(),
+        format!("http://{addr}/p.png")
+    );
+
+    let (st, log, _) = call(
+        &fx,
+        "GET",
+        &format!("/api/v1/jobs/{id}/log"),
+        Some(&fx.key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(log.as_array().unwrap().len() >= 2, "{log}");
+
+    let (st, list, _) = call(&fx, "GET", "/api/v1/jobs", Some(&fx.key), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    // Finished jobs cannot be paused; they can be deleted.
+    let (st, _, _) = call(
+        &fx,
+        "POST",
+        &format!("/api/v1/jobs/{id}/pause"),
+        Some(&fx.key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, d, _) = call(
+        &fx,
+        "DELETE",
+        &format!("/api/v1/jobs/{id}"),
+        Some(&fx.key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(d["deleted"], true);
+    let (st, _, _) = call(
+        &fx,
+        "GET",
+        &format!("/api/v1/jobs/{id}"),
+        Some(&fx.key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn downloaders_and_gallery_jobs() {
+    let fx = fixture(false);
+    let (st, d, _) = call(&fx, "GET", "/api/v1/downloaders", Some(&fx.key), None).await;
+    assert_eq!(st, StatusCode::OK, "{d}");
+    let gugs = d["gugs"].as_array().unwrap();
+    assert!(
+        gugs.iter()
+            .any(|g| g["name"] == "e926.net tag search" && g["functional"] == true),
+        "{d}"
+    );
+    assert!(d["url_classes"].as_u64().unwrap() >= 18);
+
+    // Gallery jobs need a gug and a query.
+    let (st, _, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/jobs",
+        Some(&fx.key),
+        Some(serde_json::json!({ "kind": "gallery", "gug": "e926.net tag search" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/jobs",
+        Some(&fx.key),
+        Some(serde_json::json!({ "kind": "gallery", "gug": "nope", "query": "x" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Importing Hydrus objects needs manage-database rights and valid JSON.
+    let (st, _, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/downloaders/import",
+        Some(&fx.read_only_key),
+        Some(serde_json::json!({ "json": "[]" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/downloaders/import",
+        Some(&fx.key),
+        Some(serde_json::json!({ "json": "not json" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let gug = serde_json::json!([
+        69,
+        "test booru tag search",
+        1,
+        [
+            "ab",
+            "https://booru.test/posts?tags=%tags%",
+            "%tags%",
+            "+",
+            "search tags",
+            "a b"
+        ]
+    ]);
+    let (st, r, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/downloaders/import",
+        Some(&fx.key),
+        Some(serde_json::json!({ "json": gug.to_string() })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(r["imported"], 1);
+    assert!(
+        r["downloaders"]["gugs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["name"] == "test booru tag search" && g["functional"] == false)
+    );
+    // The import is persisted for the next start.
+    assert_eq!(fx.state.library.downloader_imports().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn subscriptions_crud_and_controls() {
+    let fx = fixture(false);
+    let body = serde_json::json!({
+        "name": "safe pngs",
+        "gug": "e926.net tag search",
+        "queries": [{"text": "rating:safe type:png"}, {"text": ""}, {"text": "rating:safe type:gif", "name": "gifs", "tags": ["gif"]}],
+        "check_period_secs": 7200,
+        "initial_file_limit": 5,
+        "periodic_file_limit": 20,
+        "params": { "tags": ["from sub"] }
+    });
+    let (st, _, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/subscriptions",
+        Some(&fx.read_only_key),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, s, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/subscriptions",
+        Some(&fx.key),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{s}");
+    let id = s["id"].as_u64().unwrap();
+    assert_eq!(
+        s["queries"].as_array().unwrap().len(),
+        2,
+        "blank query dropped: {s}"
+    );
+    assert_eq!(s["queries"][0]["enabled"], true);
+    assert_eq!(s["params"]["tags"][0], "from sub");
+
+    let bad = serde_json::json!({ "name": "x", "gug": "nope", "queries": [{"text": "a"}] });
+    let (st, _, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/subscriptions",
+        Some(&fx.key),
+        Some(bad),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Pause, then the scheduler must leave it alone; resume; run now.
+    let (st, p, _) = call(
+        &fx,
+        "POST",
+        &format!("/api/v1/subscriptions/{id}/pause"),
+        Some(&fx.key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(p["paused"], true);
+    let (st, r, _) = call(
+        &fx,
+        "POST",
+        &format!("/api/v1/subscriptions/{id}/resume"),
+        Some(&fx.key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r["paused"], false);
+    let (st, _, _) = call(
+        &fx,
+        "POST",
+        &format!("/api/v1/subscriptions/{id}/run"),
+        Some(&fx.key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Edit: unchanged query keeps its state, new query is added.
+    let edited = serde_json::json!({
+        "name": "safe pngs and jpgs",
+        "gug": "e926.net tag search",
+        "queries": [{"text": "rating:safe type:png"}, {"text": "rating:safe type:jpg"}],
+        "check_period_secs": 3600,
+        "initial_file_limit": 5,
+        "periodic_file_limit": 20,
+        "paused": true,
+        "params": {}
+    });
+    let (st, e, _) = call(
+        &fx,
+        "PUT",
+        &format!("/api/v1/subscriptions/{id}"),
+        Some(&fx.key),
+        Some(edited),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{e}");
+    assert_eq!(e["name"], "safe pngs and jpgs");
+    assert_eq!(e["paused"], true);
+    let q: Vec<&str> = e["queries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| q["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(q, vec!["rating:safe type:png", "rating:safe type:jpg"]);
+
+    let (st, list, _) = call(&fx, "GET", "/api/v1/subscriptions", Some(&fx.key), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    let (st, d, _) = call(
+        &fx,
+        "DELETE",
+        &format!("/api/v1/subscriptions/{id}"),
+        Some(&fx.key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(d["deleted"], true);
+    let (st, _, _) = call(
+        &fx,
+        "GET",
+        &format!("/api/v1/subscriptions/{id}"),
+        Some(&fx.key),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Clients cannot queue subscription checks by hand.
+    let (st, _, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/jobs",
+        Some(&fx.key),
+        Some(serde_json::json!({ "kind": "subscription", "gug": "e926.net tag search", "query": "x" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn pages_are_stored_and_serve_their_files() {
+    let fx = fixture(false);
+    let (_, json, _) = call(&fx, "GET", "/api/v1/search?sort=id", Some(&fx.key), None).await;
+    let ids: Vec<u64> = json["ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let (a, b) = (ids[1], ids[0]); // ascending: a < b
+
+    // Read-only keys may read pages but not write them.
+    let body = serde_json::json!({
+        "position": 1, "kind": "search", "name": "by id",
+        "query": { "terms": [], "file_domain": "my files", "sort": "id", "descending": false }
+    });
+    let (status, _, _) = call(&fx, "PUT", "/api/v1/pages/p1", Some(&fx.read_only_key), Some(body.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, json, _) = call(&fx, "PUT", "/api/v1/pages/p1?client=tab-1", Some(&fx.key), Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["name"], "by id");
+    let (status, json, _) = call(&fx, "GET", "/api/v1/pages/p1/files?limit=1", Some(&fx.read_only_key), None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["total"], 2);
+    assert_eq!(json["ids"], serde_json::json!([a]));
+    assert_eq!(json["files"][0]["id"], a);
+    let (_, _, _) = call(
+        &fx,
+        "PUT",
+        "/api/v1/pages/p0",
+        Some(&fx.key),
+        Some(serde_json::json!({ "position": 0, "kind": "search", "name": "inbox", "query": { "terms": ["system:inbox"] } })),
+    )
+    .await;
+    let (_, json, _) = call(&fx, "GET", "/api/v1/pages", Some(&fx.key), None).await;
+    let names: Vec<&str> = json.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["inbox", "by id"], "tab order follows position");
+    let (status, json, _) = call(&fx, "DELETE", "/api/v1/pages/p1", Some(&fx.key), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["deleted"], true);
+    let (status, _, _) = call(&fx, "GET", "/api/v1/pages/p1", Some(&fx.key), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = call(&fx, "PUT", "/api/v1/pages/bad%20id", Some(&fx.key), Some(serde_json::json!({ "position": 0, "kind": "search", "name": "x" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let _ = b;
+}
+
+#[tokio::test]
+async fn arranging_moves_files_in_import_time_order_everywhere() {
+    let fx = fixture(false);
+    // Five more files imported in one burst, sharing a millisecond or two.
+    for seed in 10..15u8 {
+        fx.state
+            .library
+            .import_bytes(png(40, 40, seed), None, &ImportOptions::default())
+            .unwrap();
+    }
+    async fn newest_first(fx: &Fixture) -> Vec<u32> {
+        let (_, json, _) = call(fx, "GET", "/api/v1/search?sort=import_time&order=desc", Some(&fx.key), None).await;
+        json["ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect()
+    }
+    let before = newest_first(&fx).await;
+    assert_eq!(before.len(), 7);
+    // Move the oldest two (the first fixture files) to sit right after the
+    // newest one, keeping their relative order.
+    let (x, y) = (before[5], before[6]);
+    let (status, _, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/files/arrange",
+        Some(&fx.read_only_key),
+        Some(serde_json::json!({ "ids": [x, y], "anchor": before[0], "place": "older" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "arranging needs edit times");
+    let (status, json, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/files/arrange",
+        Some(&fx.key),
+        Some(serde_json::json!({ "ids": [x, y], "anchor": before[0], "place": "older" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(json["times"].as_array().unwrap().len() >= 2);
+    let after = newest_first(&fx).await;
+    assert_eq!(after[0], before[0]);
+    assert_eq!(&after[1..3], &[x, y], "{after:?}");
+    assert_eq!(&after[3..], &before[1..5], "the rest keeps its order: {after:?}");
+    // The order shows through plain file detail too: x is newer than y now.
+    let (_, dx, _) = call(&fx, "GET", &format!("/api/v1/files/{x}"), Some(&fx.key), None).await;
+    let (_, dy, _) = call(&fx, "GET", &format!("/api/v1/files/{y}"), Some(&fx.key), None).await;
+    assert!(dx["import_time_ms"].as_u64().unwrap() > dy["import_time_ms"].as_u64().unwrap());
+    // Newer than the newest file: becomes the top.
+    let (status, _, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/files/arrange",
+        Some(&fx.key),
+        Some(serde_json::json!({ "ids": [y], "anchor": after[0], "place": "newer" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let again = newest_first(&fx).await;
+    assert_eq!(again[0], y);
+    assert_eq!(again[1], after[0]);
+    // Moving a file onto itself is a no-op, unknown files are 404.
+    let (status, json, _) = call(&fx, "POST", "/api/v1/files/arrange", Some(&fx.key), Some(serde_json::json!({ "ids": [y], "anchor": y, "place": "newer" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["times"].as_array().unwrap().len(), 0);
+    let (status, _, _) = call(&fx, "POST", "/api/v1/files/arrange", Some(&fx.key), Some(serde_json::json!({ "ids": [424242], "anchor": y, "place": "newer" }))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn events_stream_announces_changes() {
+    let fx = fixture(false);
+    let mut rx = fx.state.library.subscribe();
+    // A page write by "tab-1" is announced with that client, and an archive
+    // with the files it touched.
+    let (status, _, _) = call(
+        &fx,
+        "PUT",
+        "/api/v1/pages/p1?client=tab-1",
+        Some(&fx.key),
+        Some(serde_json::json!({ "position": 0, "kind": "search", "name": "n" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ev = rx.recv().await.unwrap();
+    assert_eq!(ev.client.as_deref(), Some("tab-1"));
+    assert_eq!(ev.change, hyrust_api_types::Change::PageChanged { id: "p1".into() });
+    let (_, json, _) = call(&fx, "GET", "/api/v1/search?sort=id", Some(&fx.key), None).await;
+    let first = json["ids"][0].as_u64().unwrap() as u32;
+    let (status, _, _) = call(&fx, "POST", "/api/v1/files/archive", Some(&fx.key), Some(serde_json::json!({ "ids": [first] }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let ev = rx.recv().await.unwrap();
+    assert_eq!(
+        ev.change,
+        hyrust_api_types::Change::FilesChanged { ids: vec![first], field: hyrust_api_types::ChangedField::Inbox }
+    );
+    assert!(ev.seq >= 2);
+
+    // The same over HTTP: the stream opens with a hello, then carries the
+    // next change.
+    let req = Request::builder()
+        .uri(format!("/api/v1/events?access_key={}", fx.read_only_key))
+        .body(Body::empty())
+        .unwrap();
+    let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/event-stream"));
+    let mut body = res.into_body();
+    let mut text = String::new();
+    let hello = body.frame().await.unwrap().unwrap();
+    text.push_str(std::str::from_utf8(hello.data_ref().unwrap()).unwrap());
+    assert!(text.starts_with("event: hello"), "{text}");
+    fx.state.library.set_inbox(&[hyrust_core::FileId::new(first)], true).unwrap();
+    loop {
+        let frame = body.frame().await.unwrap().unwrap();
+        text.push_str(std::str::from_utf8(frame.data_ref().unwrap()).unwrap());
+        if text.contains("event: files_changed") {
+            break;
+        }
+    }
+    assert!(text.contains("\"field\":\"inbox\""), "{text}");
+    // Reading events needs a key.
+    let req = Request::builder().uri("/api/v1/events").body(Body::empty()).unwrap();
+    let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn activity_reports_todays_imports_and_storage() {
+    let fx = fixture(false);
+    let (status, json, _) = call(&fx, "GET", "/api/v1/stats/activity?days=30", Some(&fx.read_only_key), None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["days"], 30);
+    let daily = json["daily"].as_array().unwrap();
+    let names: Vec<&str> = daily.iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["imported", "trashed", "purged", "tag_events"]);
+    let imported = daily[0]["values"].as_array().unwrap();
+    assert_eq!(imported.len(), 30);
+    assert_eq!(imported[29], 2, "both fixture files were imported today");
+    let tags = daily[3]["values"].as_array().unwrap();
+    assert_eq!(tags[29], 2, "two mapping events today");
+    assert_eq!(json["growth"].as_array().unwrap().len(), 1);
+    assert_eq!(json["growth"][0]["cumulative"], 2);
+    assert!(json["bytes_total"].as_u64().unwrap() > 0);
+    assert_eq!(json["bytes_by_kind"][0]["name"], "image");
+    assert_eq!(json["bytes_by_kind"][0]["files"], 2);
+    // Trash one: a deletion shows up today.
+    let (_, s, _) = call(&fx, "GET", "/api/v1/search?sort=id", Some(&fx.key), None).await;
+    let first = s["ids"][0].clone();
+    call(&fx, "POST", "/api/v1/files/trash", Some(&fx.key), Some(serde_json::json!({ "ids": [first] }))).await;
+    let (_, json, _) = call(&fx, "GET", "/api/v1/stats/activity?days=1", Some(&fx.key), None).await;
+    assert_eq!(json["daily"][1]["values"][0], 1);
+    assert_eq!(json["deletions"], 1);
+}
+
+async fn stats(fx: &Fixture) -> serde_json::Value {
+    call(fx, "GET", "/api/v1/stats", Some(&fx.key), None).await.1
+}
+
+#[tokio::test]
+async fn stats_count_held_files_not_records_of_deleted_ones() {
+    let fx = fixture(false);
+    let k = Some(fx.key.as_str());
+    let s = stats(&fx).await;
+    assert_eq!((s["files"].as_u64(), s["inbox"].as_u64(), s["archive"].as_u64(), s["known_files"].as_u64()), (Some(2), Some(2), Some(0), Some(2)));
+    // Archive file 1, trash file 2: the trash holds it, but neither the
+    // inbox nor the archive counts it, though it keeps its inbox flag.
+    call(&fx, "POST", "/api/v1/files/archive", k, Some(serde_json::json!({ "ids": [1] }))).await;
+    call(&fx, "POST", "/api/v1/files/trash", k, Some(serde_json::json!({ "ids": [2] }))).await;
+    let s = stats(&fx).await;
+    assert_eq!((s["files"].as_u64(), s["inbox"].as_u64(), s["archive"].as_u64(), s["known_files"].as_u64()), (Some(2), Some(0), Some(1), Some(2)));
+    // Purged, file 2 is only a record: not a file, not in the inbox, not in
+    // the storage total or the type counts.
+    let (status, json, _) = call(&fx, "POST", "/api/v1/files/purge", k, Some(serde_json::json!({ "ids": [2], "confirm": true }))).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let s = stats(&fx).await;
+    assert_eq!((s["files"].as_u64(), s["inbox"].as_u64(), s["archive"].as_u64(), s["known_files"].as_u64()), (Some(1), Some(0), Some(1), Some(2)));
+    let mimes: u64 = s["mimes"].as_array().unwrap().iter().map(|m| m["files"].as_u64().unwrap()).sum();
+    assert_eq!(mimes, 1);
+    let (_, a, _) = call(&fx, "GET", "/api/v1/stats/activity?days=1", k, None).await;
+    assert_eq!(a["bytes_by_kind"][0]["files"], 1);
+}
+
+#[tokio::test]
+async fn a_page_scope_holds_when_its_terms_are_cleared() {
+    let fx = fixture(false);
+    let k = Some(fx.key.as_str());
+    call(&fx, "POST", "/api/v1/files/archive", k, Some(serde_json::json!({ "ids": [1] }))).await;
+    let total = |scope: Option<&'static str>| {
+        let fx = &fx;
+        async move {
+            let mut query = serde_json::json!({ "terms": [], "file_domain": "my files", "sort": "id" });
+            if let Some(s) = scope {
+                query["scope"] = serde_json::json!(s);
+            }
+            let body = serde_json::json!({ "position": 0, "kind": "search", "name": "inbox", "query": query });
+            let (status, json, _) = call(fx, "PUT", "/api/v1/pages/s1", Some(&fx.key), Some(body)).await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+            let (_, json, _) = call(fx, "GET", "/api/v1/pages/s1/files?limit=10", Some(&fx.key), None).await;
+            (json["total"].as_u64().unwrap(), json["ids"].clone())
+        }
+    };
+    // no terms: the scope alone decides
+    assert_eq!(total(Some("inbox")).await, (1, serde_json::json!([2])));
+    assert_eq!(total(Some("archive")).await, (1, serde_json::json!([1])));
+    assert_eq!(total(Some("all")).await.0, 2);
+    // a page saved before scopes has none and shows everything
+    assert_eq!(total(None).await.0, 2);
+    let (_, json, _) = call(&fx, "GET", "/api/v1/pages/s1", Some(&fx.key), None).await;
+    assert_eq!(json["query"]["scope"], serde_json::Value::Null);
+    // and a search takes the scope beside its terms
+    let (_, json, _) = call(&fx, "POST", "/api/v1/search", k, Some(serde_json::json!({ "terms": [], "scope": "archive" }))).await;
+    assert_eq!(json["total"], 1);
+}
+
+#[tokio::test]
+async fn hybooru_compatible_api_serves_a_booru_front_end() {
+    let fx = fixture(false);
+    let k = Some(fx.read_only_key.as_str());
+    // guests browse the booru while the owner allows it, and only the booru
+    let (status, _, _) = call(&fx, "GET", "/api/v1/hybooru/api/post", None, None).await;
+    assert_eq!(status, StatusCode::OK, "guests may browse");
+    let (status, _, _) = call(&fx, "GET", "/api/v1/search", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "but not the rest of the API");
+    let mut s = fx.state.library.account_settings().unwrap();
+    s.guest_browse = false;
+    fx.state.library.set_account_settings(&hyrust_library::accounts::Actor::local(), s).unwrap();
+    let (status, _, _) = call(&fx, "GET", "/api/v1/hybooru/api/post", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "guests off: a key or sign-in is required");
+
+    let (status, list, _) = call(&fx, "GET", "/api/v1/hybooru/api/post?query=&page=0", k, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["total"], 2);
+    assert_eq!(list["pageSize"], 72);
+    let posts = list["posts"].as_array().unwrap();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0]["extension"], ".png");
+    let sidebar = list["tags"].as_array().unwrap();
+    assert!(sidebar.iter().any(|t| t[0] == "species:cat" && t[1] == 1), "{list}");
+    assert_eq!(posts[0]["mime"], "image/png");
+    assert!(posts[0]["posted"].as_str().unwrap().ends_with('Z'));
+    let (_, page1, _) = call(&fx, "GET", "/api/v1/hybooru/api/post?page=1", k, None).await;
+    assert_eq!(page1["posts"].as_array().unwrap().len(), 0);
+    assert!(page1.get("tags").is_none(), "only the first page lists tags");
+
+    // tags go out with underscores and come back in through queries
+    let (_, cats, _) = call(&fx, "GET", "/api/v1/hybooru/api/post?query=species:cat%20order:id_asc", k, None).await;
+    assert_eq!(cats["total"], 1);
+    let id = cats["posts"][0]["id"].as_u64().unwrap();
+    let hash = cats["posts"][0]["hash"].as_str().unwrap().to_string();
+    let (_, none, _) = call(&fx, "GET", "/api/v1/hybooru/api/post?query=-red", k, None).await;
+    assert_eq!(none["total"], 1);
+    let (status, post, _) = call(&fx, "GET", &format!("/api/v1/hybooru/api/post/{id}"), k, None).await;
+    assert_eq!(status, StatusCode::OK, "{post}");
+    assert_eq!(post["tags"]["species:cat"], 1);
+    assert_eq!(post["tags"]["red"], 1);
+    assert_eq!(post["width"], 300);
+    assert!(post["sources"].is_array());
+    let (status, _, _) = call(&fx, "GET", "/api/v1/hybooru/api/post/999", k, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (_, ids, _) = call(&fx, "GET", "/api/v1/hybooru/api/ids?query=species:cat", k, None).await;
+    assert_eq!(ids["ids"], serde_json::json!([id]));
+    let (_, ids, _) = call(&fx, "GET", "/api/v1/hybooru/api/ids?query=", k, None).await;
+    assert_eq!(ids["ids"], serde_json::json!([]));
+    let (status, ids, _) = call(&fx, "GET", "/api/v1/hybooru/api/ids?query=system:bogus%3E", k, None).await;
+    assert_eq!((status, ids["ids"].clone()), (StatusCode::OK, serde_json::json!([])), "an unreadable query finds nothing");
+    assert!(post.get("has_audio").is_some() && post.get("frames").is_some());
+    let (_, tags, _) = call(&fx, "GET", "/api/v1/hybooru/api/tags?query=*re*", k, None).await;
+    assert_eq!(tags["tags"]["red"], 1, "{tags}");
+
+    // files by hash, with byte ranges; thumbnails
+    let (status, _, bytes) = call(&fx, "GET", &format!("/api/v1/hybooru/files/f{hash}.png"), k, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(bytes.starts_with(b"\x89PNG"));
+    let req = Request::builder()
+        .uri(format!("/api/v1/hybooru/files/f{hash}.png"))
+        .header("Hyrust-Access-Key", fx.read_only_key.as_str())
+        .header(header::RANGE, "bytes=0-3")
+        .body(Body::empty())
+        .unwrap();
+    let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res.into_body().collect().await.unwrap().to_bytes().len(), 4);
+    let (status, _, thumb) = call(&fx, "GET", &format!("/api/v1/hybooru/files/t{hash}.thumbnail"), k, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!thumb.is_empty());
+    let (status, _, _) = call(&fx, "GET", &format!("/api/v1/hybooru/files/f{}.png", "0".repeat(64)), k, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+async fn call_with(
+    fx: &Fixture,
+    method: &str,
+    path: &str,
+    headers: &[(&str, String)],
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value, axum::http::HeaderMap) {
+    let mut req = Request::builder().method(method).uri(path);
+    for (k, v) in headers {
+        req = req.header(*k, v);
+    }
+    let req = match body {
+        Some(b) => req.header(header::CONTENT_TYPE, "application/json").body(Body::from(b.to_string())).unwrap(),
+        None => req.body(Body::empty()).unwrap(),
+    };
+    let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null), headers)
+}
+
+#[tokio::test]
+async fn accounts_sign_up_sign_in_and_roles_over_the_api() {
+    use serde_json::json;
+    let fx = fixture(false);
+    let admin_key = Some(fx.key.as_str());
+
+    // the sign-in page's facts are public
+    let (status, cfg, _) = call(&fx, "GET", "/api/v1/auth/config", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!((cfg["guest_browse"].clone(), cfg["has_owner"].clone()), (json!(true), json!(false)));
+
+    // an admin key claims ownership once
+    let (status, owner, _) =
+        call(&fx, "POST", "/api/v1/auth/claim-owner", admin_key, Some(json!({"name": "boss", "password": "correct horse"}))).await;
+    assert_eq!(status, StatusCode::OK, "{owner}");
+    assert_eq!(owner["role"], "owner");
+    let (status, _, _) =
+        call(&fx, "POST", "/api/v1/auth/claim-owner", admin_key, Some(json!({"name": "boss2", "password": "correct horse"}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // sign-up without a code waits; signing in is refused until approved
+    let (status, out, _) = call(&fx, "POST", "/api/v1/auth/signup", None, Some(json!({"name": "newbie", "password": "password1"}))).await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(out["pending"], true);
+    let newbie = out["user"]["id"].as_u64().unwrap();
+    let (status, _, _) = call(&fx, "POST", "/api/v1/auth/login", None, Some(json!({"name": "newbie", "password": "password1"}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // the owner signs in: a token and a cookie
+    let (status, login, headers) =
+        call_with(&fx, "POST", "/api/v1/auth/login", &[], Some(json!({"name": "boss", "password": "correct horse"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let token = login["token"].as_str().unwrap().to_string();
+    let cookie = headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().to_string();
+    assert!(cookie.starts_with(&format!("hyrust_session={token}")) && cookie.contains("HttpOnly") && cookie.contains("SameSite=Lax"));
+    let as_owner = [("cookie", format!("hyrust_session={token}"))];
+    let (_, me, _) = call_with(&fx, "GET", "/api/v1/auth/me", &as_owner, None).await;
+    assert_eq!((me["kind"].clone(), me["role"].clone()), (json!("session"), json!("owner")));
+    // a session is as good as a key for the rest of the API
+    let (status, _, _) = call_with(&fx, "GET", "/api/v1/stats", &as_owner, None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // the owner approves, makes an invite, and makes an admin
+    let (status, _, _) = call_with(&fx, "POST", &format!("/api/v1/users/{newbie}/approve"), &as_owner, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, inv, _) = call_with(&fx, "POST", "/api/v1/invites", &as_owner, Some(json!({"max_uses": 1, "note": "one friend"}))).await;
+    let code = inv["code"].as_str().unwrap().to_string();
+    let (_, out, _) =
+        call(&fx, "POST", "/api/v1/auth/signup", None, Some(json!({"name": "friend", "password": "password1", "invite": code}))).await;
+    assert_eq!(out["pending"], false, "a code skips approval");
+    let (_, out, _) =
+        call(&fx, "POST", "/api/v1/auth/signup", None, Some(json!({"name": "friend2", "password": "password1", "invite": code}))).await;
+    assert!(out["pending"].is_null(), "the code is used up: {out}");
+    let (status, anna, _) = call_with(&fx, "POST", "/api/v1/users", &as_owner, Some(json!({"name": "anna", "password": "password1", "role": "admin"}))).await;
+    assert_eq!(status, StatusCode::OK, "{anna}");
+
+    // an admin elevates a user to moderator, not to admin
+    let (_, login, _) = call(&fx, "POST", "/api/v1/auth/login", None, Some(json!({"name": "anna", "password": "password1"}))).await;
+    let as_admin = [("authorization", format!("Bearer {}", login["token"].as_str().unwrap()))];
+    let (status, u, _) = call_with(&fx, "PATCH", &format!("/api/v1/users/{newbie}"), &as_admin, Some(json!({"role": "moderator"}))).await;
+    assert_eq!((status, u["role"].clone()), (StatusCode::OK, json!("moderator")));
+    let (status, _, _) = call_with(&fx, "PATCH", &format!("/api/v1/users/{newbie}"), &as_admin, Some(json!({"role": "admin"}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // a plain user sees the booru but manages nothing and cannot import
+    let (_, login, _) = call(&fx, "POST", "/api/v1/auth/login", None, Some(json!({"name": "friend", "password": "password1"}))).await;
+    let as_user = [("cookie", format!("hyrust_session={}", login["token"].as_str().unwrap()))];
+    let (status, _, _) = call_with(&fx, "GET", "/api/v1/hybooru/api/post", &as_user, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call_with(&fx, "GET", "/api/v1/users", &as_user, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = call_with(&fx, "POST", "/api/v1/files/archive", &as_user, Some(json!({"ids": [1]}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // signing out ends the session
+    let (status, _, headers) = call_with(&fx, "POST", "/api/v1/auth/logout", &as_owner, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().contains("Max-Age=0"));
+    let (status, _, _) = call_with(&fx, "GET", "/api/v1/stats", &as_owner, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+fn owner_actor() -> hyrust_library::accounts::Actor {
+    hyrust_library::accounts::Actor::local()
+}
+
+#[tokio::test]
+async fn trusted_proxy_headers_sign_people_in_only_from_the_proxy() {
+    use axum::extract::ConnectInfo;
+    use hyrust_api::tls::PeerAddr;
+    let fx = fixture(false);
+    let mut id = fx.state.library.identity_settings().unwrap();
+    id.proxy.enabled = true;
+    id.proxy.trusted = vec!["10.0.0.5".into()];
+    id.proxy.roles.moderators = vec!["mods".into()];
+    id.proxy.roles.users = vec!["family".into()];
+    id.proxy.roles.require_group = true;
+    fx.state.library.set_identity_settings(&owner_actor(), id).unwrap();
+
+    let me = |from: &str, user: &str, groups: &str| {
+        let mut req = Request::builder().uri("/api/v1/auth/me").header("Remote-User", user).header("Remote-Groups", groups).body(Body::empty()).unwrap();
+        req.extensions_mut().insert(ConnectInfo(PeerAddr(format!("{from}:40000").parse().unwrap())));
+        let state = Arc::clone(&fx.state);
+        async move {
+            let res = router(state).oneshot(req).await.unwrap();
+            let status = res.status();
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            (status, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default())
+        }
+    };
+    let (status, who) = me("10.0.0.5", "carol", "family,mods").await;
+    assert_eq!(status, StatusCode::OK, "{who}");
+    assert_eq!((who["kind"].as_str(), who["role"].as_str(), who["name"].as_str()), (Some("session"), Some("moderator"), Some("carol")));
+    // the same headers from anywhere else are ignored
+    let (status, _) = me("10.0.0.9", "carol", "mods").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // a person in no allowed group is refused
+    let (status, _) = me("10.0.0.5", "mallory", "strangers").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // the proxy cannot make an owner, even of a name the owner holds
+    fx.state.library.create_user(&owner_actor(), "boss", "password1", hyrust_core::Role::Owner).unwrap();
+    let (_, who) = me("10.0.0.5", "boss", "mods").await;
+    assert_eq!((who["role"].as_str(), who["name"].as_str()), (Some("moderator"), Some("boss-2")));
+}
+
+#[tokio::test]
+async fn role_sync_over_the_api() {
+    use serde_json::json;
+    let fx = fixture(false);
+    let mut id = fx.state.library.identity_settings().unwrap();
+    id.sync.push(hyrust_api_types::SyncSource { name: "ldap".into(), key_prefix: fx.key[..8].to_string(), max_role: hyrust_core::Role::Admin });
+    fx.state.library.set_identity_settings(&owner_actor(), id).unwrap();
+    let body = json!({"source": "ldap", "users": [{"name": "amy", "role": "admin"}, {"name": "bo", "role": "user", "disabled": true}], "prune": false});
+    let (status, report, _) = call(&fx, "POST", "/api/v1/accounts/sync", Some(&fx.read_only_key), Some(body.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "another key: {report}");
+    let (status, report, _) = call(&fx, "POST", "/api/v1/accounts/sync", Some(&fx.key), Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["created"], 2);
+    let users = fx.state.library.users().unwrap();
+    assert!(users.iter().any(|u| u.name == "amy" && u.role == hyrust_core::Role::Admin));
+    // the identity settings are the owner's alone, and hide the secret
+    let (status, _, _) = call(&fx, "GET", "/api/v1/accounts/identity", Some(&fx.key), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "an admin key is not the owner");
+}
+
+/// A stand-in OpenID Connect provider: discovery and a token endpoint that
+/// answers any code with an ID token whose nonce is the code (the test
+/// passes the nonce as the code).
+async fn fake_provider() -> String {
+    use axum::routing::{get, post};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let iss = issuer.clone();
+    let app = axum::Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get({
+                let iss = iss.clone();
+                move || async move {
+                    axum::Json(serde_json::json!({
+                        "issuer": iss,
+                        "authorization_endpoint": format!("{iss}/authorize"),
+                        "token_endpoint": format!("{iss}/token"),
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/token",
+            post({
+                let iss = iss.clone();
+                move |body: String| async move {
+                    let form: std::collections::HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+                    assert_eq!(form.get("grant_type").map(String::as_str), Some("authorization_code"));
+                    assert!(form.get("code_verifier").is_some_and(|v| v.len() >= 43), "PKCE verifier sent");
+                    assert_eq!(form.get("client_secret").map(String::as_str), Some("s3cret"));
+                    let claims = serde_json::json!({
+                        "iss": iss, "aud": "hyrust", "exp": 4_000_000_000u64, "nonce": form["code"],
+                        "sub": "subject-1", "preferred_username": "ann", "groups": ["hyrust-mods"],
+                    });
+                    use base64ct::{Base64UrlUnpadded, Encoding};
+                    let jwt = format!("e30.{}.x", Base64UrlUnpadded::encode_string(claims.to_string().as_bytes()));
+                    axum::Json(serde_json::json!({ "id_token": jwt, "access_token": "at", "token_type": "Bearer" }))
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    issuer
+}
+
+#[tokio::test]
+async fn openid_connect_sign_in_end_to_end() {
+    let issuer = fake_provider().await;
+    let fx = fixture(false);
+    let mut id = fx.state.library.identity_settings().unwrap();
+    id.oidc.enabled = true;
+    id.oidc.issuer = issuer.clone();
+    id.oidc.client_id = "hyrust".into();
+    id.oidc.client_secret = "s3cret".into();
+    id.oidc.public_url = "https://hyrust.example.net".into();
+    id.oidc.roles.moderators = vec!["hyrust-mods".into()];
+    fx.state.library.set_identity_settings(&owner_actor(), id).unwrap();
+    let shown = fx.state.library.identity_settings().unwrap();
+    assert!(shown.oidc.client_secret.is_empty() && shown.oidc.has_secret, "the secret is never read back");
+    let (_, cfg, _) = call(&fx, "GET", "/api/v1/auth/config", None, None).await;
+    assert_eq!(cfg["oidc"]["enabled"], true);
+
+    // start: a redirect to the provider with state, nonce and PKCE
+    let (status, _, headers) = call_with(&fx, "GET", "/api/v1/auth/oidc/start?return=/booru", &[], None).await;
+    assert!(status.is_redirection(), "{status}");
+    let loc = url::Url::parse(headers.get(header::LOCATION).unwrap().to_str().unwrap()).unwrap();
+    assert!(loc.as_str().starts_with(&format!("{issuer}/authorize")));
+    let q: std::collections::HashMap<String, String> = loc.query_pairs().into_owned().collect();
+    assert_eq!(q["redirect_uri"], "https://hyrust.example.net/api/v1/auth/oidc/callback");
+    assert_eq!(q["code_challenge_method"], "S256");
+    // the provider sends the person back; the code carries the nonce for the fake
+    let back = format!("/api/v1/auth/oidc/callback?code={}&state={}", q["nonce"], q["state"]);
+    let (status, _, headers) = call_with(&fx, "GET", &back, &[], None).await;
+    assert!(status.is_redirection(), "{status}");
+    assert_eq!(headers.get(header::LOCATION).unwrap(), "/booru");
+    let cookie = headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+    let (_, who, _) = call_with(&fx, "GET", "/api/v1/auth/me", &[("cookie", cookie)], None).await;
+    assert_eq!((who["role"].as_str(), who["name"].as_str()), (Some("moderator"), Some("ann")));
+    // a state is good once
+    let (status, _, _) = call_with(&fx, "GET", &back, &[], None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+async fn booru_call(fx: &Fixture, method: &str, path: &str, headers: &[(&str, String)], body: Option<serde_json::Value>) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut req = Request::builder().method(method).uri(path);
+    for (k, v) in headers {
+        req = req.header(*k, v);
+    }
+    let req = match body {
+        Some(b) => req.header(header::CONTENT_TYPE, "application/json").body(Body::from(b.to_string())).unwrap(),
+        None => req.body(Body::empty()).unwrap(),
+    };
+    let res = hyrust_api::booru::router(Arc::clone(&fx.state), None).oneshot(req).await.unwrap();
+    let status = res.status();
+    let h = res.headers().clone();
+    (status, h, res.into_body().collect().await.unwrap().to_bytes().to_vec())
+}
+
+#[tokio::test]
+async fn the_booru_serves_guests_accounts_and_keys() {
+    use serde_json::json;
+    let fx = fixture(false);
+    // guests browse while allowed: the page and the listing
+    let (status, _, page) = booru_call(&fx, "GET", "/", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&page).contains("<title>booru</title>"));
+    let (status, h, body) = booru_call(&fx, "GET", "/api/post?page=0", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(h.get(header::CACHE_CONTROL).unwrap(), "no-store", "listings are never cached");
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap()["total"], 2);
+    let (_, _, me) = booru_call(&fx, "GET", "/auth/me", &[], None).await;
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&me).unwrap()["kind"], "guest");
+
+    // guests off: the page goes to sign-in, the API refuses, sign-in stays open
+    let mut s = fx.state.library.account_settings().unwrap();
+    s.guest_browse = false;
+    fx.state.library.set_account_settings(&owner_actor(), s).unwrap();
+    let (status, h, _) = booru_call(&fx, "GET", "/", &[], None).await;
+    assert!(status.is_redirection());
+    assert_eq!(h.get(header::LOCATION).unwrap(), "/login");
+    let (status, _, _) = booru_call(&fx, "GET", "/api/post", &[], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, login) = booru_call(&fx, "GET", "/login", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&login).contains("sign in"));
+    let (status, _, cfg) = booru_call(&fx, "GET", "/auth/config", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&cfg).unwrap()["guest_browse"], false);
+
+    // an account signs in on the booru's own address
+    fx.state.library.create_user(&owner_actor(), "viewer", "password1", hyrust_core::Role::User).unwrap();
+    let (status, h, _) = booru_call(&fx, "POST", "/auth/login", &[], Some(json!({"name": "viewer", "password": "password1"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = h.get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+    let signed_in = [("cookie", cookie.clone())];
+    let (status, _, _) = booru_call(&fx, "GET", "/api/post", &signed_in, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = booru_call(&fx, "GET", "/", &signed_in, None).await;
+    assert_eq!(status, StatusCode::OK);
+    // the booru does not manage accounts
+    let (status, _, _) = booru_call(&fx, "GET", "/users", &signed_in, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // signing out from the link ends the session
+    let (status, h, _) = booru_call(&fx, "GET", "/logout", &signed_in, None).await;
+    assert!(status.is_redirection());
+    assert!(h.get(header::SET_COOKIE).unwrap().to_str().unwrap().contains("Max-Age=0"));
+    let (status, _, _) = booru_call(&fx, "GET", "/api/post", &signed_in, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // a key still works, for scripts
+    let (status, _, _) = booru_call(&fx, "GET", "/api/post", &[("hyrust-access-key", fx.read_only_key.clone())], None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn guests_get_their_own_content_rules() {
+    use serde_json::json;
+    let fx = fixture(false);
+    let rules = json!({"rules": [{"id": 0, "name": "no cats for guests", "tags": ["species:cat"], "scope": {"kind": "guests"}}]});
+    let (status, _, _) = call(&fx, "PUT", "/api/v1/content-rules", Some(&fx.key), Some(rules)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, guest, _) = call(&fx, "GET", "/api/v1/hybooru/api/post", None, None).await;
+    assert_eq!(guest["total"], 1, "the cat is hidden from guests");
+    let (_, keyed, _) = call(&fx, "GET", "/api/v1/hybooru/api/post", Some(&fx.read_only_key), None).await;
+    assert_eq!(keyed["total"], 2, "but not from others");
+}
+
+#[tokio::test]
+async fn discarding_files_leaves_no_trace_so_they_import_again() {
+    let fx = fixture(true);
+    // File 2 sits in my files; discard works straight from there.
+    let (status, _, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/files/discard",
+        None,
+        Some(serde_json::json!({"ids": [2]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "discard needs confirm");
+    let (status, json, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/files/discard",
+        None,
+        Some(serde_json::json!({"ids": [2], "confirm": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["purged"], serde_json::json!([2]));
+    assert!(json["paths_removed"].as_u64().unwrap() >= 1, "{json}");
+    let (_, json, _) = call(&fx, "GET", "/api/v1/search", None, None).await;
+    assert_eq!(json["total"], 1);
+    let (_, json, _) = call(&fx, "GET", "/api/v1/search?file_domain=trash", None, None).await;
+    assert_eq!(json["total"], 0);
+
+    // The same bytes come back as a new import into the inbox, not as
+    // "already present" or "previously deleted".
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/import/upload")
+        .body(Body::from(png(640, 480, 7)))
+        .unwrap();
+    let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["result"]["status"], "added");
+    assert_eq!(json["result"]["id"], 2, "the file record is reused");
+    let (_, json, _) = call(&fx, "GET", "/api/v1/search", None, None).await;
+    assert_eq!(json["total"], 2);
+    let (_, json, _) = call(&fx, "GET", "/api/v1/search?q=system:inbox", None, None).await;
+    assert!(json["ids"].as_array().unwrap().contains(&serde_json::json!(2)), "{json}");
+    let (status, _, bytes) = call(&fx, "GET", "/api/v1/files/2/content", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!bytes.is_empty());
+}
+
+#[tokio::test]
+async fn network_settings_and_cookies_are_stored_and_masked() {
+    let fx = fixture(true);
+    let (status, json, _) = call(&fx, "GET", "/api/v1/network", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["settings"]["routes"].as_array().unwrap().len(), 0);
+    assert!(json["user_agent"].as_str().unwrap().starts_with("Hyrust/"));
+
+    // Routes: a bad proxy scheme is refused, a good one stored and tidied.
+    let (status, json, _) = call(
+        &fx,
+        "PUT",
+        "/api/v1/network",
+        None,
+        Some(serde_json::json!({"routes": [{"name": "jp", "proxy": "ftp://x:1", "domains": []}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    let (status, json, _) = call(
+        &fx,
+        "PUT",
+        "/api/v1/network",
+        None,
+        Some(serde_json::json!({
+            "routes": [{"name": " jp ", "proxy": "socks5h://127.0.0.1:1", "domains": [".Pixiv.net", "pximg.net"], "note": "test"}],
+            "default_route": "",
+            "flaresolverr_url": "http://127.0.0.1:8191/",
+            "headers": [{"domain": "i.pximg.net", "name": "Referer", "value": "https://www.pixiv.net/"}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["routes"][0]["name"], "jp");
+    assert_eq!(json["routes"][0]["domains"], serde_json::json!(["pixiv.net", "pximg.net"]));
+    assert_eq!(json["flaresolverr_url"], "http://127.0.0.1:8191");
+    // The fetcher picked the route up: a job naming it is accepted, an
+    // unknown default route is not.
+    let (status, json, _) = call(
+        &fx,
+        "PUT",
+        "/api/v1/network",
+        None,
+        Some(serde_json::json!({"routes": [], "default_route": "jp"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    let (_, json, _) = call(&fx, "GET", "/api/v1/network", None, None).await;
+    assert_eq!(json["settings"]["routes"][0]["name"], "jp", "the bad update changed nothing");
+
+    // Cookies: stored, listed masked, replaced per domain, deleted.
+    let (status, json, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/network/cookies",
+        None,
+        Some(serde_json::json!({"cookies": [
+            {"domain": ".pixiv.net", "name": "PHPSESSID", "value": "secret-value-123", "secure": true, "http_only": true},
+            {"domain": "pixiv.net", "name": "other", "value": "x"},
+            {"domain": "example.com", "name": "gone", "value": "y", "expires_ms": 1}
+        ]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let list = json.as_array().unwrap();
+    assert_eq!(list.len(), 2, "expired cookie dropped: {json}");
+    assert_eq!(list[0]["domain"], "pixiv.net");
+    assert_eq!(list[0]["name"], "PHPSESSID");
+    assert!(!list[0]["value"].as_str().unwrap().contains("secret"), "{json}");
+    let (_, json, _) = call(&fx, "GET", "/api/v1/network", None, None).await;
+    assert_eq!(json["cookies"].as_array().unwrap().len(), 2);
+    // A fresh snapshot from the extension replaces the domain's cookies.
+    let (_, json, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/network/cookies",
+        None,
+        Some(serde_json::json!({"replace_domains": true, "cookies": [
+            {"domain": "pixiv.net", "name": "PHPSESSID", "value": "new"}
+        ]})),
+    )
+    .await;
+    assert_eq!(json.as_array().unwrap().len(), 1, "{json}");
+    let (_, json, _) = call(&fx, "DELETE", "/api/v1/network/cookies/pixiv.net", None, None).await;
+    assert_eq!(json["affected"], 1);
+    let (_, json, _) = call(&fx, "GET", "/api/v1/network", None, None).await;
+    assert_eq!(json["cookies"].as_array().unwrap().len(), 0);
+
+    // A read-only key may not see or change any of it.
+    let (status, _, _) = call(&fx, "GET", "/api/v1/network", Some(&fx.read_only_key), None).await;
+    assert!(status == StatusCode::FORBIDDEN || status == StatusCode::OK, "no-auth fixture");
+    let fx = fixture(false);
+    let (status, _, _) = call(&fx, "GET", "/api/v1/network", Some(&fx.read_only_key), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = call(&fx, "GET", "/api/v1/network", Some(&fx.key), None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// Siblings collapse a tag onto another and parents add tags, for display
+/// and search, while the stored tags stay as given.
+#[tokio::test]
+async fn siblings_and_parents_apply_to_display_and_search() {
+    let fx = fixture(false);
+    let key = Some(fx.key.as_str());
+    // File 1 has species:cat and red. Rule: species:cat -> species:feline, feline -> animal.
+    let (s, v, _) = call(
+        &fx,
+        "PUT",
+        "/api/v1/tags/rules?service=my%20tags",
+        key,
+        Some(serde_json::json!({ "siblings": [["species:cat", "species:feline"]], "parents": [["species:feline", "animal"]] })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["siblings"], serde_json::json!([["species:cat", "species:feline"]]));
+    assert_eq!(v["parents"], serde_json::json!([["species:feline", "animal"]]));
+    let (_, v, _) = call(&fx, "GET", "/api/v1/tags/rules?service=my%20tags", key, None).await;
+    assert_eq!(v["siblings"].as_array().unwrap().len(), 1);
+
+    // Searching the ideal, the parent, or the stored tag all find the file.
+    for term in ["species:feline", "animal", "species:cat"] {
+        let (s, v, _) = call(&fx, "POST", "/api/v1/search", key, Some(serde_json::json!({ "terms": [term], "ids_only": true }))).await;
+        assert_eq!(s, StatusCode::OK, "{term}: {v}");
+        assert_eq!(v["ids"], serde_json::json!([1]), "{term}");
+    }
+    let (_, v, _) = call(&fx, "POST", "/api/v1/search", key, Some(serde_json::json!({ "terms": ["-animal"], "ids_only": true }))).await;
+    assert_eq!(v["ids"], serde_json::json!([2]));
+
+    // The detail shows both: stored tags and displayed tags.
+    let (_, v, _) = call(&fx, "GET", "/api/v1/files/1", key, None).await;
+    let mine = v["tags"].as_array().unwrap().iter().find(|t| t["service_name"] == "my tags").unwrap();
+    assert_eq!(mine["tags"], serde_json::json!(["red", "species:cat"]));
+    assert_eq!(mine["display"], serde_json::json!(["animal", "red", "species:feline"]));
+
+    // The tag list asks for display tags; the manage dialog for stored ones.
+    let (_, v, _) = call(&fx, "POST", "/api/v1/files/tags-summary", key, Some(serde_json::json!({ "ids": [1], "display": true }))).await;
+    let names: Vec<&str> = v.as_array().unwrap().iter().map(|t| t["tag"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["animal", "red", "species:feline"]);
+    let (_, v, _) = call(&fx, "POST", "/api/v1/files/tags-summary", key, Some(serde_json::json!({ "ids": [1] }))).await;
+    let names: Vec<&str> = v.as_array().unwrap().iter().map(|t| t["tag"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["red", "species:cat"]);
+
+    // Autocomplete in display mode offers the ideal, not the sibling.
+    let (_, v, _) = call(&fx, "GET", "/api/v1/tags/autocomplete?prefix=species:&display=true", key, None).await;
+    let names: Vec<&str> = v.as_array().unwrap().iter().map(|t| t["tag"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["species:feline"]);
+    let (_, v, _) = call(&fx, "GET", "/api/v1/tags/autocomplete?prefix=species:", key, None).await;
+    let names: Vec<&str> = v.as_array().unwrap().iter().map(|t| t["tag"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["species:cat"]);
+
+    // Clearing the rules restores the plain view.
+    let (s, _, _) = call(&fx, "PUT", "/api/v1/tags/rules?service=my%20tags", key, Some(serde_json::json!({}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v, _) = call(&fx, "POST", "/api/v1/search", key, Some(serde_json::json!({ "terms": ["animal"], "ids_only": true }))).await;
+    assert_eq!(v["ids"], serde_json::json!([]));
+}
+
+/// Content rules: a user key never sees files carrying a hidden tag (search,
+/// summaries, detail, thumbnail, tag list); admins and keys outside the
+/// rule's scope see everything; a rule can name specific keys.
+#[tokio::test]
+async fn content_rules_hide_files_from_users() {
+    let fx = fixture(false);
+    let admin = Some(fx.key.as_str());
+    // File 1: species:cat, red. File 2: something else. A user key and a moderator key.
+    let user_key = fx.state.library.create_access_key("friend", &Permission::ALL, hyrust_core::Role::User).unwrap();
+    let mod_key = fx.state.library.create_access_key("mod", &Permission::ALL, hyrust_core::Role::Moderator).unwrap();
+    let (s, v, _) = call(&fx, "GET", "/api/v1/access-keys", admin, None).await;
+    assert_eq!(s, StatusCode::OK);
+    let roles: Vec<(&str, &str)> = v.as_array().unwrap().iter().map(|k| (k["name"].as_str().unwrap(), k["role"].as_str().unwrap())).collect();
+    assert!(roles.contains(&("friend", "user")) && roles.contains(&("mod", "moderator")), "{roles:?}");
+
+    let (s, v, _) = call(&fx, "PUT", "/api/v1/content-rules", admin, Some(serde_json::json!({ "rules": [{ "id": 0, "name": "no cats", "tags": ["species:cat"], "scope": { "kind": "users" } }] }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["rules"][0]["id"], 1);
+
+    let all_ids = |v: &serde_json::Value| v["ids"].as_array().unwrap().iter().map(|i| i.as_u64().unwrap()).collect::<Vec<_>>();
+    let (_, v, _) = call(&fx, "POST", "/api/v1/search", admin, Some(serde_json::json!({ "terms": [], "ids_only": true }))).await;
+    assert!(all_ids(&v).contains(&1), "admin sees the cat");
+    let (_, v, _) = call(&fx, "POST", "/api/v1/search", Some(&mod_key), Some(serde_json::json!({ "terms": [], "ids_only": true }))).await;
+    assert!(all_ids(&v).contains(&1), "a moderator is staff");
+    let (s, v, _) = call(&fx, "POST", "/api/v1/search", Some(&user_key), Some(serde_json::json!({ "terms": [], "ids_only": true }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!all_ids(&v).contains(&1), "the user does not: {v}");
+    assert_eq!(v["total"].as_u64().unwrap() + 1, {
+        let (_, a, _) = call(&fx, "POST", "/api/v1/search", admin, Some(serde_json::json!({ "terms": [], "ids_only": true }))).await;
+        a["total"].as_u64().unwrap()
+    });
+    let (s, _, _) = call(&fx, "GET", "/api/v1/files/1", Some(&user_key), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _, _) = call(&fx, "GET", "/api/v1/files/1/thumbnail", Some(&user_key), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _, _) = call(&fx, "GET", "/api/v1/files/1", admin, None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v, _) = call(&fx, "POST", "/api/v1/files/summaries", Some(&user_key), Some(serde_json::json!({ "ids": [1, 2] }))).await;
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    let (_, v, _) = call(&fx, "POST", "/api/v1/files/tags-summary", Some(&user_key), Some(serde_json::json!({ "ids": [1, 2] }))).await;
+    assert!(v.as_array().unwrap().iter().all(|t| t["tag"] != "species:cat"), "{v}");
+    let (_, v, _) = call(&fx, "GET", "/api/v1/tags/autocomplete?prefix=species:", Some(&user_key), None).await;
+    assert!(v.as_array().unwrap().iter().all(|t| t["tag"] != "species:cat"), "{v}");
+    // Counts leave hidden files out: "red" is only on the cat (file 1), so
+    // the admin sees it once and the user is not offered it at all.
+    let count = |v: &serde_json::Value| v.as_array().unwrap().iter().find(|t| t["tag"] == "red").map(|t| t["count"].as_u64().unwrap());
+    let (_, a, _) = call(&fx, "GET", "/api/v1/tags/autocomplete?prefix=re", admin, None).await;
+    let (_, u, _) = call(&fx, "GET", "/api/v1/tags/autocomplete?prefix=re", Some(&user_key), None).await;
+    assert_eq!(count(&a), Some(1), "{a}");
+    assert_eq!(count(&u), None, "{u}");
+
+    // The event stream never names a hidden file to the user.
+    let visible = fx.state.library.visible_subset(&[1, 2], hyrust_core::Role::User, None).unwrap();
+    assert_eq!(visible, vec![2]);
+    let visible = fx.state.library.visible_subset(&[1, 2], hyrust_core::Role::Admin, None).unwrap();
+    assert_eq!(visible, vec![1, 2]);
+    let many: Vec<u32> = (1..=40).collect();
+    let visible = fx.state.library.visible_subset(&many, hyrust_core::Role::User, None).unwrap();
+    assert!(!visible.contains(&1) && visible.contains(&2), "{visible:?}");
+
+    // Promote the friend to moderator: the rule no longer applies.
+    let prefix: String = user_key.chars().take(8).collect();
+    let (s, v, _) = call(&fx, "PUT", &format!("/api/v1/access-keys/{prefix}/role"), admin, Some(serde_json::json!({ "role": "moderator" }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v, _) = call(&fx, "POST", "/api/v1/search", Some(&user_key), Some(serde_json::json!({ "terms": [], "ids_only": true }))).await;
+    assert!(all_ids(&v).contains(&1), "promoted: {v}");
+
+    // A rule aimed at one key by prefix hides from that key whatever its role.
+    let mod_prefix: String = mod_key.chars().take(8).collect();
+    let (s, _, _) = call(&fx, "PUT", "/api/v1/content-rules", admin, Some(serde_json::json!({ "rules": [{ "id": 0, "name": "not for mod", "tags": ["species:cat"], "scope": { "kind": "keys", "prefixes": [mod_prefix] } }] }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v, _) = call(&fx, "POST", "/api/v1/search", Some(&mod_key), Some(serde_json::json!({ "terms": [], "ids_only": true }))).await;
+    assert!(!all_ids(&v).contains(&1), "{v}");
+    let (_, v, _) = call(&fx, "POST", "/api/v1/search", Some(&user_key), Some(serde_json::json!({ "terms": [], "ids_only": true }))).await;
+    assert!(all_ids(&v).contains(&1), "{v}");
+    let (_, v, _) = call(&fx, "GET", "/api/v1/verify", Some(&mod_key), None).await;
+    assert_eq!(v["role"], "moderator");
+}
+
+/// Notes, urls and ratings of a file can be changed from the native API
+/// and show in the detail; a rating must fit its service.
+#[tokio::test]
+async fn notes_urls_and_ratings_are_editable() {
+    let fx = fixture(false);
+    let key = Some(fx.key.as_str());
+    let (s, v, _) = call(&fx, "PUT", "/api/v1/files/1/notes", key, Some(serde_json::json!({ "notes": [{ "name": "source text", "text": "hello" }, { "name": "", "text": "dropped" }] }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["notes"], serde_json::json!([{ "name": "source text", "text": "hello" }]));
+    let (s, v, _) = call(&fx, "POST", "/api/v1/files/1/urls", key, Some(serde_json::json!({ "add": ["https://example.test/post/1", "https://example.test/post/2"], "remove": [] }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["urls"].as_array().unwrap().len(), 2);
+    let (_, v, _) = call(&fx, "POST", "/api/v1/files/1/urls", key, Some(serde_json::json!({ "add": [], "remove": ["https://example.test/post/1"] }))).await;
+    assert_eq!(v["urls"], serde_json::json!(["https://example.test/post/2"]));
+    let (s, v, _) = call(&fx, "POST", "/api/v1/files/1/urls", key, Some(serde_json::json!({ "add": ["not a url"] }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+
+    // A like service exists in a fresh library? Use whatever rating services there are.
+    let (_, services, _) = call(&fx, "GET", "/api/v1/services", key, None).await;
+    let like = services.as_array().unwrap().iter().find(|s| s["kind"] == "LocalRatingLike").map(|s| s["name"].as_str().unwrap().to_string());
+    if let Some(like) = like {
+        let (s, v, _) = call(&fx, "PUT", "/api/v1/files/1/rating", key, Some(serde_json::json!({ "service": like, "value": { "Like": true } }))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["ratings"][0]["value"], serde_json::json!({ "Like": true }));
+        let (s, v, _) = call(&fx, "PUT", "/api/v1/files/1/rating", key, Some(serde_json::json!({ "service": like, "value": { "Numerical": 0.5 } }))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+        let (_, v, _) = call(&fx, "PUT", "/api/v1/files/1/rating", key, Some(serde_json::json!({ "service": like, "value": null }))).await;
+        assert_eq!(v["ratings"].as_array().unwrap().len(), 0);
+    }
+    let (s, _, _) = call(&fx, "PUT", "/api/v1/files/1/rating", key, Some(serde_json::json!({ "service": "my tags", "value": { "Like": true } }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _, _) = call(&fx, "PUT", "/api/v1/files/999/notes", key, Some(serde_json::json!({ "notes": [] }))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+/// The duplicate filter: a potential pair can be decided same (king,
+/// content merged, other trashed), alternates or not related, and each
+/// decision takes it off the list and shows in the file's relationships.
+#[tokio::test]
+async fn duplicate_filter_decides_pairs() {
+    let fx = fixture(false);
+    let key = Some(fx.key.as_str());
+    // Files 1 and 2 of the fixture: hand them in as a pair.
+    fx.state.library.add_potential_pair(1, 2).unwrap();
+    let (s, v, _) = call(&fx, "GET", "/api/v1/duplicates/pairs", key, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["total"], 1);
+    assert_eq!(v["pairs"][0]["a"]["id"], 1);
+    let (_, v, _) = call(&fx, "GET", "/api/v1/duplicates/stats", key, None).await;
+    assert_eq!(v["pending_pairs"], 1);
+
+    // A pair with a file that is no longer here (trashed) is not waiting, and comes back when the file does.
+    let (s, _, _) = call(&fx, "POST", "/api/v1/files/trash", key, Some(serde_json::json!({ "ids": [2] }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v, _) = call(&fx, "GET", "/api/v1/duplicates/pairs", key, None).await;
+    assert_eq!(v["total"], 0, "{v}");
+    let (_, v, _) = call(&fx, "GET", "/api/v1/duplicates/stats", key, None).await;
+    assert_eq!(v["pending_pairs"], 0);
+    let (s, _, _) = call(&fx, "POST", "/api/v1/files/restore", key, Some(serde_json::json!({ "ids": [2] }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v, _) = call(&fx, "GET", "/api/v1/duplicates/stats", key, None).await;
+    assert_eq!(v["pending_pairs"], 1);
+
+    // Not related.
+    let (s, v, _) = call(&fx, "POST", "/api/v1/duplicates/decide", key, Some(serde_json::json!({ "a": 1, "b": 2, "decision": "false_positive" }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["pending_pairs"], 0);
+    assert_eq!(v["false_positives"], 1);
+    let (_, v, _) = call(&fx, "GET", "/api/v1/files/1/relationships", key, None).await;
+    assert_eq!(v["false_positives"], serde_json::json!([2]));
+    // Offering the same pair again is pointless: it stays settled.
+    fx.state.library.add_potential_pair(1, 2).unwrap();
+    let (_, v, _) = call(&fx, "GET", "/api/v1/duplicates/pairs", key, None).await;
+    assert_eq!(v["total"], 0, "{v}");
+
+    // Same: 2 is the king, 1's tags and urls come along, 1 goes to the trash.
+    let (s, _, _) = call(&fx, "POST", "/api/v1/files/1/urls", key, Some(serde_json::json!({ "add": ["https://example.test/post/1"] }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, v, _) = call(&fx, "POST", "/api/v1/duplicates/decide", key, Some(serde_json::json!({ "a": 1, "b": 2, "decision": "same", "king": 2, "merge_content": true, "delete_other": true }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["duplicate_groups"], 1);
+    let (_, v, _) = call(&fx, "GET", "/api/v1/files/2", key, None).await;
+    assert!(v["urls"].as_array().unwrap().iter().any(|u| u == "https://example.test/post/1"), "{v}");
+    let mine = v["tags"].as_array().unwrap().iter().find(|t| t["service_name"] == "my tags").unwrap();
+    assert!(mine["tags"].as_array().unwrap().iter().any(|t| t == "species:cat"), "the cat's tags moved to the king: {mine}");
+    assert_eq!(v["duplicate_group"]["king"], 2);
+    let (_, v, _) = call(&fx, "GET", "/api/v1/files/1", key, None).await;
+    assert!(v["domains"].as_array().unwrap().iter().any(|d| d["service_name"] == "trash"), "{v}");
+    let (_, v, _) = call(&fx, "GET", "/api/v1/files/1/relationships", key, None).await;
+    assert_eq!((v["king"].as_u64(), v["duplicates"].as_array().unwrap().len()), (Some(2), 1));
+
+    // Alternates between 2 and a third file.
+    let third = fx.state.library.import_bytes(png(120, 90, 11), None, &ImportOptions::default()).unwrap().id;
+    let (s, v, _) = call(&fx, "POST", "/api/v1/duplicates/decide", key, Some(serde_json::json!({ "a": 2, "b": third, "decision": "alternates" }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["alternate_groups"], 1);
+    let (_, v, _) = call(&fx, "GET", &format!("/api/v1/files/{third}/relationships"), key, None).await;
+    assert_eq!(v["alternates"], serde_json::json!([2]));
+
+    // A search over the fixture's hashes runs and reports.
+    let (s, v, _) = call(&fx, "POST", "/api/v1/duplicates/search", key, Some(serde_json::json!({ "distance": 4 }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["candidates"].is_number());
+}
+
+/// Tags added by an MCP client (by its `Hyrust-Client` header) or with
+/// `source: "ai"` are shown as AI-applied; removing them forgets that.
+#[tokio::test]
+async fn ai_applied_tags_are_marked() {
+    let fx = fixture(false);
+    let key = Some(fx.key.as_str());
+    let (s, v, _) = call(&fx, "POST", "/api/v1/files/1/tags", key, Some(serde_json::json!({ "add": ["by a model"], "source": "ai" }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v, _) = call(&fx, "POST", "/api/v1/files/1/tags", key, Some(serde_json::json!({ "add": ["by a person"] }))).await;
+    assert_eq!(v["changes"], 1);
+    let (_, v, _) = call(&fx, "GET", "/api/v1/files/1", key, None).await;
+    let mine = v["tags"].as_array().unwrap().iter().find(|t| t["service_name"] == "my tags").unwrap();
+    assert_eq!(mine["ai"], serde_json::json!(["by a model"]), "{mine}");
+    assert!(mine["tags"].as_array().unwrap().iter().any(|t| t == "by a person"));
+    let (_, _, _) = call(&fx, "POST", "/api/v1/files/1/tags", key, Some(serde_json::json!({ "remove": ["by a model"] }))).await;
+    let (_, v, _) = call(&fx, "GET", "/api/v1/files/1", key, None).await;
+    let mine = v["tags"].as_array().unwrap().iter().find(|t| t["service_name"] == "my tags").unwrap();
+    assert_eq!(mine["ai"], serde_json::json!([]));
+}
+
+/// A batch run keeps the copy the weights favour, merges tags except an
+/// AI's when asked, and a dry run changes nothing.
+#[tokio::test]
+async fn batch_duplicates_follow_the_policy() {
+    let fx = fixture(false);
+    let key = Some(fx.key.as_str());
+    // File 2 (640x480) beats file 1 (300x200) on resolution. Give file 1 an AI tag and a hand tag.
+    let (s, _, _) = call(&fx, "POST", "/api/v1/files/1/tags", key, Some(serde_json::json!({ "add": ["guessed"], "source": "ai" }))).await;
+    assert_eq!(s, StatusCode::OK);
+    fx.state.library.add_potential_pair(1, 2).unwrap();
+    // Age and AI tags do not count; resolution (5) and size (2) beat hand tags (3): 4 of 12.
+    let weights = serde_json::json!({ "resolution": 5, "manual_tags": 3, "organic_tags": 2, "size": 2, "ai_tags": 0, "older": 0 });
+    let (s, v, _) = call(&fx, "POST", "/api/v1/duplicates/batch", key, Some(serde_json::json!({ "max_distance": 4, "min_confidence": 0.3, "weights": weights, "dry_run": true }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((v["considered"].as_u64(), v["decided"].as_u64()), (Some(1), Some(1)), "{v}");
+    assert_eq!(v["sample"][0]["keep"], 2, "{v}");
+    let (_, v, _) = call(&fx, "GET", "/api/v1/duplicates/stats", key, None).await;
+    assert_eq!(v["pending_pairs"], 1, "a dry run decides nothing");
+    // A range that starts past the pair's distance leaves it out.
+    let (_, v, _) = call(&fx, "POST", "/api/v1/duplicates/batch", key, Some(serde_json::json!({ "min_distance": 1, "max_distance": 2, "weights": weights, "dry_run": true }))).await;
+    assert_eq!((v["decided"].as_u64(), v["skipped_far"].as_u64()), (Some(0), Some(1)), "{v}");
+    assert_eq!(v["passes"].as_array().map(Vec::len), Some(2), "one pass per distance: {v}");
+    // Too strict a confidence: skipped as unsure.
+    let (_, v, _) = call(&fx, "POST", "/api/v1/duplicates/batch", key, Some(serde_json::json!({ "max_distance": 4, "min_confidence": 0.99 }))).await;
+    assert_eq!((v["decided"].as_u64(), v["skipped_unsure"].as_u64()), (Some(0), Some(1)), "{v}");
+    // For real: merge non-AI tags and urls, trash the loser.
+    let (s, v, _) = call(&fx, "POST", "/api/v1/duplicates/batch", key, Some(serde_json::json!({ "max_distance": 4, "min_confidence": 0.3, "weights": weights, "merge_tags": "non_ai", "delete_other": true }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["decided"], 1);
+    let (_, v, _) = call(&fx, "GET", "/api/v1/files/2", key, None).await;
+    let mine = v["tags"].as_array().unwrap().iter().find(|t| t["service_name"] == "my tags").unwrap();
+    let tags = mine["tags"].as_array().unwrap();
+    assert!(tags.iter().any(|t| t == "species:cat"), "hand tags came along: {tags:?}");
+    assert!(!tags.iter().any(|t| t == "guessed"), "the AI tag did not: {tags:?}");
+    assert_eq!(v["duplicate_group"]["king"], 2);
+    let (_, v, _) = call(&fx, "GET", "/api/v1/files/1", key, None).await;
+    assert!(v["domains"].as_array().unwrap().iter().any(|d| d["service_name"] == "trash"));
+}
+
+/// A notice is an event every app receives, named for its key, with the
+/// markup passed through untouched.
+#[tokio::test]
+async fn notices_reach_the_event_stream() {
+    let fx = fixture(false);
+    let mut rx = fx.state.library.subscribe();
+    let (s, v, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/notices",
+        Some(&fx.key),
+        Some(serde_json::json!({ "kind": "success", "title": "tagging <good>done</good>", "body": "<good>41 new</good>, <warn>63 skipped</warn>", "ttl_ms": 0 })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["kind"], "success");
+    assert_eq!(v["source"], "test", "no client header: the key's name");
+    let ev = rx.recv().await.unwrap();
+    let hyrust_api_types::Change::Notice { notice } = ev.change else { panic!("{:?}", ev.change) };
+    assert_eq!(notice.title, "tagging <good>done</good>");
+    assert_eq!(notice.body.as_deref(), Some("<good>41 new</good>, <warn>63 skipped</warn>"));
+    assert_eq!(notice.ttl_ms, Some(0));
+    assert_eq!(notice.id, v["id"].as_u64().unwrap());
+    // It is kept, unread; reading and dismissing go through the API.
+    let (_, list, _) = call(&fx, "GET", "/api/v1/notices", Some(&fx.key), None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["read"], false);
+    let (_, r, _) = call(&fx, "POST", "/api/v1/notices/read", Some(&fx.key), Some(serde_json::json!({ "all": true }))).await;
+    assert_eq!(r["affected"], 1);
+    let ev = rx.recv().await.unwrap();
+    assert_eq!(ev.change, hyrust_api_types::Change::NoticesChanged);
+    let (_, list, _) = call(&fx, "GET", "/api/v1/notices", Some(&fx.key), None).await;
+    assert_eq!(list[0]["read"], true);
+    let (_, d, _) = call(&fx, "DELETE", &format!("/api/v1/notices/{}", notice.id), Some(&fx.key), None).await;
+    assert_eq!(d["deleted"], true);
+    let (_, list, _) = call(&fx, "GET", "/api/v1/notices", Some(&fx.key), None).await;
+    assert!(list.as_array().unwrap().is_empty());
+    // Nothing without a title, and not without the popups permission.
+    let (s, _, _) = call(&fx, "POST", "/api/v1/notices", Some(&fx.key), Some(serde_json::json!({ "title": "  " }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _, _) = call(&fx, "POST", "/api/v1/notices", Some(&fx.read_only_key), Some(serde_json::json!({ "title": "x" }))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn the_booru_serves_vendored_blockly_gzipped() {
+    use std::io::Read;
+    let fx = fixture(false);
+    // open to anyone, even with guests kept out: it is only library code
+    let lib = Arc::clone(&fx.state.library);
+    let mut s = lib.account_settings().unwrap();
+    s.guest_browse = false;
+    lib.set_account_settings(&hyrust_library::accounts::Actor::local(), s).unwrap();
+    let path = "/vendor/blockly-13.5.0/blockly_compressed.js";
+    let file = include_bytes!("../../../apps/booru/vendor/blockly-13.5.0/blockly_compressed.js");
+    let (status, h, body) = booru_call(&fx, "GET", path, &[("accept-encoding", "br, gzip;q=0.8".into())], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(h[header::CONTENT_ENCODING], "gzip");
+    assert!(h[header::CACHE_CONTROL].to_str().unwrap().contains("immutable"));
+    assert!(body.len() < file.len() / 3, "gzipped: {} of {}", body.len(), file.len());
+    let mut plain = Vec::new();
+    flate2::read::GzDecoder::new(&body[..]).read_to_end(&mut plain).unwrap();
+    assert_eq!(plain, file);
+    // without gzip, as it is; pictures are never gzipped
+    let (_, h, body) = booru_call(&fx, "GET", path, &[], None).await;
+    assert!(h.get(header::CONTENT_ENCODING).is_none());
+    assert_eq!(body, file);
+    let (status, h, _) = booru_call(&fx, "GET", "/vendor/blockly-13.5.0/media/quote0.png", &[("accept-encoding", "gzip".into())], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(h.get(header::CONTENT_ENCODING).is_none());
+    assert_eq!(h[header::CONTENT_TYPE], "image/png");
+    // nothing else is served from there
+    for p in ["/vendor/blockly-13.5.0/media/click.mp3", "/vendor/../index.html", "/vendor/blockly-13.5.0/../../Cargo.toml"] {
+        assert_eq!(booru_call(&fx, "GET", p, &[], None).await.0, StatusCode::NOT_FOUND, "{p}");
+    }
+}
+
+#[tokio::test]
+async fn the_booru_hears_of_retagged_posts_and_nothing_else() {
+    use http_body_util::BodyExt;
+    let fx = fixture(false);
+    let req = Request::builder().uri("/api/events").body(Body::empty()).unwrap();
+    let res = hyrust_api::booru::router(Arc::clone(&fx.state), None).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "guests may listen while they may browse");
+    let mut body = res.into_body();
+    let mut seen = String::new();
+    let mut next = async |seen: &mut String| {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame()).await.expect("an event").unwrap().unwrap();
+        seen.push_str(&String::from_utf8_lossy(&frame.into_data().unwrap()));
+    };
+    next(&mut seen).await;
+    assert!(seen.contains("event: hello"), "{seen}");
+    // a notice is the management app's business; a retag is the booru's
+    fx.state.library.add_notice(hyrust_api_types::NoticeInfo { title: "private".into(), ..Default::default() }, None).unwrap();
+    let (s, _, _) = call(&fx, "POST", "/api/v1/files/1/tags", Some(&fx.key), Some(serde_json::json!({ "add": ["blue"] }))).await;
+    assert!(s.is_success());
+    while !seen.contains("event: files_changed") {
+        next(&mut seen).await;
+    }
+    assert!(!seen.contains("private") && !seen.contains("event: notice"), "{seen}");
+    assert!(seen.contains("\"ids\":[1]") && seen.contains("\"field\":\"tags\""), "{seen}");
+}
+
+#[tokio::test]
+async fn stream_mode_lists_are_matched_in_one_request() {
+    use serde_json::json;
+    // file 1 is tagged species:cat and red, file 2 has no tags
+    let fx = fixture(false);
+    let key = Some(fx.key.as_str());
+    let m = async |lines: serde_json::Value| {
+        let (s, v, _) = call(&fx, "POST", "/api/v1/files/match", key, Some(json!({ "lines": lines }))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(m(json!(["red"])).await, vec![1]);
+    assert_eq!(m(json!(["-red"])).await, vec![2], "every file but red ones");
+    assert_eq!(m(json!(["( red species:cat )"])).await, vec![1]);
+    assert_eq!(m(json!(["( red nothing_like_this )"])).await, Vec::<u64>::new());
+    assert_eq!(m(json!(["nothing_like_this", "red"])).await, vec![1], "an unknown tag spoils nothing");
+    assert_eq!(m(json!(["cat*"])).await, vec![1], "wildcards, words of namespaced tags too");
+    assert_eq!(m(json!([])).await, Vec::<u64>::new());
+    // trashed files still count (stream mode covers the trash)
+    let (s, _, _) = call(&fx, "POST", "/api/v1/files/trash", key, Some(json!({ "ids": [1] }))).await;
+    assert!(s.is_success());
+    assert_eq!(m(json!(["red"])).await, vec![1]);
+}
+
+#[tokio::test]
+async fn text_is_gzipped_and_pictures_and_events_are_not() {
+    let fx = fixture(true);
+    let web = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(web.path().join("assets")).unwrap();
+    std::fs::write(web.path().join("index.html"), "<!doctype html><title>x</title>").unwrap();
+    std::fs::write(web.path().join("assets/app.js"), "console.log('hello');\n".repeat(400)).unwrap();
+    std::fs::write(web.path().join("assets/pic.png"), png(300, 200, 3)).unwrap();
+    let app = hyrust_api::router_with_web(Arc::clone(&fx.state), Some(web.path().to_path_buf()));
+    let get = async |path: &str| {
+        let req = Request::builder().uri(path).header(header::ACCEPT_ENCODING, "gzip, br").body(Body::empty()).unwrap();
+        app.clone().oneshot(req).await.unwrap()
+    };
+    let js = get("/assets/app.js").await;
+    assert_eq!(js.headers().get(header::CONTENT_ENCODING).map(|v| v.to_str().unwrap()), Some("gzip"));
+    let png = get("/assets/pic.png").await;
+    assert!(png.headers().get(header::CONTENT_ENCODING).is_none(), "pictures are compressed already");
+    let events = get("/api/v1/events").await;
+    assert_eq!(events.status(), StatusCode::OK);
+    assert!(events.headers().get(header::CONTENT_ENCODING).is_none(), "the event stream flows as written");
+}

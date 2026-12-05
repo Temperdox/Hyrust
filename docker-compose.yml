@@ -1,0 +1,35 @@
+# Hyrust on a Linux host, for example as a TrueNAS SCALE custom app (Apps ->
+# Discover -> Install via YAML, paste this file). Adjust the two host paths.
+#
+# First run, to get an access key for the web UI and other clients: set
+# HYRUST_CREATE_KEY below, start the app once, read the key from the
+# container's log (`docker logs hyrust` or the app's Logs view), then remove
+# the variable so a restart does not print another one. Keys for agents can
+# be made afterwards on the web UI's "agents & keys" page.
+services:
+  hyrust:
+    build:
+      context: .
+      args:
+        BUILD_ID: docker
+    image: hyrust:latest
+    container_name: hyrust
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      HYRUST_JOB_WORKERS: "2"
+      # HYRUST_CREATE_KEY: "web"
+    volumes:
+      # The library: hyrust.redb, hyrust.toml, thumbnails. Created on first
+      # start if empty.
+      - /srv/hyrust/library:/library
+      # A library that adopted Hydrus's client_files in place (hyrust.toml
+      # points at this absolute path) needs it mounted at the same path.
+      # - /srv/hydrus/client_files:/srv/hydrus/client_files
+    # The image runs as user 10001, never root. Give that user the library
+    # (chown -R 10001:10001 on the host), or run as the user that owns the
+    # mounted directories instead, e.g. a dedicated "hyrust" account; for an
+    # adopted Hydrus client_files it also needs write access to its folders
+    # (see "Running as its own user" in docs/ARCHITECTURE.md).
+    # user: "3001:3001"

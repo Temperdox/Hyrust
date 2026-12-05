@@ -1,0 +1,300 @@
+# Hyrust
+
+A ground-up rebuild of the Hydrus Network media manager in Rust, with a
+headless server, a desktop app, a modern web UI, and a plugin system that
+ships robust and experimental features side by side.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and the
+phased plan.
+
+## Status
+
+Phase 1 complete. The library core works from the command line:
+content-addressed import with multi-hashing, WebP thumbnails and a
+Hydrus-identical perceptual hash; namespaced tags with autocomplete; inbox,
+archive and trash; bitmap-indexed search over tags and metadata; similar and
+duplicate search. A Hydrus database migrates in seconds with every count verified,
+subscriptions and downloader definitions included. `hyrustd`
+serves the native HTTP API with Hydrus-style access keys and, with
+`--web-dir`, the management UI in `apps/web`: pages as tabs, tag list with
+counts, selectable grid, manage tags, inbox and trash on the selection,
+import. Next: more of the client (duplicates, services, downloaders), then
+the Tauri desktop shell.
+
+## Crates
+
+| Crate | Purpose |
+|---|---|
+| `hyrust-core` | Hashes, ids, tags, the Hydrus-compatible mime table, file store layout |
+| `hyrust-store` | `redb` store: files, interned tags, services, inbox, trash and deletion records, perceptual hashes, append-only mappings log, derived roaring bitmaps and metadata indexes, index rebuild |
+| `hyrust-index` | Search as bitmap algebra, FST tag index, query syntax, autocomplete |
+| `hyrust-media` | One-pass SHA256/MD5/SHA1/BLAKE3, mime sniffing, header probing, WebP thumbnails (JPEG fallback, optional `zenwebp` feature), Hydrus-identical perceptual hash |
+| `hyrust-sqlite` | Pure-Rust read-only SQLite file reader used by the migrator |
+| `hyrust-migrate` | Hydrus client database importer with a counts-only verification report |
+| `hyrust-library` | One API over store, index and media: import, search, details, thumbnails, file operations, access keys |
+| `hyrust-api-types` | The API's request and response types, shared by server, Rust client and (later) TypeScript |
+| `hyrust-api` | Native HTTP API (axum) with Hydrus-style permissions |
+| `hyrust-client` | Blocking Rust client for the API |
+| `hyrustd` | Headless daemon serving the API |
+| `hyrust-cli` | The `hyrust` binary; runs against a local library or a daemon (`--server`) |
+
+## Install
+
+**On a desktop** (Windows, macOS, Linux), download from the releases page:
+
+- Windows: `hyrust-<version>-windows-x64-setup.exe` (installs for you
+  alone, no admin prompt; can start Hyrust when you sign in), or the zip.
+- macOS: `hyrust-<version>-macos-universal.dmg`, drag Hyrust to
+  Applications. It is not notarized: the first time, right-click it and
+  choose Open.
+- Linux: `hyrust-<version>-linux-x64-desktop.tar.gz`, unpack and run
+  `./install-desktop.sh` (add `--autostart` to start at sign-in). The tray
+  icon needs a desktop with StatusNotifierItem support (KDE, XFCE,
+  Cinnamon, GNOME with the AppIndicator extension).
+
+Starting Hyrust starts everything: the library, the management app and the
+booru. It sits in the system tray (the menu bar on macOS); right-click
+the icon to open Hyrust or the booru in your browser, stop or start the
+booru or Hyrust on their own, or quit, which stops both. The library and
+`desktop.toml` live in `%APPDATA%\Hyrust`, `~/Library/Application
+Support/Hyrust` or `~/.local/share/hyrust`. By default everything stays on
+this computer (127.0.0.1) and needs no sign-in; set `host = "0.0.0.0"` in
+`desktop.toml` to reach it from your phone or other computers, and Hyrust
+then asks for keys and accounts (the first admin key is written to
+`admin-key.txt` beside it).
+
+**On a server**, use `hyrust-<version>-linux-x64-server.tar.gz` (static
+binaries, no tray) or the container below. Nothing starts by itself:
+run `hyrustd` the way your system starts services. It serves the
+management app and API on `--bind` (8787), the Hydrus-compatible API on
+45869 and the booru on 8872 (`--no-booru` to leave it off):
+
+```sh
+hyrustd --root /srv/hyrust --init --bind 0.0.0.0:8787 --web-dir ./web --create-key admin
+```
+
+`--create-key` prints an admin key once; keep it. For example, as a
+systemd service (adjust users and paths to taste):
+
+```ini
+[Unit]
+Description=Hyrust
+After=network-online.target
+
+[Service]
+User=hyrust
+ExecStart=/opt/hyrust/hyrustd --root /srv/hyrust --bind 0.0.0.0:8787 --web-dir /opt/hyrust/web
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+## Try it
+
+```sh
+cargo build --release
+export HYRUST_ROOT=~/hyrust-data        # or pass --root
+hyrust init
+hyrust import ~/Pictures -t "source:local"
+hyrust search "source:*" "system:filetype=png"
+hyrust search --count -tagname "system:width>=1920"
+hyrust autocomplete sou
+hyrust tag <sha256-or-id> "character:someone" "rating:safe"
+hyrust info <sha256-or-id>
+hyrust archive <ids...>            # or: inbox
+hyrust trash <ids...> --reason "dupe"
+hyrust restore <ids...>
+hyrust purge <ids...> --yes       # deletes trashed files from disk
+hyrust discard <ids...> --yes     # removes files as if never imported (test cleanup)
+hyrust similar <id> --distance 4
+hyrust duplicates --distance 2
+hyrust phash some-image.png       # Hydrus-compatible perceptual hash
+hyrust stats
+hyrust rebuild-index
+
+# import an existing Hydrus client (use a checkpointed copy, e.g. a backup);
+# subscriptions and downloader definitions come along, subscriptions paused
+hyrust init
+hyrust migrate-hydrus /path/to/hydrus/db --client-files /path/to/client_files --adopt
+hyrust migrate-hydrus /path/to/hydrus/db --client-files /path/to/client_files --update --hydrus-wins   # later, only while you still work in Hydrus
+
+# serve the API
+hyrust api-key create --name "my app"        # prints the key once
+hyrustd --bind 127.0.0.1:8787                 # or --no-auth on loopback; --create-key NAME for a first key
+curl -H "Authorization: Bearer <key>" "http://127.0.0.1:8787/api/v1/search?q=system:inbox&limit=5"
+
+# web UI (needs Node): build once, then let hyrustd serve it
+(cd apps/web && npm install && npm run build)
+hyrustd --bind 0.0.0.0:8787 --web-dir apps/web/dist   # open http://host:8787
+
+# regenerate the TypeScript bindings after changing hyrust-api-types
+cargo test -p hyrust-api-types --features ts
+
+# every command also works against a running daemon
+export HYRUST_SERVER=http://nas:8787 HYRUST_KEY=<key>
+hyrust search --count system:inbox
+hyrust import ./new-pictures -t "source:phone"   # uploads; --server-paths imports paths the daemon can see
+```
+
+The endpoint list is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#native-api).
+
+Search terms are ANDed. Prefix a term with `-` to exclude it. Because of
+that, options such as `--count` and `--limit` go before the terms. `namespace:*`
+matches a whole namespace, `*` works as a wildcard, and `system:` predicates
+cover `inbox`, `archive`, `filetype=`, `size`, `width`, `height`, `duration`,
+`frames`, `imported` (as an age, e.g. `system:imported<7d`), and `has audio`
+or `no audio`.
+
+## Network routes, cookies, FlareSolverr
+
+The settings page (gear in the rail) holds network routes: named proxies
+and the domains they serve, for example a "jp" route through a gluetun
+container for pixiv. Jobs and subscriptions can pick a route. The same page
+stores per-domain login cookies (pasted, or sent by the companion browser
+extension in `extension/`), per-domain headers and the FlareSolverr address.
+Changes apply at once, no restart.
+
+Downloads keep Hydrus's pace: one request a second per site, 8 GB a day
+per site, 16 GB a day in all, and each subscription gets 1,000 requests
+and 1 GB a day before it leaves the rest for its next check. Usage over
+the last day shows under the rate limits on the settings page.
+
+Built-in downloaders: the e621 family (e621, e926, e6ai), pixiv (artist
+lookup by user id, tag search, artwork pages including multi-page manga;
+ugoira animations are skipped for now), FANBOX (creator lookup; posts
+with images and files), rule34.xxx (tag search; needs the account's API
+key and user id as query parameters in the settings) and Fur Affinity
+(artist and scraps lookup; needs FlareSolverr and, for adult work, the
+account's cookies). pixiv and FANBOX need your browser's session cookie
+for restricted or supporter-only works, and both are rate-limited by
+default to a request every few seconds.
+
+Subscriptions are collections: one per site, holding the things you
+follow there. Name one, pick the site, type the first thing to follow,
+and add more from the collection's follow line. Timing defaults to automatic,
+Hydrus style: checked daily when a query finds a lot, monthly when it
+finds little, dormant after three months of nothing new.
+
+Desktop VPN apps (Bitdefender, Proton, …) have no proxy: make a route with
+an empty proxy and an expected exit country. Jobs on it go out through the
+VPN and refuse to start when the exit is somewhere else.
+
+## Notices
+
+Anything that wants to tell you something (the daemon, an agent over MCP,
+a plugin) posts a notice: a toast that lands in every open app and stays
+in the bell's panel. The daemon keeps them, so a refresh or another device
+shows the same panel, and reading or dismissing one is shared. Notices carry a little markup for colour and weight,
+so a completed job reads with its name as a pill, "completed" in green and
+the counts coloured by meaning.
+
+## AI tags
+
+Tags added by an MCP agent (or by any client that says `source: "ai"`)
+are remembered as AI-applied and shown with an AI badge in the file
+details and the duplicate tag compare.
+
+## Status
+
+The stats page's left column shows the daemon live: both APIs with their
+request rates, open event streams and active keys, the downloader's
+traffic, jobs and workers, and the store's size.
+
+## Duplicates
+
+The duplicates page walks the pairs the perceptual hashes suggest, one at
+a time side by side: left or right is better (the other goes to the
+trash after its tags and urls move over), same quality, alternates, or
+not related, with one key per answer. A weighted verdict (resolution,
+tags by hand, downloader tags, size, AI tags, age) recommends a side, and
+"settle in bulk" applies the same verdict to every waiting pair under
+rules you set: which factors count, how sure it must be, whether tags
+(all, or all but an AI's), and urls move to the keeper, and whether the
+loser is trashed. Preview first, then run. Hydrus's potential pairs and
+alternates come across in the migration.
+
+## File details
+
+F2 on a selected file (or `i` in the viewer) opens its details: hashes,
+ratings on every rating service, notes and known urls, all editable.
+
+## Sharing with friends: roles and content rules
+
+Every key and account has a role beside its permissions. On the agents
+& keys page, content rules hide files with certain tags: from guests,
+from users and guests, from everyone but admins, or from specific keys. For those keys the files do not exist anywhere Hyrust serves them,
+including the Hydrus-compatible API and MCP tools.
+
+## Accounts and the booru
+
+`hyrustd` also serves a booru on port 8872 (`--booru-bind`, `--no-booru`):
+an e621-style front end for browsing, with sign-in and sign-up. People
+have accounts with a role: guests (anyone not signed in, when you allow
+it), users, moderators, admins and one owner. Sign-up makes users: open,
+waiting for a moderator's approval, or straight in with an invite code (a
+use limit and an expiry); approval and invite codes can both be on.
+Moderators approve sign-ups; admins make users moderators and hand out
+invite codes; the owner makes admins. The accounts page manages all of
+it, and `hyrust user ...` does on a stopped library (`hyrust user add NAME
+--role owner` makes the owner; an admin key holder can also claim
+ownership on the accounts page).
+
+Accounts can come from another service instead: an OpenID Connect
+provider (Authentik, Keycloak, Authelia, Zitadel, Google...), a reverse
+proxy that has already signed people in (`Remote-User` / `Remote-Groups`
+from addresses you trust), or a service pushing users and roles to `POST
+/api/v1/accounts/sync`. Groups map to roles; the owner sets this up on
+the accounts page.
+
+## Bluesky and X
+
+Bluesky profiles, posts and the "bluesky user media" gallery generator
+work without a login through the public AppView API and download the
+original blobs. X posts (`x.com/.../status/...`) use the keyless embed
+service; X timelines use the official API v2, which is pay-per-use and
+needs your app's bearer token as an `Authorization` header for
+`api.x.com` under settings → network → headers.
+
+## Tag siblings and parents
+
+Siblings collapse a tag onto another for display and search; parents add
+a tag whenever its child is present. They migrate from Hydrus and are
+edited on the settings page. Stored tags are never rewritten.
+
+## Hydrus Client API
+
+`hyrustd` also serves the Hydrus Client API (version 97) on port 45869 by
+default (`--hydrus-bind`, or `--no-hydrus-api`), so Hydrus Companion,
+Hydrus Web and other Client API tools work against Hyrust: give them the
+address and an access key from the agents & keys page. Searching, file
+metadata, files and thumbnails, importing by bytes or url, tags, notes,
+urls, cookies, headers, pages and tag siblings and parents are covered;
+ratings, duplicates and render are not yet.
+
+## Run in a container (Linux, TrueNAS SCALE)
+
+The repository ships a `Dockerfile` and a `docker-compose.yml`. The image is
+a bare Alpine with three static binaries (`hyrustd`, `hyrust`, `hyrust-mcp`)
+and the built web app; nothing is compiled from C because every dependency
+is pure Rust.
+
+```sh
+docker compose up -d --build        # or paste docker-compose.yml into TrueNAS Apps as a custom app
+```
+
+The library lives on the `/library` volume and is created on first start.
+A library that adopted Hydrus's `client_files` in place needs that directory
+mounted at the same absolute path inside the container, as the compose file
+shows. For the first access key set `HYRUST_CREATE_KEY=web` once, start the
+container, read the key from its log, then remove the variable. Daemon
+settings are environment variables: `HYRUST_ROOT`, `HYRUST_BIND`,
+`HYRUST_WEB_DIR`, `HYRUST_JOB_WORKERS`, `HYRUST_CREATE_KEY`.
+
+## Development
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo fmt --all
+```

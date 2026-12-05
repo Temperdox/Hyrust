@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Hyrust companion",
+  "version": "0.1.0",
+  "description": "Sends the login cookies of sites you choose (pixiv, say) to your Hyrust daemon so its downloader can use them.",
+  "permissions": [
+    "cookies",
+    "storage",
+    "alarms"
+  ],
+  "optional_host_permissions": [
+    "<all_urls>"
+  ],
+  "action": {
+    "default_title": "Hyrust companion",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "icons": {
+    "128": "icon.png"
+  }
+}

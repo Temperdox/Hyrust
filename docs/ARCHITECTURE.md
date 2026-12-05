@@ -1,0 +1,561 @@
+# Hyrust Architecture
+
+Hyrust is a ground-up rebuild of the [Hydrus Network](https://hydrusnetwork.github.io/hydrus/)
+media manager in Rust. It is not a port. Where Hydrus's design causes known
+pain (hours-long cache rebuilds, one database thread, tens-of-gigabyte
+SQLite files, slow duplicate search), Hyrust changes the design. Where Hydrus
+got it right (a content-addressed file store, namespaced tags, siblings and
+parents, the downloader model, the Client API ecosystem), Hyrust stays
+compatible.
+
+This document describes how the pieces fit and why. The API reference is at
+the end; `README.md` covers installing and running.
+
+## Goals
+
+1. **One core, several ways to run it.** `hyrustd` is a headless daemon for a
+   server or NAS; the desktop app (`hyrust-desktop`) starts the same daemon
+   from a tray icon. The web app is the interface for both.
+2. **Bring a Hydrus library across losslessly**, including adopting the file
+   store in place, without re-hashing or copying files.
+3. **Stay compatible** with the Hydrus Client API and Hydrus's downloader
+   objects, so existing tools and downloaders keep working.
+4. **Pure Rust**, buildable without a C compiler on every target (see the
+   dependency policy).
+
+## Where Hydrus is slow
+
+| Pain | Cause in Hydrus | Hyrust answer |
+|---|---|---|
+| Multi-tag search | Row-per-mapping joins in SQLite, plus per-service cache tables | A Roaring bitmap per tag; search is bitmap algebra |
+| Autocomplete counts | Counting rows, cached in more tables | Bitmap cardinality |
+| Cache regeneration takes hours | Many derived tables rebuilt through SQL | A canonical log; indexes rebuilt by a parallel pass |
+| Everything queues behind the database | The Python GIL plus one database connection | One writer, concurrent readers, work on a thread pool |
+| Duplicate search | A VP-tree walked through SQL rows | In-memory comparison of 64-bit perceptual hashes |
+| Siblings and parents | Display-tag tables rebuilt on every rule change | Rules resolved once and applied at search time |
+
+## Workspace layout
+
+```
+crates/
+  hyrust-core        hashes, tags, mime, file store layout, domain types
+  hyrust-store       redb schema, mappings log, transactions
+  hyrust-index       roaring bitmaps, tag FST, wildcards, search, display rules
+  hyrust-media       decoders, thumbnails, perceptual hash, ffmpeg sidecar
+  hyrust-library     the library: imports, edits, pages, jobs, accounts, rules
+  hyrust-jobs        background job runner (imports, downloads, subscriptions)
+  hyrust-net         HTTP fetcher: pure-Rust TLS, cookies, routes, bandwidth
+  hyrust-downloader  Hydrus downloader objects and built-in site support
+  hyrust-api         native API, Hydrus-compatible API, Hybooru API, booru
+  hyrust-api-types   wire types shared by server, client and web app
+  hyrust-migrate     Hydrus database importer
+  hyrust-sqlite      read-only SQLite file reader (for the importer)
+  hyrust-client      blocking Rust client for the native API
+  hyrustd            the daemon
+  hyrust-cli         the `hyrust` command-line tool
+  hyrust-mcp         Model Context Protocol server for AI agents
+  hyrust-desktop     tray app that runs the daemon (Windows, macOS, Linux)
+apps/
+  web                management app (Vite, React, TypeScript)
+  booru              booru front end, built into hyrustd
+extension/           browser extension that sends login cookies to the daemon
+packaging/           installer and app bundle files for releases
+```
+
+## Storage model
+
+### Canonical store
+
+`redb`, a pure-Rust ACID key-value store: one file, one writer, many readers.
+It holds files (dense `u32` ids with hashes, size, mime, dimensions,
+duration, frames, audio, import and modified times), the hash indexes
+(SHA256, MD5, SHA1, BLAKE3), interned tags, an append-only mappings log
+(service, tag, file, add or remove, time), services, URLs, notes, ratings,
+duplicate relationships, pages, jobs, subscriptions, settings and accounts.
+Everything in the derived layer can be rebuilt from it. The schema version
+is checked on open and upgraded in place.
+
+### Derived index
+
+- One Roaring bitmap of file ids per (tag service, tag), loaded on demand
+  behind a cache. Search is `AND`, `OR` and `AND NOT`.
+- One bitmap per file domain (my files, trash, inbox); searching a domain
+  is one more `AND`.
+- An FST over tag strings for prefix, namespace and wildcard lookups.
+- A numeric range index per sort field, so sorting never reads file records.
+
+### Why not SQL
+
+Hydrus's hot paths are set membership and set algebra, which a bitmap index
+answers directly. Giving up ad hoc SQL buys an index that is far smaller and
+faster and rebuilds in minutes. The Hydrus importer is the only place that
+reads SQL files, and it only scans whole tables, so it uses `hyrust-sqlite`,
+a small pure-Rust reader of the SQLite file format validated row for row
+against `sqlite3`.
+
+## Search
+
+Terms are tags (`species:cat`), negations (`-tag`), namespaces
+(`species:*`), wildcards and system predicates (`system:inbox`,
+`system:filetype=video`, `system:size>10mb`, `system:imported<7d`,
+`system:job=<id>`, ...). The tag domain defaults to every tag service at
+once ("all known tags"), as in Hydrus.
+
+- **Wildcards.** `*` matches any run of characters. A pattern that does not
+  start with `*` may match from the start of any word in a tag (after a
+  space, `_`, `/` or `(`): `male*` finds "male", "male focus" and "solo
+  male" but not "female", which `*male*` finds.
+- **Spaces and underscores** are the same character to whoever searches:
+  booru front ends write tags with underscores, Hydrus with spaces, and
+  imported tags keep either. Wildcards treat them alike and an exact tag is
+  looked up under both spellings.
+- **Siblings and parents.** Storage tags are what a file was given and are
+  never rewritten. Display tags fold the rules in: a sibling collapses onto
+  its ideal, parents add their ancestors. Rules live per tag service in the
+  store; `hyrust_index::DisplayRules` resolves them once per set of services
+  (chains followed, loops cut) and searching a tag matches its whole
+  sibling group and its descendants.
+
+## Media pipeline
+
+- **Hashing:** SHA256, MD5, SHA1 and BLAKE3 in one pass on a `rayon` pool.
+  SHA256 is the public identity, as in Hydrus and on boorus.
+- **Mime:** magic bytes, with Hydrus's mime enumeration as the canonical list
+  so migrated metadata maps one to one.
+- **Images and thumbnails:** `image` with pure-Rust decoders, `jxl-oxide` for
+  JPEG XL, `fast_image_resize`. Thumbnails are lossy WebP behind a
+  `ThumbnailEncoder` trait (`webp-lossy` by default, `zenwebp` as an opt-in
+  feature, JPEG as the fallback), stored in a `t00`-`tff` fan-out.
+- **Perceptual hash:** the same 64-bit DCT hash as Hydrus (OpenCV's grey
+  conversion and `INTER_AREA` resampling reproduced, Hydrus's alpha rule,
+  median of 63 coefficients), so migrated hashes compare with new ones.
+  Checked against Hydrus's own code on synthetic images.
+- **Video:** an in-house ffmpeg sidecar: `ffprobe` for size, rotation,
+  duration and audio, `ffmpeg` for a frame at 35% of the duration. At most
+  two run at once, each with a timeout.
+
+## File store
+
+Content-addressed, with Hydrus's layout: `f00` to `fff` folders keyed by the
+first two hex digits of the SHA256, the file named by the full hash plus
+extension. A Hydrus `client_files` folder can therefore be adopted in place.
+Files are written to a temporary name and renamed into place, so a reader
+never sees half a file and a crash leaves nothing partial behind.
+
+## The daemon and its APIs
+
+`hyrustd` is the only process that opens the store (the store takes an
+exclusive lock). Everything else, including the CLI's remote mode, the web
+app, the booru, agents and Hydrus tools, goes through its APIs:
+
+- **Native API** under `/api/v1` (axum), typed by `hyrust-api-types`, whose
+  TypeScript bindings the web app uses.
+- **Live changes.** Every committed change (files added, tags, inbox, trash,
+  purge, pages, jobs, subscriptions, rules) is announced on `GET /events` as
+  server-sent events the moment the transaction lands, with the files a
+  caller may not see cut out. Clients refetch only what an event names.
+- **Pages live in the library:** a page (tab) is a named search, stored with
+  `PUT /pages/{id}`, so the same tabs show on every device.
+- **Arranging edits import times:** dragging files into order moves their
+  import times next to an anchor, so the order holds in every viewer that
+  sorts by import time.
+- **Hydrus Client API compatibility:** a second router on its own listener
+  (Hydrus's port 45869 by default) speaks the Hydrus Client API, with its
+  headers, session keys, permission numbers, services object and file
+  metadata, so Hydrus Companion, Hydrus Web and scripts work unchanged.
+- **Hybooru-compatible API** under `/api/v1/hybooru` for booru front ends
+  written for Hybooru, plus an unpaged id search and a booru-shaped event
+  stream (see the booru).
+- **Compression:** the web app, the API and the booru are gzipped (text,
+  JSON, JavaScript and SVG over 1 KB); pictures, video, thumbnail packs, the
+  event stream and byte ranges are left alone.
+
+## Accounts, roles and content rules
+
+People have accounts with one of five roles, ordered: guest (anyone not
+signed in), user, moderator, admin and a single owner.
+
+- Passwords are Argon2id. Signing in gives a random session token (`hys_`
+  prefix) stored as a hash, sent as a header or the `hyrust_session` cookie,
+  so signing out and disabling an account take effect at once.
+- **Sign-up** only ever creates users. Approval and invite codes are
+  separate switches: with both on, a valid code gets someone in at once and
+  no code waits for a moderator. Invites carry a use limit and an expiry.
+- **Who may do what:** moderators approve sign-ups; admins move users to and
+  from moderator, disable or remove them and make invites; the owner can
+  also make admins and pass ownership on.
+- **Access keys** (for scripts and agents) carry any subset of Hydrus's
+  fourteen Client API permissions plus a role.
+- **Accounts from other services:** OpenID Connect sign-in (authorization
+  code with PKCE; groups map to roles), trusted proxy headers from listed
+  addresses, and a sync endpoint another service can push accounts to. No
+  outside source can make an owner.
+- **Content rules** hide files from callers by tag and scope (guests, users,
+  non-admins, or particular keys). The hidden set is computed per request
+  from cached tag bitmaps and subtracted from every search, listing, event
+  and file route, so it can never go stale.
+
+## The booru
+
+`hyrustd` also serves a booru on its own port (8872 by default,
+`--booru-bind`, `--no-booru`): an e621-style front end with a tag sidebar,
+layout settings, a post viewer and stream mode. Its pages (`apps/booru/`)
+are built into the binary; `--booru-dir` serves them from a folder instead.
+It uses the Hybooru-compatible API, the account routes a visitor needs
+(sign in, sign up with an invite field, single sign-on) and lets guests
+browse when the owner allows it, under the guests' content rules.
+
+- **Live updates.** `GET /api/events` is the event stream in a booru's view:
+  which visible posts were added, changed or purged, and a bare `resync` for
+  broader changes; pages, jobs and notices are never sent. The page re-reads
+  only what it shows, stream mode first, so a new tag that should blur or
+  hide a post does so at once.
+- **Stream mode** blurs or hides posts matching lists of searches in e621's
+  syntax, so the booru can be shown on a stream. At the top of a line each
+  item counts on its own; inside `( … )` e621's rules hold (every plain
+  item, any `~` item, no `-` item).
+- **Search builder:** Blockly with its Scratch-style renderer, vendored in
+  `apps/booru/vendor/` and served gzipped, loaded only when the settings
+  open. Pieces snap together into a line of the same syntax, and a plain
+  English sentence says what the line catches.
+
+## The web app
+
+Vite, React and TypeScript, served by the daemon (`--web-dir`). It is a
+management interface in Hydrus's layout: pages as tabs, each with its
+search, thumbnail grid (virtualised, thumbnails fetched in packs of up to
+200), tag list and preview. Other pages cover subscriptions, downloads,
+jobs, duplicates, keys and agents, accounts, network settings and library
+statistics. Queries refresh from the event stream; the app keeps one client
+per connection and only catches up on a reconnection. Stream mode's lists
+are matched by the daemon in one request (`POST /files/match`).
+
+Controls share one stylesheet (`controls.css`): buttons, fields and
+dropdowns are pills of one height so mixed rows line up, and dropdowns and
+sliders are drawn by the stylesheet rather than the browser.
+
+## Downloaders, subscriptions and the network
+
+- **Hydrus downloader objects.** `hyrust-downloader` decodes Hydrus's
+  serialised URL classes, gallery URL generators and page parsers (HTML and
+  JSON formulae, string processing, content parsers) and interprets them
+  with Hydrus's semantics, including the upgrade of older object versions.
+  Imported definitions are kept and replayed on start.
+- **Built-in sites** written for the current APIs: the e621 family (e621,
+  e926, e6ai), rule34.xxx, Fur Affinity, pixiv, FANBOX, Bluesky and X.
+- **Jobs** import URLs, paths or gallery searches with per-item progress,
+  logs and pause, resume and cancel.
+- **Subscriptions** are collections of queries with a downloader, route,
+  timing, limits and tags. Checks are scheduled from each query's posting
+  rate, and a run's files open as a page (`system:job=<id>`).
+- **Routes:** downloads leave through named routes (an HTTP or SOCKS proxy
+  and the domains it serves), chosen per job, per domain or by default, so a
+  VPN container's proxy can carry chosen sites. Cookies (sent by the
+  companion extension), per-domain headers and an optional FlareSolverr for
+  Cloudflare challenges live in the network settings.
+- **Bandwidth rules** pace requests as Hydrus does: a gap and concurrency per
+  host (one request a second by default), bytes per day per domain and
+  overall, and requests and bytes per day per subscription, kept across
+  restarts.
+
+## Duplicates
+
+Perceptual-hash pairs within a distance become potential pairs. A decision
+settles a pair as the same file (groups merge under a king, optionally
+copying tags and URLs and trashing the other copy), alternates or a false
+positive. A filter page walks pending pairs nearest first, with a tag
+comparison and bulk settling.
+
+## Hydrus migration
+
+`hyrust migrate-hydrus <dir> [--client-files <client_files> --adopt]` reads a
+checkpointed copy of `client.db`, `client.master.db` and `client.mappings.db`
+(never the live databases). With `--adopt` the library points at the
+existing `client_files`, so nothing is copied. It imports files and
+metadata, current, deleted, pending and petitioned mappings, siblings and
+parents, URLs, notes, ratings, inbox state, import and modified times,
+perceptual hashes, duplicate relationships, downloader definitions and
+subscriptions with their seen-URL logs. The report is numbers only.
+
+`--update` brings a migrated library up to date while Hydrus is still the
+master copy. Because Hydrus wins (edits made in Hyrust since the last sync
+are undone), it refuses to run without `--hydrus-wins` and copies the store
+aside first. Once you work in Hyrust, it is not the tool to use.
+
+## Agents (MCP)
+
+`hyrust-mcp` is a stdio MCP server that runs on the agent's machine and
+proxies to the daemon with one access key, whose permissions are the agent's:
+the server hides tools the key cannot use and the daemon rejects anything
+else. Thumbnails and images come back as MCP image content.
+
+```json
+{ "mcpServers": { "hyrust": { "command": "hyrust-mcp",
+    "args": ["--server", "http://your-server:8787", "--key", "<key>"] } } }
+```
+
+## Desktop app and releases
+
+`hyrust-desktop` runs `hyrustd` as a child with `--control-stdin` (one
+command per line: stop or start the booru or Hyrust, status, quit; a closed
+stdin quits, so the daemon never outlives the tray app). The tray menu opens
+the management app or the booru and stops either or both. By default
+everything stays on 127.0.0.1 without sign-in. The tray uses `tray-icon` on
+all three systems (its pure-Rust `ksni` backend on Linux).
+
+`.github/workflows/release.yml` builds on version tags: a Windows installer
+and zip, a macOS dmg (arm64 and x86_64 merged), a Linux desktop archive and
+a static Linux server archive.
+
+## Deployment
+
+A static musl build runs on any Linux host, and the `Dockerfile` builds a
+container (the web app in a Node stage, the binaries on Alpine, `tini` as PID
+1). The daemon reads `HYRUST_ROOT`, `HYRUST_BIND`, `HYRUST_WEB_DIR` and
+`HYRUST_JOB_WORKERS`; `--init` creates a library and `HYRUST_CREATE_KEY` (or
+`--create-key`) prints the first access key once.
+
+- **Run it as its own user.** It never needs root; the image runs as uid
+  10001. A library that adopted Hydrus's `client_files` needs write access to
+  the store's folders, not ownership of the files.
+- **HTTPS.** Keys and session tokens travel in headers, so anything beyond a
+  trusted LAN or an encrypted overlay such as Tailscale needs TLS:
+  `--tls-cert`/`--tls-key` for a real certificate, or `--tls` for a
+  self-signed one whose fingerprint the CLI and MCP server can pin. The
+  daemon warns whenever it serves plain HTTP beyond localhost.
+
+## Test data
+
+Every fixture in the repository is synthetic or public: made-up libraries
+built by scripts (`hyrust-migrate/tests/fixtures/make.py`), saved responses
+from public e926, Bluesky and X posts, and Hydrus's stock e621 downloader
+objects (`hyrust-downloader/fixtures/hydrus_defaults.py`).
+
+## Dependency policy
+
+Every new dependency is vetted before it is added, and the result is recorded
+here. The checks: download the exact published source from crates.io (not the
+GitHub repo, which can differ), look for `build.rs` and proc macros, grep for
+process spawning, networking, filesystem writes, environment reads, dynamic
+loading, inline assembly and embedded blobs outside tests, count `unsafe`,
+confirm `forbid(unsafe_code)` where claimed, and check the crate owner,
+repository age and download history. Nothing may compile C.
+
+Pinning rule: a crate younger than six months or with a single owner is pinned
+to an exact version (`=x.y.z`) so `cargo update` cannot pull an unreviewed
+release. Cargo.lock checksums protect the pinned version from tampering.
+
+### TypeScript bindings and web app
+
+- `ts-rs 12` (Aleph-Alpha/NyxCode, 26 million downloads, since 2020). Derives
+  behind the `ts` feature of `hyrust-core` and `hyrust-api-types`, so normal
+  builds never pull it. Mainstream; noted.
+- npm: `react`, `react-dom`, `@tanstack/react-query`, `@tanstack/react-virtual`,
+  `vite`, `@vitejs/plugin-react`, `typescript`. All first-party or top-tier
+  ecosystem packages; `npm audit` clean at install. No UI framework.
+
+### HTTP dependencies
+
+- `axum 0.8`, `axum-extra 0.10`, `tower 0.5`, `tower-http 0.6`, `tokio 1`,
+  `serde_json 1` (tokio-rs, tower-rs, serde-rs). Mainstream; noted.
+  `tower-http`'s `compression-gzip` feature adds no crates beyond
+  `async-compression` and `flate2` (pure-Rust `miniz_oxide`), already in the
+  tree through `reqwest`.
+- `reqwest 0.13` (seanmonstar, 978 million downloads). Mainstream; noted.
+  Built with `default-features = false`; TLS comes from rustls below.
+
+### Downloader interpreter (`hyrust-downloader`)
+
+- `scraper 0.29` with `html5ever`, `selectors`, `cssparser`, `ego-tree`,
+  `string_cache` (build-time codegen, pure Rust), `tendril`, `web_atoms`
+  (build.rs writes generated atoms): the Servo HTML stack, 39 million and
+  100+ million downloads. The audit greps hit `std::process::abort` in
+  `servo_arc` and the codegen's file writes; nothing else. Mainstream; noted.
+- `regex 1`, `base64 0.22`, `percent-encoding 2`, `html-escape 0.2`, `url 2`:
+  mainstream; noted.
+
+### TLS and the fetcher (`hyrust-net`)
+
+Every TLS option that compiles C (`aws-lc-rs`, `ring`, OpenSSL, schannel
+bindings via `native-tls`) is out. The stack is `reqwest` with
+`rustls-no-provider` + `rustls 0.23` without default features +
+`rustls-rustcrypto` (the RustCrypto organisation's provider, pure Rust) +
+`webpki-roots` (Mozilla roots).
+
+- `rustls-rustcrypto =0.1.0-pre.0` (RustCrypto org, owner tarcieri, 440k
+  downloads, 17 files, 1 unsafe, no flags). Pre-release, so pinned exactly.
+- `rustls 0.23` (build.rs only checks the compiler version), `rustls-webpki`,
+  `rustls-pki-types`, `webpki-roots`, `rustls-platform-verifier` (platform
+  APIs; on Linux `rustls-native-certs`, on Windows `windows-sys`),
+  `hyper-rustls`, `tokio-rustls`: all rustls org. Mainstream; noted.
+- RustCrypto primitives (`aes`, `aes-gcm`, `chacha20poly1305`, `p256`,
+  `p384`, `rsa`, `ecdsa`, `ed25519-dalek`, `x25519-dalek`, `curve25519-dalek`,
+  `sha2`, `hmac`, `hkdf`, `der`, `pkcs8`, `crypto-bigint`, `subtle`,
+  `zeroize`, `cmov`). Mainstream; noted.
+- `cookie 0.18`, `cookie_store 0.22`, `publicsuffix`, `psl-types`: cookie
+  jar. Mainstream; noted.
+- `ring 0.17` appears in the lock only through the Android and iOS branches
+  of `rustls-platform-verifier`; `cargo tree -i ring` is empty for the
+  desktop and musl targets, so it is never compiled.
+- `memmap2 0.9` (memory-mapped reads for the SQLite reader) and `toml`
+  (library config): mainstream; noted.
+
+### MCP server (`hyrust-mcp`)
+
+No new third-party crates: hand-written JSON-RPC over stdio on `serde_json`,
+`clap`, `base64` and `hyrust-client`. The official `rmcp` SDK was skipped: it
+pulls tokio, a schema generator and a transport stack for a line-delimited
+loop.
+
+### Events and pages
+
+`futures-util 0.3` (default features off, for `stream::unfold` and `chain`)
+and `tokio`'s `sync` feature in `hyrust-library` for the broadcast channel.
+Both already in the tree.
+
+### WebP encoders and ffmpeg
+
+- `webp-lossy 0.1.0` (MIT OR Apache-2.0). 286 KB, no build script, no proc
+  macro, no dependencies except optional `image-webp`. Zero `unsafe`,
+  `forbid(unsafe_code)`, no I/O of any kind. Ships a clean-room provenance
+  document. Concerns: very new, one maintainer, few downloads; a maintenance
+  risk, not a malware risk. **Accepted, pinned to `=0.1.0`, default encoder.**
+- `zenwebp 0.4.6` (AGPL-3.0 or commercial; Imazen) with helper crates from
+  the same team. No build scripts; `unsafe` confined to the SIMD layers; the
+  codec itself is `forbid(unsafe_code)`. **Accepted as the opt-in `zenwebp`
+  feature. Enabling it makes the binary AGPL.**
+- ffmpeg is a runtime binary, never linked. Recommended: a static LGPL build
+  from FFmpeg-Builds (github.com/FFmpeg-Builds/FFmpeg-Builds), checked
+  against the release's `checksums.sha256`; in the container image, Alpine's
+  own `ffmpeg` package.
+
+### Security scanning
+
+Tools run in throwaway containers; none is a build dependency.
+
+- SonarQube Community: analyses the web app, the Dockerfile and YAML, and
+  scans every tracked file for secrets.
+- `cargo-audit` (RustSec) checks Cargo.lock against the RustSec advisory
+  database.
+- `cargo clippy` with security-oriented restriction lints on non-test code
+  (`string_slice`, `unwrap_used`, `expect_used`, `panic`,
+  `indexing_slicing`, `cast_possible_truncation`, `arithmetic_side_effects`,
+  `undocumented_unsafe_blocks`).
+
+Results at the last audit: no known vulnerability in the locked crates and no
+secrets. Fixes it led to: hex decoders that sliced strings by byte offset now
+work on bytes; `postcard` builds without default features, dropping
+`heapless 0.7`; `chrono` (unmaintained) was replaced by `jiff`. Open:
+`paste` (unmaintained, compile-time only inside `rustls-rustcrypto`).
+
+### jiff replaces chrono
+
+- `jiff =1.0.3` (Andrew Gallant / BurntSushi; 332 million downloads). Features
+  `std`, `tz-system`, `tzdb-zoneinfo`, `tzdb-bundle-platform` only. Pinned:
+  single owner. No build script, no proc macro of its own; environment reads
+  are `TZ`, `TZDIR` and its debug switches. **Accepted.**
+- Brought along, same owner: `jiff-core`, `jiff-tzdb`, `jiff-tzdb-platform`,
+  `jiff-static`; plus `portable-atomic-util` (taiki-e). Net effect: six crates
+  in, ten out, including one with a C build script.
+
+### HTTPS
+
+- `x509-cert 0.3` (RustCrypto formats team; 72 million downloads) with the
+  `builder` and `pem` features, to make the self-signed certificate. No build
+  script, no proc macro, `forbid(unsafe_code)`. **Accepted.**
+- Brought along: `der_derive 0.8` (same team) and `flagset 0.4` (Enarx).
+
+### Blockly for the booru's search builder
+
+- `blockly@13.5.0` and `@blockly/block-dynamic-connection@13.5.0` (npm),
+  Apache-2.0, maintained by the Raspberry Pi Foundation. Tarballs fetched
+  from registry.npmjs.org, sha512 matched against the registry's
+  `integrity`, and npm provenance checked: both built by
+  `.github/workflows/publish.yml` on `main` of
+  github.com/RaspberryPiFoundation/blockly. No install scripts.
+- Vendored: `blockly_compressed.js`, `msg/en.js`, the plugin's
+  `dist/index.js` and `media/` without the sounds. The core's one `fetch`
+  loads sound files from the media path; Hyrust sets its own path and turns
+  sounds off. **Accepted.** `flate2` serves them gzipped.
+
+### Desktop tray app
+
+- `tray-icon =0.28.0` (tauri-apps) with `default-features = false`, plus
+  `ksni` on Linux. Brings `muda` (tauri-apps menus), `crossbeam-channel`,
+  `dpi`, `keyboard-types`, `windows-sys` on Windows, the `objc2` family on
+  macOS, and on Linux `ksni` with `zbus`/`zvariant` and the smol async stack;
+  55 crates in all. Build scripts only probe the compiler or set cfgs;
+  network and process use is where each crate's job puts it. No C on any
+  target. **Accepted.**
+
+### Accounts
+
+- `argon2 =0.6.0` (RustCrypto password-hashes), Argon2id with the crate's
+  default (OWASP) parameters, stored as PHC strings. No build script, no
+  network, process or environment access. **Accepted.** Brought along, all
+  RustCrypto: `blake2`, `password-hash`, `phc`.
+
+## Native API
+
+Served by `hyrustd` under `/api/v1`. JSON everywhere except file content and
+thumbnails. Authenticate with an access key in `Authorization: Bearer <key>`
+(preferred), the `Hyrust-Access-Key` header, or `?access_key=`; accounts use
+a session token in the same places or the `hyrust_session` cookie. Keys carry
+any subset of Hydrus's fourteen Client API permissions, with the same numeric
+ids. `hyrustd --no-auth` skips keys and is only accepted on a loopback bind.
+
+The CLI has a remote mode: with `--server` (or `HYRUST_SERVER`) and `--key`,
+every command except `init`, `migrate-hydrus` and `phash` runs against the
+daemon, through the same `Backend` trait as local mode.
+
+| Method and path | Permission | Purpose |
+|---|---|---|
+| GET `/version` | none | API and build version |
+| GET `/verify` | any key | Name and permissions of the caller |
+| GET `/services`, GET `/stats` | search | Services; library counts |
+| GET `/search?q=..&q=..&sort=&order=&offset=&limit=&file_domain=&tag_domain=&seed=` | search | Bitmap search with sorting and paging, returns ids and summaries |
+| POST `/search` | search | Same, JSON body. `ids_only=true` skips summaries |
+| POST `/files/summaries` `{ids[]}` | search | Summaries for explicit ids in the order given (at most 10000) |
+| POST `/files/match` `{lines[]}` | search | The files any of stream mode's lines catches, in my files and the trash |
+| GET `/events` | search | Server-sent events: `hello {seq}`, then `files_added`, `files_changed {field}`, `files_purged`, `page_changed`, `page_deleted`, `job_changed`, `subscription_changed`, `network_changed`, `index_rebuilt`, ...; `resync` when a slow reader fell behind |
+| GET `/pages`; GET, PUT, DELETE `/pages/{id}`; GET `/pages/{id}/files` | search / manage pages | Pages (tabs) and their files in their sort |
+| POST `/files/arrange` `{ids[], anchor, place: newer\|older}` | edit file times | Move files next to the anchor in import-time order |
+| GET `/stats/activity?days=` | search | Daily series, monthly growth, storage by kind |
+| GET `/files/{id}`, GET `/files/by-hash/{sha256}` | search | Full detail: tags per service, urls, notes, ratings, domains, deletions, phashes, duplicate group |
+| GET `/files/{id}/content` | search | The file, with HTTP range support |
+| GET `/files/{id}/thumbnail` | search | Thumbnail, generated on first request if absent |
+| GET `/files/thumbnails?ids=1,2,3` | search | Up to 200 thumbnails in one response (`u32 id, u16 mime length, mime, u32 length, bytes` per entry, little endian) |
+| GET `/files/{id}/similar?distance=&limit=`; GET `/duplicates?distance=&limit=` | search | Perceptual-hash neighbours and pairs |
+| POST `/files/tags` `{ids[], service?, add[], remove[]}`; POST `/files/{id}/tags` | edit file tags | Tag edits |
+| POST `/files/tags-summary` `{ids[], service?, limit?}` | search | Tags of a set of files with per-file counts |
+| POST `/files/archive`, `/files/inbox`, `/files/trash`, `/files/restore` `{ids[], reason?}` | import and delete files | Inbox and trash moves |
+| POST `/files/purge` `{ids[], confirm: true}` | import and delete files | Delete trashed files from disk |
+| POST `/files/discard` `{ids[], confirm: true}` | import and delete files | Remove files as if never imported |
+| POST `/import/paths`; POST `/import/upload` | import and delete files | Import files the daemon can see; upload one file |
+| GET `/tags/autocomplete?prefix=&service=&limit=` | search | Tags with counts |
+| GET, PUT `/tags/rules?service=` | search / manage database | A tag service's siblings and parents |
+| GET, POST `/access-keys`; DELETE `/access-keys/{key}` | manage database | Key administration |
+| GET, PUT `/content-rules` | manage database | Tags hidden from guests, users, non-admins or keys |
+| GET, PUT `/network`; POST `/network/cookies`; DELETE `/network/cookies/{domain}` | manage cookies and headers | Routes, default route, FlareSolverr, headers, cookies (values never returned) |
+| POST `/network/routes/{name}/test`; POST `/network/solver/test` | manage cookies and headers | What the world sees from a route; FlareSolverr's version |
+| POST `/rebuild-index` | manage database | Rebuild derived indexes |
+| GET, POST `/jobs`; GET, DELETE `/jobs/{id}`; GET `/jobs/{id}/items`, `/jobs/{id}/log`; POST `/jobs/{id}/pause`, `/resume`, `/cancel` | import and delete files | Background jobs (url, path and gallery imports) |
+| GET `/downloaders`; POST `/downloaders/import` `{json}` | import and delete files / manage database | Downloader definitions; import Hydrus downloader objects |
+| GET, POST `/subscriptions`; GET, PUT, DELETE `/subscriptions/{id}`; POST `/subscriptions/{id}/run`, `/pause`, `/resume` | import and delete files | Subscriptions |
+| GET `/hybooru/api/post?query=&page=`, `/hybooru/api/post/{id}`, `/hybooru/api/tags?query=`, `/hybooru/api/ids?query=` | search | Hybooru-compatible subset: 72 posts a page, tags with underscores, `order:` in queries, an unpaged id search |
+| GET `/hybooru/api/events` | search | The event stream in a booru's view |
+| GET `/hybooru/files/f<sha256>.<ext>`, `/hybooru/files/t<sha256>.thumbnail` | search | A file (byte ranges) and its thumbnail, by hash |
+| POST `/auth/login`, `/auth/signup`, `/auth/logout`; GET `/auth/config`, `/auth/me`; POST `/auth/password`, `/auth/claim-owner` | none / any | Accounts: sign in, sign up, sign out, who the caller is |
+| GET, PUT `/accounts/settings` | moderator / admin | Guest browsing, sign-up modes, session length |
+| GET, POST `/users`; PATCH, DELETE `/users/{id}`; POST `/users/{id}/approve`, `/reject`, `/transfer-ownership` | moderator+ (by rule) | Accounts and their roles |
+| GET, POST `/invites`; DELETE `/invites/{code}` | admin | Invite codes with a use limit and an expiry |
+| GET, PUT `/accounts/identity` | owner | Trusted proxy headers, OpenID Connect, sync sources |
+| GET `/auth/oidc/start`, `/auth/oidc/callback` | none | Single sign-on through OpenID Connect |
+| POST `/accounts/sync` | the source's registered key | Another service pushes accounts and roles |
+
+Tag domain: omitted or `all` means every tag service at once ("all known
+tags"), the default for search, autocomplete and the tag summary, as in
+Hydrus. Writes need one service and default to "my tags".
+
+Sort fields: `import_time` (default, descending), `size`, `width`, `height`,
+`duration`, `frames`, `id`, `random` (stable per `seed`).

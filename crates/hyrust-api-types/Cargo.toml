@@ -1,0 +1,17 @@
+[package]
+name = "hyrust-api-types"
+description = "Wire types of the Hyrust native API, shared by the server, the Rust client and (later) the TypeScript client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# `cargo test -p hyrust-api-types --features ts` writes TypeScript bindings
+# to apps/web/src/api/bindings (see .cargo/config.toml).
+ts = ["dep:ts-rs", "hyrust-core/ts"]
+
+[dependencies]
+hyrust-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ts-rs = { workspace = true, optional = true }

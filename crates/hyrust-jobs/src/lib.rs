@@ -1,0 +1,1869 @@
+//! The job runner: executes queued jobs from the store on a tokio runtime.
+//!
+//! Jobs are persisted by `hyrust-library`; this crate only drives them. A
+//! fixed number of jobs run concurrently; each one walks its items in order,
+//! writing every outcome back so a restart resumes where it stopped. Pause
+//! and cancel are flags checked between items.
+//!
+//! URL items go through the downloader definitions: a direct file is
+//! downloaded as is, a post page is fetched (via its API form when the url
+//! class has one) and parsed for the file url, tags, hashes, source urls and
+//! notes, and a gallery page is parsed into posts that are queued as further
+//! items of the same job, followed by the next page until the file limit or
+//! the end of the gallery.
+//!
+//! Subscriptions are gallery searches the scheduler loop queues whenever a
+//! query is due. A subscription remembers every post url it has handled, so
+//! a check stops at the first page that holds nothing new.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use hyrust_api_types::{ImportJobParams, NoticeInfo, NoticeKind, SubscriptionInfo};
+use hyrust_core::{
+    FileId, JobItemStatus, JobKind, JobRecord, JobState, LogLevel, ServiceId, now_ms,
+};
+use hyrust_downloader::{DownloaderSet, Plan, PostData, URL_SUB_GALLERY};
+use hyrust_library::{ImportOptions, Library, LibraryError};
+use hyrust_net::Fetcher;
+use thiserror::Error;
+use tokio::sync::{Mutex, Notify};
+
+#[derive(Debug, Error)]
+pub enum JobsError {
+    #[error(transparent)]
+    Library(#[from] LibraryError),
+    #[error("job {0} is {1:?}; cannot {2}")]
+    WrongState(u64, JobState, &'static str),
+    #[error("bad job parameters: {0}")]
+    Params(String),
+    #[error("task failed: {0}")]
+    Join(String),
+}
+
+pub type Result<T> = std::result::Result<T, JobsError>;
+
+const CTL_RUN: u8 = 0;
+const CTL_PAUSE: u8 = 1;
+const CTL_CANCEL: u8 = 2;
+
+/// Most gallery pages one job will walk.
+const MAX_GALLERY_PAGES: u32 = 500;
+/// Extra pages a post parser may ask the runner to fetch and merge in
+/// (pixiv's pages api, say).
+const MAX_SUB_GALLERIES: usize = 4;
+
+pub struct Runner {
+    lib: Arc<Library>,
+    fetcher: Arc<Fetcher>,
+    downloaders: Arc<RwLock<DownloaderSet>>,
+    workers: usize,
+    wake: Notify,
+    controls: Mutex<HashMap<u64, Arc<AtomicU8>>>,
+    running: Mutex<HashMap<u64, tokio::task::JoinHandle<()>>>,
+}
+
+type Boxed = Box<dyn std::error::Error + Send + Sync>;
+type ItemOutcome = std::result::Result<(JobItemStatus, String, Option<FileId>), Boxed>;
+
+/// Text for the notice markup: a name or an error must not open a tag.
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// The context and wait when an item failed only for want of bandwidth.
+fn bandwidth_wait(e: &Boxed) -> Option<(String, u64)> {
+    match e.downcast_ref::<hyrust_net::NetError>() {
+        Some(hyrust_net::NetError::Bandwidth { context, wait_secs, .. }) => Some((context.clone(), *wait_secs)),
+        _ => None,
+    }
+}
+
+impl Runner {
+    pub fn new(lib: Arc<Library>, fetcher: Arc<Fetcher>, workers: usize) -> Arc<Self> {
+        Self::with_downloaders(lib, fetcher, workers, hyrust_downloader::builtin())
+    }
+
+    pub fn with_downloaders(
+        lib: Arc<Library>,
+        fetcher: Arc<Fetcher>,
+        workers: usize,
+        downloaders: DownloaderSet,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            lib,
+            fetcher,
+            downloaders: Arc::new(RwLock::new(downloaders)),
+            workers: workers.max(1),
+            wake: Notify::new(),
+            controls: Mutex::new(HashMap::new()),
+            running: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub fn library(&self) -> &Arc<Library> {
+        &self.lib
+    }
+
+    /// The built-in definitions with the library's imported Hydrus objects
+    /// applied on top.
+    pub fn load_downloaders(lib: &Library) -> DownloaderSet {
+        let mut set = hyrust_downloader::builtin();
+        match lib.downloader_imports() {
+            Ok(imports) => {
+                for (id, json) in imports {
+                    match serde_json::from_str::<serde_json::Value>(&json)
+                        .map_err(|e| e.to_string())
+                        .and_then(|v| set.import_hydrus_json(&v).map_err(|e| e.to_string()))
+                    {
+                        Ok(n) => {
+                            tracing::info!(import = id, objects = n, "loaded downloader import")
+                        }
+                        Err(e) => {
+                            tracing::warn!(import = id, error = %e, "skipping downloader import")
+                        }
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "could not read downloader imports"),
+        }
+        set
+    }
+
+    /// The downloader definitions in use; writers replace them wholesale.
+    /// The daemon's HTTP client, for the API to re-apply network settings.
+    pub fn fetcher(&self) -> &Arc<Fetcher> {
+        &self.fetcher
+    }
+
+    pub fn workers(&self) -> usize {
+        self.workers
+    }
+
+    pub fn downloaders(&self) -> &Arc<RwLock<DownloaderSet>> {
+        &self.downloaders
+    }
+
+    /// Start the scheduling loop. Jobs left `Running` by a previous process
+    /// are put back in the queue first. Due subscription queries are turned
+    /// into jobs on every pass.
+    pub fn start(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Err(e) = this.recover().await {
+                tracing::error!(error = %e, "job recovery failed");
+            }
+            loop {
+                if let Err(e) = this.check_subscriptions().await {
+                    tracing::error!(error = %e, "subscription check failed");
+                }
+                if let Err(e) = this.schedule().await {
+                    tracing::error!(error = %e, "job scheduling failed");
+                }
+                tokio::select! {
+                    _ = this.wake.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                }
+            }
+        })
+    }
+
+    async fn recover(&self) -> Result<()> {
+        let lib = Arc::clone(&self.lib);
+        let jobs = blocking(move || lib.jobs()).await?;
+        for j in jobs.into_iter().filter(|j| j.state == JobState::Running) {
+            let lib = Arc::clone(&self.lib);
+            blocking(move || lib.update_job(j.id, |r| r.state = JobState::Queued)).await?;
+            tracing::info!(job = j.id, "requeued job interrupted by shutdown");
+        }
+        Ok(())
+    }
+
+    async fn schedule(self: &Arc<Self>) -> Result<()> {
+        {
+            let mut running = self.running.lock().await;
+            running.retain(|_, h| !h.is_finished());
+            if running.len() >= self.workers {
+                return Ok(());
+            }
+        }
+        let lib = Arc::clone(&self.lib);
+        let mut queued: Vec<JobRecord> = blocking(move || lib.jobs())
+            .await?
+            .into_iter()
+            .filter(|j| j.state == JobState::Queued)
+            .collect();
+        queued.sort_by_key(|j| j.id);
+        for job in queued {
+            let mut running = self.running.lock().await;
+            if running.len() >= self.workers {
+                break;
+            }
+            if running.contains_key(&job.id) {
+                continue;
+            }
+            let ctl = Arc::new(AtomicU8::new(CTL_RUN));
+            self.controls.lock().await.insert(job.id, Arc::clone(&ctl));
+            let this = Arc::clone(self);
+            let id = job.id;
+            running.insert(
+                id,
+                tokio::spawn(async move {
+                    let outcome = this.run_job(job, ctl).await;
+                    this.controls.lock().await.remove(&id);
+                    if let Err(e) = outcome {
+                        tracing::error!(job = id, error = %e, "job failed");
+                        let lib = Arc::clone(&this.lib);
+                        let msg = e.to_string();
+                        let failed = blocking(move || {
+                            lib.update_job(id, |r| {
+                                r.state = JobState::Failed;
+                                r.error = Some(msg);
+                            })
+                        })
+                        .await;
+                        if let Ok(rec) = failed {
+                            if let Ok(p) = serde_json::from_str::<ImportJobParams>(&rec.params) {
+                                this.report_subscription(&p, &rec, "failed").await;
+                            }
+                            this.announce(&rec).await;
+                        }
+                    }
+                    this.wake.notify_one();
+                }),
+            );
+        }
+        Ok(())
+    }
+
+    /// Queue a check for every enabled query whose next check is due and
+    /// has no job already queued or running.
+    async fn check_subscriptions(&self) -> Result<()> {
+        let lib = Arc::clone(&self.lib);
+        let subs = blocking(move || lib.subscriptions()).await?;
+        if subs.is_empty() {
+            return Ok(());
+        }
+        let lib = Arc::clone(&self.lib);
+        let jobs = blocking(move || lib.jobs()).await?;
+        let active: Vec<(u64, u32)> = jobs
+            .iter()
+            .filter(|j| j.kind == JobKind::Subscription && !j.state.is_final())
+            .filter_map(|j| {
+                let p: ImportJobParams = serde_json::from_str(&j.params).ok()?;
+                Some((p.subscription?, p.query_index?))
+            })
+            .collect();
+        let now = now_ms();
+        for sub in subs.into_iter().filter(|s| !s.paused) {
+            for (i, q) in sub.queries.iter().enumerate() {
+                if !q.enabled || q.paused || q.dead || active.contains(&(sub.id, i as u32)) {
+                    continue;
+                }
+                if q.next_check_ms.is_some_and(|t| t > now) {
+                    continue;
+                }
+                if let Err(e) = self.queue_subscription_check(&sub, i as u32).await {
+                    tracing::warn!(subscription = sub.id, query = i, error = %e, "could not queue subscription check");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn queue_subscription_check(
+        &self,
+        sub: &SubscriptionInfo,
+        query_index: u32,
+    ) -> Result<JobRecord> {
+        let query = sub
+            .queries
+            .get(query_index as usize)
+            .ok_or_else(|| JobsError::Params("no such query".into()))?;
+        let first_time = query.last_check_ms.is_none();
+        let mut tags = sub.params.tags.clone();
+        for t in &query.tags {
+            if !tags.contains(t) {
+                tags.push(t.clone());
+            }
+        }
+        let params = ImportJobParams {
+            gug: Some(sub.gug.clone()),
+            query: Some(query.text.clone()),
+            file_limit: if first_time {
+                sub.initial_file_limit
+            } else {
+                sub.periodic_file_limit
+            },
+            subscription: Some(sub.id),
+            query_index: Some(query_index),
+            tags,
+            ..sub.params.clone()
+        };
+        let shown = if query.name.is_empty() { &query.text } else { &query.name };
+        let name = format!("{}: {shown}", sub.name);
+        let rec = self
+            .create(JobKind::Subscription, &name, &params, Vec::new())
+            .await?;
+        let lib = Arc::clone(&self.lib);
+        let (sid, jid) = (sub.id, rec.id);
+        blocking(move || lib.subscription_run_started(sid, query_index, jid)).await?;
+        tracing::info!(
+            subscription = sub.id,
+            query = query_index,
+            job = rec.id,
+            "queued subscription check"
+        );
+        Ok(rec)
+    }
+
+    /// Make every query of a subscription (or one of them) due now, reviving
+    /// a dead one, and nudge the scheduler.
+    pub async fn run_subscription_now(&self, id: u64, query: Option<u32>) -> Result<SubscriptionInfo> {
+        let lib = Arc::clone(&self.lib);
+        let now = now_ms();
+        let info = blocking(move || {
+            lib.modify_subscription(id, |s| {
+                for (i, q) in s.queries.iter_mut().enumerate() {
+                    if query.is_none_or(|want| want == i as u32) {
+                        q.next_check_ms = Some(now);
+                        q.dead = false;
+                    }
+                }
+            })
+        })
+        .await?;
+        self.wake.notify_one();
+        Ok(info)
+    }
+
+    pub fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    /// Queue a new job and nudge the scheduler. Gallery and subscription
+    /// jobs resolve their generator and query into the first gallery page.
+    pub async fn create(
+        &self,
+        kind: JobKind,
+        name: &str,
+        params: &ImportJobParams,
+        mut sources: Vec<String>,
+    ) -> Result<JobRecord> {
+        if matches!(kind, JobKind::Gallery | JobKind::Subscription) {
+            let gug_name = params
+                .gug
+                .clone()
+                .ok_or_else(|| JobsError::Params("gallery jobs need a gug".into()))?;
+            let query = params.query.clone().unwrap_or_default();
+            if query.trim().is_empty() {
+                return Err(JobsError::Params("gallery jobs need a query".into()));
+            }
+            let set = self.downloaders.read().expect("downloader lock poisoned");
+            let gug = set.gug_by_name(&gug_name).ok_or_else(|| {
+                JobsError::Params(format!("no gallery url generator named {gug_name:?}"))
+            })?;
+            let url = gug
+                .generate(query.trim())
+                .map_err(|e| JobsError::Params(e.to_string()))?;
+            sources = vec![url];
+        }
+        let lib = Arc::clone(&self.lib);
+        let name = name.to_string();
+        let params = serde_json::to_string(params).map_err(|e| JobsError::Params(e.to_string()))?;
+        let rec = blocking(move || lib.create_job(kind, &name, &params, &sources)).await?;
+        self.wake.notify_one();
+        Ok(rec)
+    }
+
+    pub async fn pause(&self, id: u64) -> Result<JobRecord> {
+        let lib = Arc::clone(&self.lib);
+        let job = blocking(move || lib.job(id)).await?;
+        match job.state {
+            JobState::Running => {
+                if let Some(c) = self.controls.lock().await.get(&id) {
+                    c.store(CTL_PAUSE, Ordering::SeqCst);
+                }
+                Ok(job)
+            }
+            JobState::Queued => {
+                let lib = Arc::clone(&self.lib);
+                Ok(blocking(move || lib.update_job(id, |r| r.state = JobState::Paused)).await?)
+            }
+            s => Err(JobsError::WrongState(id, s, "pause")),
+        }
+    }
+
+    pub async fn resume(&self, id: u64) -> Result<JobRecord> {
+        let lib = Arc::clone(&self.lib);
+        let job = blocking(move || lib.job(id)).await?;
+        match job.state {
+            JobState::Paused | JobState::Failed => {
+                let lib = Arc::clone(&self.lib);
+                let rec = blocking(move || {
+                    lib.update_job(id, |r| {
+                        r.state = JobState::Queued;
+                        r.error = None;
+                    })
+                })
+                .await?;
+                self.wake.notify_one();
+                Ok(rec)
+            }
+            JobState::Running
+                if self
+                    .controls
+                    .lock()
+                    .await
+                    .get(&id)
+                    .is_some_and(|c| c.load(Ordering::SeqCst) == CTL_PAUSE) =>
+            {
+                if let Some(c) = self.controls.lock().await.get(&id) {
+                    c.store(CTL_RUN, Ordering::SeqCst);
+                }
+                Ok(job)
+            }
+            s => Err(JobsError::WrongState(id, s, "resume")),
+        }
+    }
+
+    pub async fn cancel(&self, id: u64) -> Result<JobRecord> {
+        let lib = Arc::clone(&self.lib);
+        let job = blocking(move || lib.job(id)).await?;
+        match job.state {
+            JobState::Running => {
+                if let Some(c) = self.controls.lock().await.get(&id) {
+                    c.store(CTL_CANCEL, Ordering::SeqCst);
+                }
+                Ok(job)
+            }
+            JobState::Queued | JobState::Paused => {
+                let lib = Arc::clone(&self.lib);
+                Ok(blocking(move || lib.update_job(id, |r| r.state = JobState::Cancelled)).await?)
+            }
+            s => Err(JobsError::WrongState(id, s, "cancel")),
+        }
+    }
+
+    /// Delete a job that is not running.
+    pub async fn delete(&self, id: u64) -> Result<bool> {
+        let lib = Arc::clone(&self.lib);
+        let job = blocking(move || lib.job(id)).await?;
+        if job.state == JobState::Running {
+            return Err(JobsError::WrongState(id, job.state, "delete"));
+        }
+        let lib = Arc::clone(&self.lib);
+        blocking(move || lib.delete_job(id)).await
+    }
+
+    async fn run_job(&self, job: JobRecord, ctl: Arc<AtomicU8>) -> Result<()> {
+        let id = job.id;
+        let params: ImportJobParams =
+            serde_json::from_str(&job.params).map_err(|e| JobsError::Params(e.to_string()))?;
+        {
+            let lib = Arc::clone(&self.lib);
+            blocking(move || lib.update_job(id, |r| r.state = JobState::Running)).await?;
+        }
+        self.log(id, LogLevel::Info, format!("started: {} items", job.total))
+            .await;
+        // A route that must exit in a given country is checked first, so a
+        // VPN that is down fails the job instead of downloading from home.
+        {
+            let route = match params.route.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                Some(r) => Some(r.to_string()),
+                None => {
+                    let lib = Arc::clone(&self.lib);
+                    let first = blocking(move || lib.job_item(id, 0)).await?;
+                    first
+                        .and_then(|it| self.fetcher.route_for(None, &it.source).ok())
+                        .map(|c| c.route)
+                        .filter(|r| !r.is_empty())
+                }
+            };
+            if let Some(route) = route {
+                match self.fetcher.verify_route(&route).await {
+                    Ok(Some(exit)) => {
+                        self.log(id, LogLevel::Info, format!("route {route} exits in {} ({})", exit.country, exit.city))
+                            .await;
+                    }
+                    Ok(None) => {}
+                    Err(e) => return Err(JobsError::Params(e.to_string())),
+                }
+            }
+        }
+        let ctx = {
+            let lib = Arc::clone(&self.lib);
+            let p = params.clone();
+            Arc::new(
+                blocking(move || {
+                    let opts = lib.import_options_from(
+                        &p.tags,
+                        p.tag_service.as_deref(),
+                        p.archived,
+                        p.allow_deleted,
+                    )?;
+                    let parsed_tag_service = match p.parsed_tag_service.as_deref() {
+                        Some(s) => lib.resolve_service(s)?.id,
+                        None => lib
+                            .resolve_service("downloader tags")
+                            .map(|s| s.id)
+                            .or_else(|_| lib.default_tag_service().map(|s| s.id))?,
+                    };
+                    let seen = match p.subscription {
+                        Some(sid) => Some(
+                            lib.subscription_seen_urls(sid)?
+                                .into_iter()
+                                .collect::<HashSet<String>>(),
+                        ),
+                        None => None,
+                    };
+                    Ok(JobContext {
+                        opts,
+                        parsed_tag_service,
+                        file_limit: p.file_limit,
+                        contexts: p.subscription.map(|s| vec![format!("subscription:{s}")]).unwrap_or_default(),
+                        subscription: p.subscription,
+                        route: p.route.clone().filter(|r| !r.trim().is_empty()),
+                        seen,
+                    })
+                })
+                .await?,
+            )
+        };
+
+        let mut index: u32 = 0;
+        let mut gallery = GalleryProgress::default();
+        loop {
+            let lib = Arc::clone(&self.lib);
+            let current = blocking(move || lib.job(id)).await?;
+            if index >= current.total {
+                break;
+            }
+            match ctl.load(Ordering::SeqCst) {
+                CTL_PAUSE => {
+                    let lib = Arc::clone(&self.lib);
+                    let rec = blocking(move || lib.update_job(id, |r| r.state = JobState::Paused))
+                        .await?;
+                    self.log(id, LogLevel::Info, "paused".into()).await;
+                    self.report_subscription(&params, &rec, "paused").await;
+                    return Ok(());
+                }
+                CTL_CANCEL => {
+                    let lib = Arc::clone(&self.lib);
+                    let rec =
+                        blocking(move || lib.update_job(id, |r| r.state = JobState::Cancelled))
+                            .await?;
+                    self.log(id, LogLevel::Info, "cancelled".into()).await;
+                    self.report_subscription(&params, &rec, "cancelled").await;
+                    self.announce(&rec).await;
+                    return Ok(());
+                }
+                _ => {}
+            }
+            let lib = Arc::clone(&self.lib);
+            let i = index;
+            let Some(item) = blocking(move || lib.job_item(id, i)).await? else {
+                index += 1;
+                continue;
+            };
+            if !matches!(item.status, JobItemStatus::Pending | JobItemStatus::Working) {
+                index += 1;
+                continue;
+            }
+            let mut item = item;
+            item.status = JobItemStatus::Working;
+            item.attempts += 1;
+            item.updated_ms = now_ms();
+            {
+                let lib = Arc::clone(&self.lib);
+                let it = item.clone();
+                blocking(move || lib.put_job_item(id, i, &it)).await?;
+            }
+            let outcome = match job.kind {
+                JobKind::ImportPaths => self.import_path(&item.source, &ctx).await,
+                JobKind::ImportUrls | JobKind::Gallery | JobKind::Subscription => {
+                    let lib = Arc::clone(&self.lib);
+                    let payload = blocking(move || lib.job_item_payload(id, i)).await?;
+                    match payload.and_then(|p| serde_json::from_str::<PostData>(&p).ok()) {
+                        Some(post) => {
+                            // A gallery that only lists post pages (pixiv's
+                            // profile and search) hands each page on as a
+                            // url item: fetched and parsed, not downloaded.
+                            let page = post.file_urls.len() == 1 && {
+                                let set = self.downloaders.read().expect("downloader lock poisoned");
+                                matches!(set.plan(&post.file_urls[0]), Ok(Plan::Parse { .. }))
+                            };
+                            let r = if page {
+                                self.import_url(id, &post.file_urls[0], &ctx, &mut gallery).await
+                            } else {
+                                self.import_post(id, post, &ctx).await
+                            };
+                            if let Some(sid) = ctx.subscription {
+                                let lib = Arc::clone(&self.lib);
+                                let url = item.source.clone();
+                                let _ =
+                                    blocking(move || lib.mark_subscription_seen(sid, &[url])).await;
+                            }
+                            r
+                        }
+                        None => self.import_url(id, &item.source, &ctx, &mut gallery).await,
+                    }
+                }
+            };
+            match outcome {
+                Ok((status, note, file)) => {
+                    item.status = status;
+                    item.note = note;
+                    item.file_id = file.map(FileId::raw);
+                }
+                Err(e) if bandwidth_wait(&e).is_some() => {
+                    // Not a failure of the item: the rules say later. The
+                    // item goes back to pending untouched.
+                    let (context, wait_secs) = bandwidth_wait(&e).expect("checked");
+                    item.status = JobItemStatus::Pending;
+                    item.attempts = item.attempts.saturating_sub(1);
+                    item.updated_ms = now_ms();
+                    {
+                        let lib = Arc::clone(&self.lib);
+                        let it = item.clone();
+                        blocking(move || lib.put_job_item(id, i, &it)).await?;
+                    }
+                    let left = current.total.saturating_sub(index);
+                    if params.subscription.is_some() {
+                        // A subscription leaves the rest for its next check,
+                        // as Hydrus does: "no more bandwidth to download
+                        // files, will do some more later".
+                        let lib = Arc::clone(&self.lib);
+                        let rec = blocking(move || lib.update_job(id, |r| r.state = JobState::Done)).await?;
+                        let note = format!(
+                            "short on bandwidth for {context}: {left} items wait for the next check in about {}",
+                            hyrust_net::human_wait(wait_secs)
+                        );
+                        self.log(id, LogLevel::Warn, note.clone()).await;
+                        self.report_subscription_deferred(&params, &rec, wait_secs, &note).await;
+                        return Ok(());
+                    }
+                    self.log(
+                        id,
+                        LogLevel::Warn,
+                        format!("waiting about {} for bandwidth ({context})", hyrust_net::human_wait(wait_secs)),
+                    )
+                    .await;
+                    // Sit it out in short naps so pause and cancel still work.
+                    let until = Instant::now() + Duration::from_secs(wait_secs.max(1));
+                    while Instant::now() < until {
+                        if ctl.load(Ordering::SeqCst) != CTL_RUN {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_secs(15).min(until - Instant::now())).await;
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    item.status = JobItemStatus::Failed;
+                    item.note = e.to_string();
+                    self.log(id, LogLevel::Error, format!("{}: {e}", item.source))
+                        .await;
+                }
+            }
+            item.updated_ms = now_ms();
+            let lib = Arc::clone(&self.lib);
+            let it = item.clone();
+            blocking(move || lib.put_job_item(id, i, &it)).await?;
+            index += 1;
+        }
+
+        let lib = Arc::clone(&self.lib);
+        let rec = blocking(move || lib.update_job(id, |r| r.state = JobState::Done)).await?;
+        self.log(
+            id,
+            LogLevel::Info,
+            format!(
+                "finished: {} done, {} skipped, {} failed",
+                rec.done, rec.skipped, rec.failed
+            ),
+        )
+        .await;
+        self.report_subscription(&params, &rec, "done").await;
+        self.announce(&rec).await;
+        Ok(())
+    }
+
+    /// Keep a notice about a finished job, in the notice markup: the name
+    /// as a pill, the outcome coloured, the counts by meaning. A
+    /// subscription check that found nothing and failed nothing is not
+    /// news and leaves none.
+    async fn announce(&self, rec: &JobRecord) {
+        if rec.kind == JobKind::Subscription && rec.state == JobState::Done && rec.files == 0 && rec.failed == 0 {
+            return;
+        }
+        let kind_label = match rec.kind {
+            JobKind::Subscription => "subscription",
+            JobKind::Gallery => "gallery download",
+            JobKind::ImportUrls => "download",
+            JobKind::ImportPaths => "import",
+        };
+        let (word, kind) = match rec.state {
+            JobState::Done if rec.failed > 0 && rec.files == 0 => ("<bad>completed with failures</bad>", NoticeKind::Danger),
+            JobState::Done if rec.failed > 0 => ("<warn>completed with failures</warn>", NoticeKind::Warn),
+            JobState::Done => ("<good>completed</good>", NoticeKind::Success),
+            JobState::Failed => ("<bad>failed</bad>", NoticeKind::Danger),
+            JobState::Cancelled => ("<warn>cancelled</warn>", NoticeKind::Warn),
+            _ => return,
+        };
+        let mut parts = vec![if rec.files > 0 { format!("<good>{} new</good>", rec.files) } else { "<muted>nothing new</muted>".to_string() }];
+        if rec.skipped > 0 {
+            parts.push(format!("<warn>{} skipped</warn>", rec.skipped));
+        }
+        if rec.failed > 0 {
+            parts.push(format!("<bad>{} failed</bad>", rec.failed));
+        }
+        let pages = rec.done.saturating_sub(rec.files);
+        if pages > 0 && matches!(rec.kind, JobKind::Gallery | JobKind::Subscription) {
+            parts.push(format!("<muted>{pages} {}</muted>", if pages == 1 { "page" } else { "pages" }));
+        }
+        let body = match (&rec.error, rec.state) {
+            (Some(e), JobState::Failed) => format!("<bad>{}</bad>", esc(e)),
+            _ => parts.join(", "),
+        };
+        let notice = NoticeInfo {
+            id: 0,
+            kind,
+            title: format!("<tag>{}</tag> {kind_label} {word}", esc(&rec.name)),
+            body: Some(body),
+            ttl_ms: Some(0),
+            source: Some("jobs".into()),
+            at_ms: 0,
+            read: false,
+            job: Some(rec.id),
+            key: Some(format!("job:{}", rec.id)),
+        };
+        let lib = Arc::clone(&self.lib);
+        if let Err(e) = blocking(move || lib.add_notice(notice, None)).await {
+            tracing::warn!(job = rec.id, error = %e, "could not keep the job's notice");
+        }
+    }
+
+    /// Tell the subscription how its check went. Files counted are the
+    /// items that added a file (gallery page items carry none). A job that
+    /// ran to the end but added nothing while something failed (the gallery
+    /// page unreachable, every download refused) is a failed check, with
+    /// the first failure as its reason, so the subscription does not take
+    /// it for "nothing new" and wait a month.
+    async fn report_subscription(&self, params: &ImportJobParams, rec: &JobRecord, status: &str) {
+        let (Some(sid), Some(qi)) = (params.subscription, params.query_index) else {
+            return;
+        };
+        let lib = Arc::clone(&self.lib);
+        let (id, total) = (rec.id, rec.total);
+        let (new_files, first_failure) = blocking(move || {
+            let items = lib.job_items(id, 0, total as usize)?;
+            let new_files = items
+                .iter()
+                .filter(|(_, it)| it.status == JobItemStatus::Done && it.file_id.is_some())
+                .count() as u32;
+            let first_failure = items
+                .iter()
+                .find(|(_, it)| it.status == JobItemStatus::Failed)
+                .map(|(_, it)| {
+                    // Transport errors already name the url; do not repeat it.
+                    if it.note.contains(&it.source) {
+                        it.note.clone()
+                    } else {
+                        format!("{}: {}", it.source, it.note)
+                    }
+                });
+            Ok((new_files, first_failure))
+        })
+        .await
+        .unwrap_or((0, None));
+        let (status, error) = match status {
+            "done" if new_files == 0 && first_failure.is_some() => ("failed", first_failure),
+            "failed" => ("failed", rec.error.clone().or(first_failure)),
+            other => (other, None),
+        };
+        let lib = Arc::clone(&self.lib);
+        let status = status.to_string();
+        if let Err(e) = blocking(move || {
+            lib.subscription_run_finished(sid, qi, id, new_files, &status, error.as_deref())
+        })
+        .await
+        {
+            tracing::warn!(subscription = sid, error = %e, "could not record subscription run");
+        }
+    }
+
+    /// A subscription check that stopped for bandwidth: counted like a
+    /// finished one, but the query tries again once the wait is over.
+    async fn report_subscription_deferred(&self, params: &ImportJobParams, rec: &JobRecord, wait_secs: u64, note: &str) {
+        let (Some(sid), Some(qi)) = (params.subscription, params.query_index) else {
+            return;
+        };
+        let lib = Arc::clone(&self.lib);
+        let (id, total) = (rec.id, rec.total);
+        let new_files = blocking(move || {
+            Ok(lib
+                .job_items(id, 0, total as usize)?
+                .iter()
+                .filter(|(_, it)| it.status == JobItemStatus::Done && it.file_id.is_some())
+                .count() as u32)
+        })
+        .await
+        .unwrap_or(0);
+        let lib = Arc::clone(&self.lib);
+        let note = note.to_string();
+        if let Err(e) = blocking(move || lib.subscription_run_deferred(sid, qi, id, new_files, wait_secs, &note)).await {
+            tracing::warn!(subscription = sid, error = %e, "could not record deferred subscription run");
+        }
+    }
+
+    /// A URL item: direct file, post page or gallery page.
+    async fn import_url(
+        &self,
+        job: u64,
+        url: &str,
+        ctx: &Arc<JobContext>,
+        gallery: &mut GalleryProgress,
+    ) -> ItemOutcome {
+        let plan = {
+            let set = self.downloaders.read().expect("downloader lock poisoned");
+            match set.plan(url) {
+                Ok(Plan::Unknown) | Ok(Plan::File { .. }) => Planned::Direct(set.normalise(url)),
+                Ok(Plan::Parse {
+                    class,
+                    fetch_url,
+                    parser,
+                }) => Planned::Page {
+                    gallery: class.is_gallery(),
+                    class_key: class.key.clone(),
+                    normalised: set.normalise(url),
+                    fetch_url,
+                    parser_key: parser.key.clone(),
+                    headers: class.header_overrides.clone(),
+                },
+                Err(e) => return Err(e.to_string().into()),
+            }
+        };
+        match plan {
+            Planned::Direct(normalised) => {
+                if let Some(f) = self.known_by_url(&normalised).await? {
+                    return Ok((
+                        JobItemStatus::Skipped,
+                        format!("already in db (url known, file #{})", f.raw()),
+                        Some(f),
+                    ));
+                }
+                let post = PostData {
+                    file_urls: vec![url.to_string()],
+                    source_urls: vec![normalised],
+                    ..Default::default()
+                };
+                self.import_post(job, post, ctx).await
+            }
+            Planned::Page {
+                gallery: is_gallery,
+                class_key,
+                normalised,
+                fetch_url,
+                parser_key,
+                headers,
+            } => {
+                if !is_gallery && let Some(f) = self.known_by_url(&normalised).await? {
+                    return Ok((
+                        JobItemStatus::Skipped,
+                        format!("already in db (url known, file #{})", f.raw()),
+                        Some(f),
+                    ));
+                }
+                let fetched = self
+                    .fetcher
+                    .get_for(ctx.route.as_deref(), &fetch_url, &headers, &ctx.contexts)
+                    .await?;
+                let text = String::from_utf8_lossy(&fetched.bytes).into_owned();
+                let posts = {
+                    let set = self.downloaders.read().expect("downloader lock poisoned");
+                    let parser = set.parser_by_key(&parser_key).ok_or("parser vanished")?;
+                    match set.parse(parser, &fetch_url, &text) {
+                        Ok(p) => p,
+                        Err(hyrust_downloader::DownloaderError::Veto(name)) => {
+                            return Ok((JobItemStatus::Skipped, format!("vetoed: {name}"), None));
+                        }
+                        Err(e) => return Err(e.to_string().into()),
+                    }
+                };
+                if is_gallery {
+                    gallery.pages += 1;
+                    let mut datas: Vec<PostData> = posts
+                        .iter()
+                        .map(PostData::from_post)
+                        .filter(|d| !d.file_urls.is_empty())
+                        .collect();
+                    // A gallery parser that put every post page into one
+                    // post (an HTML parser without a subsidiary) still
+                    // yields one item per page, so limits and dedupe apply.
+                    {
+                        let set = self.downloaders.read().expect("downloader lock poisoned");
+                        datas = datas
+                            .into_iter()
+                            .flat_map(|d| {
+                                let pages = d.file_urls.len() > 1
+                                    && d.file_urls.iter().all(|u| matches!(set.plan(u), Ok(Plan::Parse { .. })));
+                                if pages {
+                                    d.file_urls
+                                        .iter()
+                                        .map(|u| PostData {
+                                            file_urls: vec![u.clone()],
+                                            ..d.clone()
+                                        })
+                                        .collect::<Vec<_>>()
+                                } else {
+                                    vec![d]
+                                }
+                            })
+                            .collect();
+                    }
+                    let found = datas.len();
+                    if let Some(seen) = &ctx.seen {
+                        datas.retain(|d| {
+                            !d.source_urls
+                                .iter()
+                                .chain(d.file_urls.iter())
+                                .any(|u| seen.contains(u))
+                        });
+                    }
+                    let caught_up = found > 0 && datas.is_empty();
+                    let limit = ctx.file_limit as usize;
+                    if limit > 0 {
+                        datas.truncate(limit.saturating_sub(gallery.queued));
+                    }
+                    let n = datas.len();
+                    gallery.queued += n;
+                    let mut sources: Vec<(String, Option<String>)> = datas
+                        .iter()
+                        .map(|d| {
+                            let source = d
+                                .source_urls
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| d.file_urls[0].clone());
+                            (source, serde_json::to_string(d).ok())
+                        })
+                        .collect();
+                    let next = {
+                        let set = self.downloaders.read().expect("downloader lock poisoned");
+                        set.url_classes
+                            .iter()
+                            .find(|c| c.key == class_key)
+                            .and_then(|c| set.next_gallery_url(c, &fetch_url, &posts))
+                    };
+                    let at_limit = limit > 0 && gallery.queued >= limit;
+                    let more = n > 0
+                        && !at_limit
+                        && !caught_up
+                        && gallery.pages < MAX_GALLERY_PAGES
+                        && next.is_some();
+                    if more && let Some(next) = next {
+                        sources.push((next, None));
+                    }
+                    let lib = Arc::clone(&self.lib);
+                    blocking(move || lib.append_job_items(job, &sources)).await?;
+                    let note = if caught_up {
+                        format!("gallery page: {found} posts, all seen before; caught up")
+                    } else if n == 0 {
+                        "gallery page: no posts".to_string()
+                    } else if more {
+                        format!("gallery page: {n} posts queued, next page queued")
+                    } else {
+                        format!("gallery page: {n} posts queued")
+                    };
+                    self.log(job, LogLevel::Info, format!("{url}: {note}"))
+                        .await;
+                    return Ok((JobItemStatus::Done, note, None));
+                }
+                let Some(first) = posts.first() else {
+                    return Err("the parser found nothing on this page".into());
+                };
+                // A post parser may point at further pages that belong to
+                // this post (pixiv's pages api lists every image of a manga
+                // post). Fetch them and fold their contents into the post.
+                let mut first = first.clone();
+                let subs: Vec<String> = first
+                    .urls(&[URL_SUB_GALLERY], true)
+                    .into_iter()
+                    .take(MAX_SUB_GALLERIES)
+                    .collect();
+                for sub in subs {
+                    let plan = {
+                        let set = self.downloaders.read().expect("downloader lock poisoned");
+                        match set.plan(&sub) {
+                            Ok(Plan::Parse { fetch_url, parser, class }) => {
+                                Some((fetch_url, parser.key.clone(), class.header_overrides.clone()))
+                            }
+                            _ => None,
+                        }
+                    };
+                    let Some((sub_fetch, sub_parser, sub_headers)) = plan else {
+                        self.log(job, LogLevel::Warn, format!("{sub}: no url class or parser for this sub page; skipped"))
+                            .await;
+                        continue;
+                    };
+                    let fetched = self
+                        .fetcher
+                        .get_for(ctx.route.as_deref(), &sub_fetch, &sub_headers, &ctx.contexts)
+                        .await?;
+                    let text = String::from_utf8_lossy(&fetched.bytes).into_owned();
+                    let set = self.downloaders.read().expect("downloader lock poisoned");
+                    let parser = set.parser_by_key(&sub_parser).ok_or("parser vanished")?;
+                    match set.parse(parser, &sub_fetch, &text) {
+                        Ok(more) => {
+                            for m in more {
+                                first.merge(m);
+                            }
+                        }
+                        Err(e) => return Err(format!("{sub}: {e}").into()),
+                    }
+                }
+                let mut data = PostData::from_post(&first);
+                if !data.source_urls.contains(&normalised) {
+                    data.source_urls.insert(0, normalised);
+                }
+                self.import_post(job, data, ctx).await
+            }
+        }
+    }
+
+    /// Download a post's file and import it with its parsed metadata. A
+    /// post with several files (a manga post) imports its first here and
+    /// queues one item per further file with the same metadata, so every
+    /// file counts in the job's progress and gets its own note.
+    async fn import_post(&self, job: u64, mut post: PostData, ctx: &Arc<JobContext>) -> ItemOutcome {
+        let Some(file_url) = post.file_urls.first().cloned() else {
+            return Err("no file url (the post may be hidden or deleted)".into());
+        };
+        if post.file_urls.len() > 1 {
+            let rest: Vec<String> = post.file_urls.drain(1..).collect();
+            let extra: Vec<(String, Option<String>)> = rest
+                .iter()
+                .map(|u| {
+                    let mut p = post.clone();
+                    p.file_urls = vec![u.clone()];
+                    p.shared_source = true;
+                    (u.clone(), serde_json::to_string(&p).ok())
+                })
+                .collect();
+            let n = extra.len();
+            let lib = Arc::clone(&self.lib);
+            blocking(move || lib.append_job_items(job, &extra)).await?;
+            self.log(job, LogLevel::Info, format!("{file_url}: post has {} files; {n} more queued", n + 1))
+                .await;
+        }
+        // Dedupe by any known url, then by md5, before downloading. A file
+        // split off a multi-file post shares its source urls with its
+        // siblings, so only its own url counts.
+        let mut candidates: Vec<String> = if post.shared_source {
+            Vec::new()
+        } else {
+            post.source_urls.clone()
+        };
+        candidates.push(file_url.clone());
+        for u in &candidates {
+            if let Some(f) = self.known_by_url(u).await? {
+                self.attach(f, &post, ctx).await?;
+                return Ok((
+                    JobItemStatus::Skipped,
+                    format!("already in db (url known, file #{})", f.raw()),
+                    Some(f),
+                ));
+            }
+        }
+        if let Some(md5) = post
+            .md5
+            .as_deref()
+            .and_then(|h| h.parse::<hyrust_core::Md5>().ok())
+        {
+            let lib = Arc::clone(&self.lib);
+            if let Some(f) = blocking(move || lib.file_by_md5(&md5)).await? {
+                self.attach(f, &post, ctx).await?;
+                return Ok((
+                    JobItemStatus::Skipped,
+                    format!("already in db (md5 known, file #{})", f.raw()),
+                    Some(f),
+                ));
+            }
+        }
+        // The file's own url class may ask for headers (pximg wants a Referer).
+        let headers: Vec<(String, String)> = {
+            let set = self.downloaders.read().expect("downloader lock poisoned");
+            set.url_class_for(&file_url)
+                .map(|c| c.header_overrides.clone())
+                .unwrap_or_default()
+        };
+        let fetched = self
+            .fetcher
+            .get_for(ctx.route.as_deref(), &file_url, &headers, &ctx.contexts)
+            .await?;
+        if fetched
+            .content_type
+            .as_deref()
+            .is_some_and(|ct| ct.starts_with("text/html"))
+        {
+            return Err("server returned a web page instead of a file".into());
+        }
+        let lib = Arc::clone(&self.lib);
+        let opts = ctx.opts.clone();
+        let bytes = fetched.bytes;
+        let result = blocking(move || lib.import_bytes(bytes, None, &opts)).await?;
+        let id = FileId::new(result.id);
+        let mut urls = post.source_urls.clone();
+        urls.push(file_url.clone());
+        if fetched.final_url != file_url {
+            urls.push(fetched.final_url);
+        }
+        self.attach(
+            id,
+            &PostData {
+                source_urls: urls,
+                ..post
+            },
+            ctx,
+        )
+        .await?;
+        Ok(classify(result))
+    }
+
+    /// Record urls, parsed tags and notes on a file.
+    async fn attach(
+        &self,
+        file: FileId,
+        post: &PostData,
+        ctx: &Arc<JobContext>,
+    ) -> std::result::Result<(), Boxed> {
+        let lib = Arc::clone(&self.lib);
+        let post = post.clone();
+        let service = ctx.parsed_tag_service;
+        blocking(move || {
+            let mut urls: Vec<String> = post.source_urls.clone();
+            urls.extend(post.file_urls.iter().cloned());
+            urls.sort();
+            urls.dedup();
+            lib.add_file_urls(file, &urls)?;
+            if !post.tags.is_empty() {
+                let tags: Vec<hyrust_core::Tag> = post
+                    .tags
+                    .iter()
+                    .filter_map(|t| hyrust_core::Tag::parse(t).ok())
+                    .collect();
+                lib.edit_tags(
+                    file,
+                    service,
+                    &hyrust_library::TagEdit {
+                        add: tags,
+                        remove: Vec::new(),
+                    },
+                )?;
+            }
+            lib.add_notes(file, &post.notes)?;
+            Ok(())
+        })
+        .await?;
+        Ok(())
+    }
+
+    async fn known_by_url(&self, url: &str) -> std::result::Result<Option<FileId>, Boxed> {
+        let lib = Arc::clone(&self.lib);
+        let u = url.to_string();
+        let known = blocking(move || lib.files_with_url(&u)).await?;
+        Ok(known.first().copied())
+    }
+
+    async fn import_path(&self, path: &str, ctx: &Arc<JobContext>) -> ItemOutcome {
+        let lib = Arc::clone(&self.lib);
+        let opts = ctx.opts.clone();
+        let p = PathBuf::from(path);
+        let result = blocking(move || lib.import_path(&p, &opts)).await?;
+        Ok(classify(result))
+    }
+
+    async fn log(&self, id: u64, level: LogLevel, text: String) {
+        let lib = Arc::clone(&self.lib);
+        if let Err(e) = blocking(move || lib.log_job(id, level, text)).await {
+            tracing::warn!(job = id, error = %e, "could not write job log");
+        }
+    }
+}
+
+struct JobContext {
+    opts: ImportOptions,
+    parsed_tag_service: ServiceId,
+    file_limit: u32,
+    subscription: Option<u64>,
+    /// Bandwidth contexts every request counts against besides the global
+    /// and domain ones: a subscription's daily budget.
+    contexts: Vec<String>,
+    /// Network route every request of the job leaves through (None: by domain).
+    route: Option<String>,
+    /// Post urls a subscription has already handled; a page made only of
+    /// these ends the walk.
+    seen: Option<HashSet<String>>,
+}
+
+#[derive(Default)]
+struct GalleryProgress {
+    pages: u32,
+    queued: usize,
+}
+
+enum Planned {
+    Direct(String),
+    Page {
+        gallery: bool,
+        class_key: String,
+        normalised: String,
+        fetch_url: String,
+        parser_key: String,
+        /// Headers the url class asks for (a Referer, say).
+        headers: Vec<(String, String)>,
+    },
+}
+
+fn classify(r: hyrust_api_types::ImportResult) -> (JobItemStatus, String, Option<FileId>) {
+    use hyrust_api_types::ImportStatus as S;
+    let id = FileId::new(r.id);
+    match r.status {
+        S::Added => (JobItemStatus::Done, "added".into(), Some(id)),
+        S::Restored => (JobItemStatus::Done, "restored".into(), Some(id)),
+        S::AlreadyPresent => (JobItemStatus::Skipped, "already in db".into(), Some(id)),
+        S::SkippedDeleted => (
+            JobItemStatus::Skipped,
+            "previously deleted".into(),
+            Some(id),
+        ),
+    }
+}
+
+async fn blocking<T, F>(f: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> hyrust_library::Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| JobsError::Join(e.to_string()))?
+        .map_err(JobsError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, routing::get};
+    use hyrust_net::NetConfig;
+
+    fn png(seed: u8) -> Vec<u8> {
+        let mut img = image::RgbImage::new(8, 8);
+        img.put_pixel(1, 1, image::Rgb([seed, 255, 0]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    async fn serve(router: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    async fn wait_final(lib: &Arc<Library>, id: u64) -> JobRecord {
+        for _ in 0..400 {
+            let l = Arc::clone(lib);
+            let j = blocking(move || l.job(id)).await.unwrap();
+            if j.state.is_final() {
+                return j;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("job {id} did not finish");
+    }
+
+    fn fetcher() -> Arc<Fetcher> {
+        Arc::new(
+            Fetcher::new(NetConfig {
+                per_domain_min_delay_ms: 0,
+                retries: 0,
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+    }
+
+    /// A fake booru speaking the e621 API shape: two pages of posts.
+    async fn fake_booru() -> String {
+        serve(
+            Router::new()
+                .route(
+                    "/posts.json",
+                    get(
+                        |q: axum::extract::Query<HashMap<String, String>>| async move {
+                            let page: u32 = q.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
+                            let host = q.get("host").cloned().unwrap_or_default();
+                            let posts: Vec<serde_json::Value> = match page {
+                                1 => (1..=2).map(|i| post_json(&host, i)).collect(),
+                                2 => vec![post_json(&host, 3)],
+                                _ => Vec::new(),
+                            };
+                            axum::Json(posts)
+                        },
+                    ),
+                )
+                .route(
+                    "/posts/{file}",
+                    get(
+                        |axum::extract::Path(file): axum::extract::Path<String>,
+                         q: axum::extract::Query<HashMap<String, String>>| async move {
+                            let n: u32 = file.trim_end_matches(".json").parse().unwrap();
+                            axum::Json(post_json(
+                                q.get("host").cloned().unwrap_or_default().as_str(),
+                                n,
+                            ))
+                        },
+                    ),
+                )
+                .route(
+                    "/data/{name}",
+                    get(
+                        |axum::extract::Path(name): axum::extract::Path<String>| async move {
+                            let seed: u8 = name.trim_end_matches(".png").parse().unwrap();
+                            ([("content-type", "image/png")], png(seed))
+                        },
+                    ),
+                ),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn downloads_import_and_dedupe_by_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let base = serve(
+            Router::new()
+                .route(
+                    "/a.png",
+                    get(|| async { ([("content-type", "image/png")], png(1)) }),
+                )
+                .route(
+                    "/page",
+                    get(|| async { ([("content-type", "text/html")], "<html></html>") }),
+                )
+                .route(
+                    "/missing",
+                    get(|| async { axum::http::StatusCode::NOT_FOUND }),
+                ),
+        )
+        .await;
+        let runner = Runner::new(Arc::clone(&lib), fetcher(), 2);
+        let _loop = runner.start();
+        let params = ImportJobParams {
+            tags: vec!["creator:test".into()],
+            ..Default::default()
+        };
+        let job = runner
+            .create(
+                JobKind::ImportUrls,
+                "t",
+                &params,
+                vec![
+                    format!("{base}/a.png"),
+                    format!("{base}/a.png"),
+                    format!("{base}/page"),
+                    format!("{base}/missing"),
+                ],
+            )
+            .await
+            .unwrap();
+        let done = wait_final(&lib, job.id).await;
+        assert_eq!(done.state, JobState::Done, "{done:?}");
+        // The daemon kept a notice about it, naming the job.
+        let notices = lib.notices().unwrap();
+        let n = notices.iter().find(|n| n.job == Some(job.id)).expect("a notice for the job");
+        assert!(n.title.contains("<tag>t</tag> download") && n.title.contains("completed"), "{}", n.title);
+        assert!(n.body.as_deref().unwrap_or("").contains("new"), "{:?}", n.body);
+        assert_eq!((done.done, done.skipped, done.failed), (1, 1, 2));
+        let items = lib.job_items(job.id, 0, 10).unwrap();
+        assert_eq!(items[0].1.status, JobItemStatus::Done);
+        assert_eq!(items[1].1.status, JobItemStatus::Skipped);
+        assert!(items[1].1.note.contains("url known"));
+        assert_eq!(items[2].1.status, JobItemStatus::Failed);
+        assert!(items[2].1.note.contains("web page"), "{}", items[2].1.note);
+        assert_eq!(items[3].1.status, JobItemStatus::Failed);
+        let file = FileId::new(items[0].1.file_id.unwrap());
+        let detail = lib.detail(file).unwrap().unwrap();
+        assert_eq!(detail.urls, vec![format!("{base}/a.png")]);
+        assert_eq!(detail.tags[0].tags, vec!["creator:test".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn pause_cancel_and_path_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let src = tempfile::tempdir().unwrap();
+        std::fs::write(src.path().join("one.png"), png(2)).unwrap();
+        let runner = Runner::new(Arc::clone(&lib), fetcher(), 1);
+        let a = runner
+            .create(
+                JobKind::ImportPaths,
+                "paths",
+                &ImportJobParams::default(),
+                vec![src.path().join("one.png").to_string_lossy().into_owned()],
+            )
+            .await
+            .unwrap();
+        let b = runner
+            .create(
+                JobKind::ImportPaths,
+                "later",
+                &ImportJobParams::default(),
+                vec!["/nope".into()],
+            )
+            .await
+            .unwrap();
+        runner.pause(b.id).await.unwrap();
+        let _loop = runner.start();
+        let a_done = wait_final(&lib, a.id).await;
+        assert_eq!((a_done.state, a_done.done), (JobState::Done, 1));
+        assert_eq!(lib.job(b.id).unwrap().state, JobState::Paused);
+        runner.cancel(b.id).await.unwrap();
+        assert_eq!(lib.job(b.id).unwrap().state, JobState::Cancelled);
+        assert!(runner.delete(b.id).await.unwrap());
+        assert!(matches!(
+            runner.cancel(a.id).await,
+            Err(JobsError::WrongState(..))
+        ));
+    }
+
+    #[tokio::test]
+    async fn gallery_walks_pages_and_posts_carry_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let base = fake_booru().await;
+        let host = base.trim_start_matches("http://").to_string();
+        let runner = Runner::with_downloaders(Arc::clone(&lib), fetcher(), 1, local_set(&host));
+        let _loop = runner.start();
+        let params = ImportJobParams {
+            gug: Some("local tag search".into()),
+            query: Some("rating:safe".into()),
+            ..Default::default()
+        };
+        let job = runner
+            .create(JobKind::Gallery, "g", &params, Vec::new())
+            .await
+            .unwrap();
+        let done = wait_final(&lib, job.id).await;
+        assert_eq!(done.state, JobState::Done, "{done:?}");
+        // Three gallery pages (the last empty) plus three posts.
+        assert_eq!(done.total, 6, "{done:?}");
+        assert_eq!(
+            (done.done, done.skipped, done.failed),
+            (6, 0, 0),
+            "{done:?}"
+        );
+        let items = lib.job_items(job.id, 0, 20).unwrap();
+        let files: Vec<FileId> = items
+            .iter()
+            .filter_map(|(_, it)| it.file_id.map(FileId::new))
+            .collect();
+        assert_eq!(files.len(), 3);
+        let d = lib.detail(files[0]).unwrap().unwrap();
+        let tags: Vec<String> = d.tags.iter().flat_map(|s| s.tags.clone()).collect();
+        assert!(tags.contains(&"creator:painter".to_string()), "{tags:?}");
+        assert!(tags.contains(&"rating:safe".to_string()), "{tags:?}");
+        assert!(tags.contains(&"hat".to_string()), "{tags:?}");
+        assert!(d.urls.iter().any(|u| u.contains("/posts/")), "{:?}", d.urls);
+        assert!(
+            d.notes.iter().any(|n| n.text == "a description"),
+            "{:?}",
+            d.notes
+        );
+        assert_eq!(d.tags[0].service_name, "downloader tags");
+
+        // The same gallery again: everything is known by url.
+        let job2 = runner
+            .create(JobKind::Gallery, "g2", &params, Vec::new())
+            .await
+            .unwrap();
+        let done2 = wait_final(&lib, job2.id).await;
+        assert_eq!(
+            (done2.done, done2.skipped, done2.failed),
+            (3, 3, 0),
+            "{done2:?}"
+        );
+
+        // A single post url goes through the post api parser.
+        let job3 = runner
+            .create(
+                JobKind::ImportUrls,
+                "p",
+                &ImportJobParams::default(),
+                vec!["https://fake.test/posts/9".to_string()],
+            )
+            .await
+            .unwrap();
+        let done3 = wait_final(&lib, job3.id).await;
+        assert_eq!((done3.done, done3.failed), (1, 0), "{done3:?}");
+
+        // A file limit stops after enough posts are queued.
+        let dir2 = tempfile::tempdir().unwrap();
+        let lib2 = Arc::new(Library::init(dir2.path()).unwrap());
+        let runner2 = Runner::with_downloaders(Arc::clone(&lib2), fetcher(), 1, local_set(&host));
+        let _loop2 = runner2.start();
+        let limited = ImportJobParams {
+            file_limit: 1,
+            ..params.clone()
+        };
+        let job4 = runner2
+            .create(JobKind::Gallery, "g4", &limited, Vec::new())
+            .await
+            .unwrap();
+        let done4 = wait_final(&lib2, job4.id).await;
+        let items4 = lib2.job_items(job4.id, 0, 20).unwrap();
+        assert_eq!((done4.total, done4.done), (2, 2), "{done4:?}\n{items4:?}");
+    }
+
+    #[tokio::test]
+    async fn subscriptions_check_and_catch_up() {
+        use hyrust_api_types::SubscriptionBody;
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let base = fake_booru().await;
+        let host = base.trim_start_matches("http://").to_string();
+        let runner = Runner::with_downloaders(Arc::clone(&lib), fetcher(), 1, local_set(&host));
+        let sub = lib
+            .create_subscription(&SubscriptionBody {
+                name: "painter".into(),
+                gug: "local tag search".into(),
+                queries: vec![
+                    hyrust_api_types::QueryBody { text: "painter".into(), ..Default::default() },
+                    hyrust_api_types::QueryBody { text: "".into(), ..Default::default() },
+                ],
+                check_period_secs: 3600,
+                initial_file_limit: 0,
+                periodic_file_limit: 0,
+                paused: false,
+                params: ImportJobParams {
+                    tags: vec!["from sub".into()],
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        assert_eq!(sub.queries.len(), 1);
+        let _loop = runner.start();
+        // The scheduler picks the due query up on its first pass.
+        let mut job_id = None;
+        for _ in 0..100 {
+            if let Some(j) = lib.subscription(sub.id).unwrap().queries[0].last_job_id {
+                job_id = Some(j);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let job_id = job_id.expect("scheduler queued a check");
+        let done = wait_final(&lib, job_id).await;
+        assert_eq!(done.kind, JobKind::Subscription);
+        assert_eq!((done.state, done.done), (JobState::Done, 6), "{done:?}");
+        // The job is marked done before the subscription's run record is
+        // written; wait for that too.
+        let mut info = lib.subscription(sub.id).unwrap();
+        for _ in 0..100 {
+            if info.queries[0].last_status != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            info = lib.subscription(sub.id).unwrap();
+        }
+        assert_eq!(info.queries[0].last_new_files, 3, "{info:?}");
+        assert_eq!(info.queries[0].last_status, "done");
+        assert_eq!(info.queries[0].seen, 3);
+        assert!(info.queries[0].next_check_ms.unwrap() > now_ms() + 3_000_000);
+        assert_eq!(info.history.len(), 1);
+        assert_eq!(info.history[0].new_files, 3);
+        // The search predicate finds the run's files.
+        let found = lib
+            .search_bitmap(&[format!("system:job={job_id}")], None, None)
+            .unwrap();
+        assert_eq!(found.len(), 3);
+        let detail = lib
+            .detail(FileId::new(found.iter().next().unwrap()))
+            .unwrap()
+            .unwrap();
+        let tags: Vec<String> = detail.tags.iter().flat_map(|s| s.tags.clone()).collect();
+        assert!(tags.contains(&"from sub".to_string()), "{tags:?}");
+
+        // Run again now: everything is seen, so page one ends the walk.
+        runner.run_subscription_now(sub.id, None).await.unwrap();
+        let mut second = None;
+        for _ in 0..100 {
+            let q = &lib.subscription(sub.id).unwrap().queries[0];
+            if q.last_job_id != Some(job_id) {
+                second = q.last_job_id;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let second = second.expect("second check queued");
+        let done2 = wait_final(&lib, second).await;
+        assert_eq!(done2.total, 1, "{done2:?}");
+        let items = lib.job_items(second, 0, 5).unwrap();
+        assert!(items[0].1.note.contains("caught up"), "{}", items[0].1.note);
+        assert_eq!(
+            lib.subscription(sub.id).unwrap().queries[0].last_new_files,
+            0
+        );
+
+        // Deleting the subscription clears its seen set.
+        assert!(lib.delete_subscription(sub.id).unwrap());
+        assert!(lib.subscription_seen_urls(sub.id).unwrap().is_empty());
+    }
+
+    /// A check whose gallery page cannot be fetched is a failed check with
+    /// the reason on the run, not "done, nothing new": the query keeps its
+    /// provisional next check (a day) instead of waiting a month.
+    #[tokio::test]
+    async fn an_unreachable_gallery_page_is_a_failed_check() {
+        use hyrust_api_types::SubscriptionBody;
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let base = serve(Router::new().route(
+            "/posts.json",
+            get(|| async { (axum::http::StatusCode::BAD_GATEWAY, "upstream down") }),
+        ))
+        .await;
+        let host = base.trim_start_matches("http://").to_string();
+        let runner = Runner::with_downloaders(Arc::clone(&lib), fetcher(), 1, local_set(&host));
+        let sub = lib
+            .create_subscription(&SubscriptionBody {
+                name: "down".into(),
+                gug: "local tag search".into(),
+                queries: vec![hyrust_api_types::QueryBody { text: "painter".into(), ..Default::default() }],
+                check_period_secs: 0,
+                initial_file_limit: 0,
+                periodic_file_limit: 0,
+                paused: false,
+                params: ImportJobParams::default(),
+            })
+            .unwrap();
+        let _loop = runner.start();
+        runner.run_subscription_now(sub.id, None).await.unwrap();
+        let mut job_id = None;
+        for _ in 0..100 {
+            if let Some(j) = lib.subscription(sub.id).unwrap().queries[0].last_job_id {
+                job_id = Some(j);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let job_id = job_id.expect("check queued");
+        let done = wait_final(&lib, job_id).await;
+        assert_eq!((done.state, done.failed), (JobState::Done, 1), "{done:?}");
+        let mut info = lib.subscription(sub.id).unwrap();
+        for _ in 0..100 {
+            if info.queries[0].last_status != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            info = lib.subscription(sub.id).unwrap();
+        }
+        let q = &info.queries[0];
+        assert_eq!(q.last_status, "failed", "{info:?}");
+        assert_eq!(info.history[0].status, "failed");
+        let reason = info.history[0].error.clone().expect("the run carries the reason");
+        assert!(reason.contains("502"), "{reason}");
+        // Provisional timing, not the month an empty "done" would earn.
+        let next = q.next_check_ms.unwrap();
+        assert!(next <= now_ms() + 86_400_000 + 1000, "{info:?}");
+        assert!(!q.dead);
+    }
+
+    fn post_json(host: &str, n: u32) -> serde_json::Value {
+        serde_json::json!({
+            "id": n,
+            "created_at": "2024-01-02T03:04:05.000-04:00",
+            "files": {"meta": {"md5": format!("{:032x}", n)}, "original": {"url": format!("http://{host}/data/{n}.png")}},
+            "tags": {"general": ["hat"], "artist": ["painter"], "species": ["cat"]},
+            "rating": "s",
+            "sources": [format!("http://example.org/src/{n}")],
+            "description": "a description",
+            "flags": {"deleted": false}
+        })
+    }
+
+    /// A fake pixiv: a profile with three artworks (a single image, an
+    /// ugoira, a two-page manga) whose images refuse requests without the
+    /// pixiv Referer.
+    async fn fake_pixiv() -> String {
+        use axum::extract::Path;
+        use axum::http::HeaderMap;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let img = {
+            let base = base.clone();
+            move |id: u32, page: u32| format!("{base}/img-original/img/2024/01/02/03/04/05/{id}_p{page}.png")
+        };
+        let router = Router::new()
+            .route(
+                "/ajax/user/{id}/profile/all",
+                get(|| async {
+                    axum::Json(serde_json::json!({"error": false, "body": {"illusts": {"1": null, "2": null}, "manga": {"3": null}, "novels": []}}))
+                }),
+            )
+            .route("/ajax/illust/{id}", {
+                let img = img.clone();
+                get(move |Path(id): Path<u32>| async move {
+                    let (kind, pages) = match id {
+                        2 => (2, 1),
+                        3 => (1, 2),
+                        _ => (0, 1),
+                    };
+                    axum::Json(serde_json::json!({"error": false, "body": {
+                        "illustId": id.to_string(), "illustTitle": format!("work {id}"), "illustType": kind,
+                        "createDate": "2024-01-02T03:04:05+09:00",
+                        "urls": {"original": img(id, 0)},
+                        "tags": {"tags": [{"tag": "風景", "translation": {"en": "landscape"}}]},
+                        "userId": "11", "userName": "artist", "pageCount": pages,
+                        "description": "", "xRestrict": 0, "aiType": 1
+                    }}))
+                })
+            })
+            .route("/ajax/illust/{id}/pages", {
+                let img = img.clone();
+                get(move |Path(id): Path<u32>| async move {
+                    let n = if id == 3 { 2 } else { 1 };
+                    let body: Vec<serde_json::Value> = (0..n).map(|p| serde_json::json!({"urls": {"original": img(id, p)}})).collect();
+                    axum::Json(serde_json::json!({"error": false, "body": body}))
+                })
+            })
+            .route(
+                "/img-original/img/2024/01/02/03/04/05/{name}",
+                get(|Path(name): Path<String>, headers: HeaderMap| async move {
+                    if headers.get("referer").and_then(|v| v.to_str().ok()) != Some("https://www.pixiv.net/") {
+                        return Err(axum::http::StatusCode::FORBIDDEN);
+                    }
+                    let stem = name.trim_end_matches(".png");
+                    let (id, page) = stem.split_once("_p").unwrap();
+                    let seed = id.parse::<u8>().unwrap() * 10 + page.parse::<u8>().unwrap();
+                    Ok(([("content-type", "image/png")], png(seed)))
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        base
+    }
+
+    #[tokio::test]
+    async fn pixiv_artist_lookup_imports_every_page_with_the_referer() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let base = fake_pixiv().await;
+        let host = base.trim_start_matches("http://").to_string();
+        let set = hyrust_downloader::pixiv::pixiv_at(&hyrust_downloader::pixiv::Site::local(&host));
+        let runner = Runner::with_downloaders(Arc::clone(&lib), fetcher(), 1, set);
+        let _loop = runner.start();
+        let params = ImportJobParams {
+            gug: Some("pixiv artist lookup".into()),
+            query: Some("11".into()),
+            ..Default::default()
+        };
+        let job = runner
+            .create(JobKind::Gallery, "pixiv 11", &params, Vec::new())
+            .await
+            .unwrap();
+        let done = wait_final(&lib, job.id).await;
+        assert_eq!(done.state, JobState::Done, "{done:?}");
+        let items = lib.job_items(job.id, 0, 20).unwrap();
+        let notes: Vec<String> = items.iter().map(|(_, it)| format!("{} {:?} {}", it.source, it.status, it.note)).collect();
+        // Gallery page, then artworks newest first (2, 1, then manga 3), then
+        // the manga's second page queued by the post itself.
+        assert_eq!(items.len(), 5, "{notes:#?}");
+        assert!(items[1].1.source.ends_with("/artworks/2") && items[1].1.status == JobItemStatus::Skipped, "{notes:#?}");
+        assert!(items[1].1.note.contains("ugoira"), "{notes:#?}");
+        assert!(items[2].1.source.ends_with("/artworks/1") && items[2].1.status == JobItemStatus::Done, "{notes:#?}");
+        assert!(items[3].1.source.ends_with("/artworks/3") && items[3].1.status == JobItemStatus::Done, "{notes:#?}");
+        assert!(items[4].1.source.ends_with("/3_p1.png") && items[4].1.status == JobItemStatus::Done, "{notes:#?}");
+        assert_eq!((done.done, done.skipped, done.failed), (4, 1, 0), "{notes:#?}");
+        // The second page carries the post's tags and urls like the first.
+        let second = FileId::new(items[4].1.file_id.unwrap());
+        let detail = lib.detail(second).unwrap().unwrap();
+        assert!(detail.urls.iter().any(|u| u.ends_with("/artworks/3")), "{:?}", detail.urls);
+        assert!(detail.urls.iter().any(|u| u.ends_with("/3_p1.png")), "{:?}", detail.urls);
+        let tags: Vec<String> = detail.tags.iter().flat_map(|t| t.tags.clone()).collect();
+        for t in ["creator:artist", "pixiv id:3", "title:work 3", "landscape", "風景"] {
+            assert!(tags.contains(&t.to_string()), "{t} missing from {tags:?}");
+        }
+        assert_eq!(lib.stats().unwrap().files, 3);
+    }
+
+    /// The e6 family definitions for a fake domain, with the API forms and
+    /// the gallery generator pointed at the local server.
+    fn local_set(host: &str) -> DownloaderSet {
+        use hyrust_downloader::strings::{Conversion, StringMatch, StringProcessor};
+        use hyrust_downloader::url_class::{DomainMask, Parameter};
+        let mut set = hyrust_downloader::builtin::e6_family("fake.test");
+        let mut extra = Vec::new();
+        for c in &mut set.url_classes {
+            for conv in &mut c.api_lookup_converter.conversions {
+                if let Conversion::RegexSub { pattern, repl } = conv {
+                    if pattern == r"^(https://[^/]+/posts/\d+).*$" {
+                        *pattern = r"^https://[^/]+/posts/(\d+).*$".into();
+                        *repl = format!("http://{host}/posts/\\1.json?mode=extended&host={host}");
+                    }
+                    if pattern == r"^(https://[^/]+/posts)\?(.*)$" {
+                        *pattern = r"^https://[^/]+/posts\?(.*)$".into();
+                        *repl = format!(
+                            "http://{host}/posts.json?\\1&limit=320&mode=extended&host={host}"
+                        );
+                    }
+                }
+            }
+            if c.name.ends_with("post api") || c.name.ends_with("gallery api") {
+                let mut l = c.clone();
+                l.key = format!("{}-local", c.key);
+                l.name = format!("{} (local)", c.name);
+                l.preferred_scheme = "http".into();
+                l.domain_mask = DomainMask {
+                    raw_domains: vec![host.to_string()],
+                    domain_regexes: Vec::new(),
+                    match_subdomains: false,
+                    keep_matched_subdomains: true,
+                };
+                l.parameters.push(Parameter {
+                    name: "host".into(),
+                    value_match: StringMatch::default(),
+                    is_ephemeral: false,
+                    default_value: Some(host.to_string()),
+                    default_processor: StringProcessor::default(),
+                });
+                extra.push((l, c.key.clone()));
+            }
+        }
+        for (l, original_key) in extra {
+            if let Some(p) = set.links.get(&original_key).cloned() {
+                set.link(&l.key, &p);
+            }
+            set.add_url_class(l);
+        }
+        set.add_gug(hyrust_downloader::Gug {
+            key: "local".into(),
+            name: "local tag search".into(),
+            url_template: format!(
+                "http://{host}/posts.json?tags=%tags%&limit=320&mode=extended&page=1&host={host}"
+            ),
+            replacement_phrase: "%tags%".into(),
+            search_terms_separator: " ".into(),
+            initial_search_text: "search tags".into(),
+            example_search_text: "rating:safe".into(),
+        });
+        set
+    }
+}

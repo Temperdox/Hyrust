@@ -1,0 +1,20 @@
+[package]
+name = "hyrustd"
+description = "Headless Hyrust daemon serving the native API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hyrust-library = { workspace = true }
+hyrust-api = { workspace = true }
+hyrust-jobs = { workspace = true }
+hyrust-net = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+hyrust-core = { workspace = true }

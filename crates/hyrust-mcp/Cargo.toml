@@ -1,0 +1,29 @@
+[package]
+name = "hyrust-mcp"
+description = "Model Context Protocol server over stdio: lets AI agents search, tag, archive and delete through a Hyrust daemon with an access key's permissions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "hyrust-mcp"
+path = "src/main.rs"
+
+[dependencies]
+hyrust-client = { workspace = true }
+hyrust-api-types = { workspace = true }
+hyrust-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+base64 = { workspace = true }
+
+[dev-dependencies]
+hyrust-api = { workspace = true }
+hyrust-library = { workspace = true }
+hyrust-jobs = { workspace = true }
+hyrust-net = { workspace = true }
+tokio = { workspace = true }
+tempfile = "3"
+image = { workspace = true }

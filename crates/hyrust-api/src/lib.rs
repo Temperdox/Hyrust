@@ -1,0 +1,355 @@
+//! The native Hyrust HTTP API, version 1.
+//!
+//! Every route lives under `/api/v1`. Responses are JSON except file content
+//! and thumbnails, using the wire types from `hyrust-api-types`.
+//! Authentication is an access key in `Authorization: Bearer`, the
+//! `Hyrust-Access-Key` header, or `?access_key=`, with the same permission
+//! set as Hydrus's Client API. A daemon bound to loopback may run with
+//! authentication disabled.
+
+pub mod accounts;
+pub mod booru;
+pub mod identity;
+mod auth;
+mod handlers;
+pub mod hybooru;
+pub mod hydrus;
+pub mod metrics;
+pub mod tls;
+pub mod visibility;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::{
+    Json, Router, middleware,
+    routing::{delete, get, post, put},
+};
+use hyrust_api_types::ErrorResponse;
+use hyrust_library::{Library, LibraryError};
+use tower_http::cors::CorsLayer;
+use tower_http::trace::TraceLayer;
+
+pub use auth::Caller;
+pub use hyrust_api_types::API_VERSION;
+
+#[derive(Clone, Debug, Default)]
+pub struct ApiConfig {
+    /// Treat every request as fully privileged. Only safe on loopback.
+    pub no_auth: bool,
+    /// Where the native API listens, for the status page.
+    pub bind: Option<SocketAddr>,
+    /// Where the Hydrus-compatible API listens, if it is on.
+    pub hydrus_bind: Option<SocketAddr>,
+    /// Mark session cookies Secure (the API is served over HTTPS).
+    pub secure_cookies: bool,
+}
+
+pub struct AppState {
+    pub library: Arc<Library>,
+    pub config: ApiConfig,
+    /// Background job runner. The daemon starts its loop; tests may leave it
+    /// idle.
+    pub jobs: Arc<hyrust_jobs::Runner>,
+    /// Session keys and boot facts of the Hydrus-compatible API.
+    pub hydrus: hydrus::HydrusState,
+    /// Request counters and connection counts for `GET /status`.
+    pub metrics: Arc<metrics::Metrics>,
+}
+
+pub type SharedState = Arc<AppState>;
+
+#[derive(Debug)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub message: String,
+}
+
+impl ApiError {
+    pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, message)
+    }
+
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, message)
+    }
+}
+
+impl From<LibraryError> for ApiError {
+    fn from(e: LibraryError) -> Self {
+        let status = match &e {
+            LibraryError::NoSuchFile(_)
+            | LibraryError::NoSuchService(_)
+            | LibraryError::NoSuchJob(_)
+            | LibraryError::NoSuchSubscription(_)
+            | LibraryError::NoSuchPage(_) => StatusCode::NOT_FOUND,
+            LibraryError::Forbidden(_) => StatusCode::FORBIDDEN,
+            LibraryError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+            LibraryError::Query(_) | LibraryError::Tag(_) | LibraryError::Invalid(_) => {
+                StatusCode::BAD_REQUEST
+            }
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self::new(status, e.to_string())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = Json(ErrorResponse {
+            error: self.message,
+            status: self.status.as_u16(),
+        });
+        (self.status, body).into_response()
+    }
+}
+
+pub type ApiResult<T> = std::result::Result<T, ApiError>;
+
+/// Run a blocking library call on the blocking pool.
+pub async fn blocking<T, F>(f: F) -> ApiResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> hyrust_library::Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("task failed: {e}"),
+            )
+        })?
+        .map_err(ApiError::from)
+}
+
+/// The API plus, optionally, a static web app served at `/` with SPA fallback.
+pub fn router_with_web(state: SharedState, web_dir: Option<std::path::PathBuf>) -> Router {
+    let app = router(state);
+    match web_dir {
+        Some(dir) => {
+            let index = dir.join("index.html");
+            let files = tower_http::services::ServeDir::new(&dir)
+                .fallback(tower_http::services::ServeFile::new(index));
+            let web = Router::new()
+                .fallback_service(files)
+                .layer(axum::middleware::from_fn(web_cache_headers));
+            app.fallback_service(web).layer(compression())
+        }
+        None => app.layer(compression()),
+    }
+}
+
+/// Text worth compressing: pages, scripts, styles, JSON and SVG. Pictures,
+/// video and thumbnail packs are compressed already, the event stream must
+/// flow as it is written, and byte ranges and responses that already carry
+/// an encoding are left alone by the layer itself.
+#[derive(Clone, Copy)]
+struct Compressible;
+
+impl tower_http::compression::Predicate for Compressible {
+    fn should_compress<B>(&self, res: &axum::http::Response<B>) -> bool
+    where
+        B: axum::body::HttpBody,
+    {
+        let ct = res
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let ct = ct.split(';').next().unwrap_or("").trim();
+        (ct.starts_with("text/") && ct != "text/event-stream")
+            || matches!(ct, "application/json" | "application/javascript" | "image/svg+xml" | "application/manifest+json")
+    }
+}
+
+/// gzip (flate2's pure-Rust backend) for the web app, the API and the booru.
+pub(crate) fn compression() -> tower_http::compression::CompressionLayer<impl tower_http::compression::Predicate> {
+    use tower_http::compression::predicate::{Predicate, SizeAbove};
+    tower_http::compression::CompressionLayer::new()
+        .gzip(true)
+        .compress_when(SizeAbove::new(1024).and(Compressible))
+}
+
+/// Cache policy for the web app: hashed assets are immutable, everything else
+/// (the page itself) must be revalidated so a new deploy is picked up on the
+/// next load.
+async fn web_cache_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let immutable = req.uri().path().starts_with("/assets/");
+    let mut res = next.run(req).await;
+    let value = if immutable {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    res.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static(value),
+    );
+    res
+}
+
+pub fn router(state: SharedState) -> Router {
+    let api = Router::new()
+        .route("/version", get(handlers::version))
+        .route("/verify", get(handlers::verify))
+        .route("/services", get(handlers::services))
+        .route("/stats", get(handlers::stats))
+        .route("/stats/activity", get(handlers::activity))
+        .route("/status", get(handlers::status))
+        .route("/events", get(handlers::events))
+        .route("/pages", get(handlers::pages_list))
+        .route(
+            "/pages/{id}",
+            get(handlers::page_get)
+                .put(handlers::page_put)
+                .delete(handlers::page_delete),
+        )
+        .route("/pages/{id}/files", get(handlers::page_files))
+        .route(
+            "/search",
+            get(handlers::search_get).post(handlers::search_post),
+        )
+        .route("/files/by-hash/{sha256}", get(handlers::file_by_hash))
+        .route("/files/thumbnails", get(handlers::file_thumbnails_pack))
+        .route("/files/summaries", post(handlers::files_summaries))
+        .route("/files/{id}", get(handlers::file_detail))
+        .route("/files/{id}/content", get(handlers::file_content))
+        .route("/files/{id}/thumbnail", get(handlers::file_thumbnail))
+        .route("/files/{id}/similar", get(handlers::file_similar))
+        .route("/files/{id}/tags", post(handlers::file_tags))
+        .route("/files/{id}/notes", put(handlers::file_notes_put))
+        .route("/files/{id}/urls", post(handlers::file_urls_edit))
+        .route("/files/{id}/rating", put(handlers::file_rating_put))
+        .route("/files/tags", post(handlers::files_tags))
+        .route("/files/tags-summary", post(handlers::files_tags_summary))
+        .route("/files/archive", post(handlers::files_archive))
+        .route("/files/inbox", post(handlers::files_inbox))
+        .route("/files/trash", post(handlers::files_trash))
+        .route("/files/match", post(handlers::files_match))
+        .route("/files/restore", post(handlers::files_restore))
+        .route("/files/purge", post(handlers::files_purge))
+        .route("/files/discard", post(handlers::files_discard))
+        .route("/files/arrange", post(handlers::files_arrange))
+        .route("/duplicates", get(handlers::duplicates))
+        .route("/duplicates/stats", get(handlers::duplicates_stats))
+        .route("/duplicates/pairs", get(handlers::duplicates_pairs))
+        .route("/duplicates/search", post(handlers::duplicates_search))
+        .route("/duplicates/decide", post(handlers::duplicates_decide))
+        .route("/duplicates/batch", post(handlers::duplicates_batch))
+        .route("/notices", get(handlers::notices_get).post(handlers::notices_post).delete(handlers::notices_clear))
+        .route("/notices/read", post(handlers::notices_read))
+        .route("/notices/{id}", delete(handlers::notice_delete))
+        .route("/files/{id}/relationships", get(handlers::file_relationships))
+        .route("/import/paths", post(handlers::import_paths))
+        .route(
+            "/import/upload",
+            post(handlers::import_upload)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024 * 1024)),
+        )
+        .route("/tags/autocomplete", get(handlers::autocomplete))
+        .route("/tags/rules", get(handlers::tag_rules_get).put(handlers::tag_rules_put))
+        .route(
+            "/jobs",
+            get(handlers::jobs_list).post(handlers::jobs_create),
+        )
+        .route(
+            "/jobs/{id}",
+            get(handlers::job_get).delete(handlers::job_delete),
+        )
+        .route("/jobs/{id}/items", get(handlers::job_items))
+        .route("/jobs/{id}/log", get(handlers::job_log))
+        .route("/jobs/{id}/pause", post(handlers::job_pause))
+        .route("/jobs/{id}/resume", post(handlers::job_resume))
+        .route("/jobs/{id}/cancel", post(handlers::job_cancel))
+        .route("/downloaders", get(handlers::downloaders))
+        .route("/downloaders/import", post(handlers::downloaders_import))
+        .route(
+            "/subscriptions",
+            get(handlers::subscriptions_list).post(handlers::subscriptions_create),
+        )
+        .route(
+            "/subscriptions/{id}",
+            get(handlers::subscription_get)
+                .put(handlers::subscription_update)
+                .delete(handlers::subscription_delete),
+        )
+        .route("/subscriptions/{id}/run", post(handlers::subscription_run))
+        .route(
+            "/subscriptions/{id}/pause",
+            post(handlers::subscription_pause),
+        )
+        .route(
+            "/subscriptions/{id}/resume",
+            post(handlers::subscription_resume),
+        )
+        .route("/network", get(handlers::network_get).put(handlers::network_put))
+        .route("/network/cookies", post(handlers::cookies_put))
+        .route("/network/cookies/{domain}", delete(handlers::cookies_delete))
+        .route("/network/routes/{name}/test", post(handlers::route_test))
+        .route("/network/solver/test", post(handlers::solver_test))
+        .route(
+            "/access-keys",
+            get(handlers::access_keys_list).post(handlers::access_keys_create),
+        )
+        .route("/access-keys/{key}", delete(handlers::access_keys_revoke))
+        .route("/access-keys/{key}/role", put(handlers::access_keys_set_role))
+        .route("/content-rules", get(handlers::content_rules_get).put(handlers::content_rules_put))
+        .route("/rebuild-index", post(handlers::rebuild_index))
+        .nest("/hybooru", hybooru::router())
+        .merge(accounts::router())
+        .merge(identity::router())
+        .layer(middleware::from_fn_with_state(Arc::clone(&state), metrics::count_native))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            auth::authenticate,
+        ))
+        .with_state(state);
+    Router::new()
+        .nest("/api/v1", api)
+        .layer(CorsLayer::permissive())
+        .layer(TraceLayer::new_for_http())
+}
+
+/// Serves the native API (and the web app, when given) on `addr`, over
+/// HTTPS when `tls` is set.
+pub async fn serve(
+    state: SharedState,
+    addr: SocketAddr,
+    web_dir: Option<std::path::PathBuf>,
+    tls: Option<&tls::Tls>,
+) -> std::io::Result<()> {
+    serve_until(state, addr, web_dir, tls, async {
+        let _ = tokio::signal::ctrl_c().await;
+        tracing::info!("shutting down");
+    })
+    .await
+}
+
+/// `serve`, stopping when `shutdown` completes (the desktop app stops and
+/// starts listeners one at a time).
+pub async fn serve_until(
+    state: SharedState,
+    addr: SocketAddr,
+    web_dir: Option<std::path::PathBuf>,
+    tls: Option<&tls::Tls>,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    if let Some(dir) = &web_dir {
+        tracing::info!("serving web app from {}", dir.display());
+    }
+    tls::serve_on(addr, router_with_web(state, web_dir), tls, "hyrust api", shutdown).await
+}

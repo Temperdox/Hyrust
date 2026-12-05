@@ -1,0 +1,320 @@
+//! Accounts over the API: signing in, up and out, and managing accounts,
+//! invites and the sign-up settings (`hyrust_library::accounts` holds the
+//! rules). Signing in returns a session token and also sets it as the
+//! `hyrust_session` cookie (HttpOnly, SameSite=Lax, Secure over HTTPS), so
+//! the booru and the web app can use either.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Extension, Path, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use hyrust_api_types::{AccountSettings, InviteInfo, NewInvite, SignupOutcome, UserInfo};
+use hyrust_core::Role;
+use hyrust_library::accounts::Actor;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{ApiError, ApiResult, Caller, SharedState, blocking};
+
+pub const COOKIE: &str = "hyrust_session";
+
+pub fn router() -> axum::Router<SharedState> {
+    use axum::routing::{get, post};
+    axum::Router::new()
+        .route("/auth/config", get(config))
+        .route("/auth/login", post(login))
+        .route("/auth/signup", post(signup))
+        .route("/auth/logout", post(logout))
+        .route("/auth/me", get(me))
+        .route("/auth/password", post(change_password))
+        .route("/auth/claim-owner", post(claim_owner))
+        .route("/accounts/settings", get(settings_get).put(settings_put))
+        .route("/users", get(users_list).post(users_create))
+        .route("/users/{id}", axum::routing::patch(users_update).delete(users_delete))
+        .route("/users/{id}/approve", post(users_approve))
+        .route("/users/{id}/reject", post(users_reject))
+        .route("/users/{id}/transfer-ownership", post(users_transfer))
+        .route("/invites", get(invites_list).post(invites_create))
+        .route("/invites/{code}", axum::routing::delete(invites_revoke))
+}
+
+/// The account routes the booru serves on its own port: signing in, up
+/// and out, who one is, and one's own password. Managing accounts stays on
+/// the management API.
+pub fn public_router() -> axum::Router<SharedState> {
+    use axum::routing::{get, post};
+    axum::Router::new()
+        .route("/auth/config", get(config))
+        .route("/auth/login", post(login))
+        .route("/auth/signup", post(signup))
+        .route("/auth/logout", post(logout))
+        .route("/auth/me", get(me))
+        .route("/auth/password", post(change_password))
+}
+
+/// Paths anyone may call without a key or session.
+pub fn is_open(path: &str) -> bool {
+    ["/auth/config", "/auth/login", "/auth/signup", "/auth/logout"].iter().any(|p| path.ends_with(p)) || crate::identity::is_open(path)
+}
+
+pub fn actor(c: &Caller) -> Actor {
+    Actor { role: c.role, name: c.name.clone(), user_id: c.user_id }
+}
+
+fn need(c: &Caller, role: Role) -> Result<(), ApiError> {
+    if c.role.at_least(role) {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(format!("this needs a {} or above", role.name())))
+    }
+}
+
+/// The session token a request carries in the `hyrust_session` cookie.
+pub fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).find_map(|v| {
+        v.split(';').find_map(|kv| {
+            let (k, val) = kv.trim().split_once('=')?;
+            (k == COOKIE && !val.is_empty()).then(|| val.to_string())
+        })
+    })
+}
+
+pub fn session_cookie(state: &SharedState, token: &str, max_age_s: u64) -> HeaderValue {
+    let secure = if state.config.secure_cookies { "; Secure" } else { "" };
+    HeaderValue::from_str(&format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_s}{secure}"))
+        .unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+/// What the sign-in page needs to know: no secrets.
+async fn config(State(state): State<SharedState>) -> ApiResult<Json<Value>> {
+    let lib = Arc::clone(&state.library);
+    let (s, has_owner) = blocking(move || Ok((lib.account_settings()?, lib.owner()?.is_some()))).await?;
+    let oidc = crate::identity::public_oidc(&state).await;
+    Ok(Json(json!({
+        "oidc": oidc,
+        "guest_browse": s.guest_browse,
+        "signup_open": s.signup_open,
+        "signup_approval": s.signup_approval,
+        "signup_invites": s.signup_invites,
+        "signup_enabled": s.signup_open || s.signup_approval || s.signup_invites,
+        "has_owner": has_owner,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct Credentials {
+    name: String,
+    password: String,
+    #[serde(default)]
+    invite: Option<String>,
+}
+
+async fn login(State(state): State<SharedState>, Json(body): Json<Credentials>) -> ApiResult<Response> {
+    let lib = Arc::clone(&state.library);
+    let (token, user, days) = blocking(move || {
+        let (t, u) = lib.log_in(&body.name, &body.password)?;
+        Ok((t, u, lib.account_settings()?.session_days as u64))
+    })
+    .await?;
+    let mut res = Json(json!({ "token": token, "user": user })).into_response();
+    res.headers_mut().insert(header::SET_COOKIE, session_cookie(&state, &token, days * 86_400));
+    Ok(res)
+}
+
+async fn signup(State(state): State<SharedState>, Json(body): Json<Credentials>) -> ApiResult<Json<SignupOutcome>> {
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.sign_up(&body.name, &body.password, body.invite.as_deref())).await?))
+}
+
+async fn logout(State(state): State<SharedState>, req: Request) -> ApiResult<Response> {
+    let token = crate::auth::credential(&req).filter(|t| t.starts_with(hyrust_library::accounts::TOKEN_PREFIX));
+    if let Some(t) = token {
+        let lib = Arc::clone(&state.library);
+        blocking(move || lib.log_out(&t)).await?;
+    }
+    let mut res = StatusCode::NO_CONTENT.into_response();
+    res.headers_mut().insert(header::SET_COOKIE, session_cookie(&state, "", 0));
+    Ok(res)
+}
+
+async fn me(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<Value>> {
+    let user = match caller.user_id {
+        Some(id) => {
+            let lib = Arc::clone(&state.library);
+            blocking(move || lib.user_info(id)).await?
+        }
+        None => None,
+    };
+    let kind = if caller.user_id.is_some() {
+        "session"
+    } else if caller.key_prefix.is_some() {
+        "key"
+    } else if caller.role == Role::Guest {
+        "guest"
+    } else {
+        "local"
+    };
+    Ok(Json(json!({
+        "kind": kind,
+        "name": caller.name,
+        "role": caller.role,
+        "permissions": caller.permissions.iter().map(|p| p.name()).collect::<Vec<_>>(),
+        "user": user,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct PasswordChange {
+    old: String,
+    new: String,
+}
+
+async fn change_password(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    req_headers: HeaderMap,
+    Json(body): Json<PasswordChange>,
+) -> ApiResult<StatusCode> {
+    let id = caller.user_id.ok_or_else(|| ApiError::forbidden("sign in to an account to change its password"))?;
+    let keep = cookie_token(&req_headers).or_else(|| {
+        req_headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|s| s.strip_prefix("Bearer ")).map(|s| s.trim().to_string())
+    });
+    let lib = Arc::clone(&state.library);
+    blocking(move || lib.change_password(id, &body.old, &body.new, keep.as_deref())).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct NewAccount {
+    name: String,
+    password: String,
+    #[serde(default)]
+    role: Option<Role>,
+}
+
+async fn claim_owner(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<NewAccount>,
+) -> ApiResult<Json<UserInfo>> {
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.claim_owner(&a, &body.name, &body.password)).await?))
+}
+
+async fn settings_get(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<AccountSettings>> {
+    need(&caller, Role::Moderator)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.account_settings()).await?))
+}
+
+async fn settings_put(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<AccountSettings>,
+) -> ApiResult<Json<AccountSettings>> {
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.set_account_settings(&a, body)).await?))
+}
+
+async fn users_list(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<Vec<UserInfo>>> {
+    need(&caller, Role::Moderator)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.users()).await?))
+}
+
+async fn users_create(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<NewAccount>,
+) -> ApiResult<Json<UserInfo>> {
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.create_user(&a, &body.name, &body.password, body.role.unwrap_or(Role::User))).await?))
+}
+
+#[derive(Deserialize)]
+pub struct UserPatch {
+    #[serde(default)]
+    role: Option<Role>,
+    #[serde(default)]
+    disabled: Option<bool>,
+    #[serde(default)]
+    password: Option<String>,
+}
+
+async fn users_update(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<u32>,
+    Json(body): Json<UserPatch>,
+) -> ApiResult<Json<UserInfo>> {
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    let out = blocking(move || {
+        if let Some(p) = &body.password {
+            lib.reset_password(&a, id, p)?;
+        }
+        if let Some(r) = body.role {
+            lib.set_user_role(&a, id, r)?;
+        }
+        if let Some(d) = body.disabled {
+            lib.set_user_disabled(&a, id, d)?;
+        }
+        lib.user_info(id)?.ok_or_else(|| hyrust_library::LibraryError::Invalid(format!("no account {id}")))
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+async fn users_delete(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u32>) -> ApiResult<StatusCode> {
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    blocking(move || lib.delete_user(&a, id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn users_approve(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u32>) -> ApiResult<Json<UserInfo>> {
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.approve_user(&a, id)).await?))
+}
+
+async fn users_reject(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u32>) -> ApiResult<StatusCode> {
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    blocking(move || lib.reject_user(&a, id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn users_transfer(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u32>) -> ApiResult<Json<UserInfo>> {
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.transfer_ownership(&a, id)).await?))
+}
+
+async fn invites_list(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<Vec<InviteInfo>>> {
+    need(&caller, Role::Admin)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.invites()).await?))
+}
+
+async fn invites_create(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<NewInvite>,
+) -> ApiResult<Json<InviteInfo>> {
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.create_invite(&a, &body)).await?))
+}
+
+async fn invites_revoke(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(code): Path<String>) -> ApiResult<StatusCode> {
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    let gone = blocking(move || lib.revoke_invite(&a, &code)).await?;
+    Ok(if gone { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND })
+}

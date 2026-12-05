@@ -1,0 +1,203 @@
+//! Access-key authentication.
+
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::middleware::Next;
+use axum::response::Response;
+use hyrust_core::{Permission, Role};
+
+use crate::{ApiError, SharedState};
+
+pub const HEADER: &str = "hyrust-access-key";
+
+/// Who is calling and what they may do. Inserted into request extensions.
+#[derive(Clone, Debug)]
+pub struct Caller {
+    pub name: String,
+    pub permissions: Vec<Permission>,
+    /// Which content rules apply (see `hyrust_library::visibility`).
+    pub role: Role,
+    /// The first eight hex characters of the key, for rules naming keys.
+    pub key_prefix: Option<String>,
+    /// What the client called itself in `Hyrust-Client` (`hyrust-mcp/0.1.0`).
+    pub client: Option<String>,
+    /// The signed-in account, for callers with a session.
+    pub user_id: Option<u32>,
+}
+
+impl Caller {
+    pub fn local() -> Self {
+        Self {
+            name: "local".into(),
+            permissions: Permission::ALL.to_vec(),
+            // The library's own machine with auth off: as the owner.
+            role: Role::Owner,
+            key_prefix: None,
+            client: None,
+            user_id: None,
+        }
+    }
+
+    /// Someone not signed in, browsing the booru when the owner allows it.
+    pub fn guest() -> Self {
+        Self {
+            name: "guest".into(),
+            permissions: hyrust_library::accounts::role_permissions(Role::Guest),
+            role: Role::Guest,
+            key_prefix: None,
+            client: None,
+            user_id: None,
+        }
+    }
+
+    pub fn from_session(u: hyrust_library::accounts::SessionUser) -> Self {
+        Self {
+            name: u.name,
+            permissions: u.permissions,
+            role: u.role,
+            key_prefix: None,
+            client: None,
+            user_id: Some(u.id),
+        }
+    }
+
+    /// Is this an AI agent, or does the request say its tags are a model's?
+    pub fn tag_actor(&self, source: Option<&str>) -> Option<String> {
+        let is_ai = source.is_some_and(|s| s.eq_ignore_ascii_case("ai")) || self.client.as_deref().is_some_and(|c| c.starts_with("hyrust-mcp"));
+        is_ai.then(|| format!("ai:{}", self.name))
+    }
+
+    pub fn anonymous() -> Self {
+        Self {
+            name: "anonymous".into(),
+            permissions: Vec::new(),
+            role: Role::Guest,
+            key_prefix: None,
+            client: None,
+            user_id: None,
+        }
+    }
+
+    pub fn from_record(key: &str, r: hyrust_core::AccessKeyRecord) -> Self {
+        Self {
+            name: r.name,
+            permissions: r.permissions,
+            role: r.role,
+            key_prefix: Some(key.trim().to_ascii_lowercase().chars().take(8).collect()),
+            client: None,
+            user_id: None,
+        }
+    }
+
+    pub fn require(&self, p: Permission) -> Result<(), ApiError> {
+        if self.permissions.contains(&p) {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden(format!(
+                "{} lacks the {:?} permission",
+                if self.user_id.is_some() { "this account" } else if self.role == Role::Guest { "a guest" } else { "this key" },
+                p.label()
+            )))
+        }
+    }
+}
+
+/// The credential: an access key or a session token (`hys_…`), from (in
+/// order) `Hyrust-Access-Key`, `Authorization: Bearer`, `?access_key=`, or
+/// the `hyrust_session` cookie.
+pub fn credential(req: &Request) -> Option<String> {
+    key_from(req).or_else(|| crate::accounts::cookie_token(req.headers()))
+}
+
+fn key_from(req: &Request) -> Option<String> {
+    if let Some(v) = req.headers().get(HEADER)
+        && let Ok(s) = v.to_str()
+    {
+        return Some(s.trim().to_string());
+    }
+    if let Some(v) = req.headers().get(axum::http::header::AUTHORIZATION)
+        && let Ok(s) = v.to_str()
+        && let Some(token) = s
+            .trim()
+            .strip_prefix("Bearer ")
+            .or_else(|| s.trim().strip_prefix("bearer "))
+    {
+        return Some(token.trim().to_string());
+    }
+    req.uri().query().and_then(|q| {
+        q.split('&')
+            .find_map(|kv| kv.strip_prefix("access_key=").map(|v| v.to_string()))
+    })
+}
+
+async fn guests_allowed(state: &SharedState) -> Result<bool, ApiError> {
+    let lib = std::sync::Arc::clone(&state.library);
+    let s = tokio::task::spawn_blocking(move || lib.account_settings())
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok(s.guest_browse)
+}
+
+pub async fn authenticate(
+    State(state): State<SharedState>,
+    mut req: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let path = req.uri().path().to_string();
+    let open = path.ends_with("/version") || crate::accounts::is_open(&path);
+    // Guests may browse the booru, never the rest of the API.
+    let booru = path.contains("/hybooru/");
+    let peer = req.extensions().get::<axum::extract::ConnectInfo<crate::tls::PeerAddr>>().map(|c| c.0.0);
+    let caller = if state.config.no_auth {
+        Caller::local()
+    } else if let Some(u) = crate::identity::proxy_user(&state, peer, req.headers()).await? {
+        // A trusted reverse proxy has already signed this person in.
+        Caller::from_session(u)
+    } else if let Some(token) = credential(&req).filter(|c| c.starts_with(hyrust_library::accounts::TOKEN_PREFIX)) {
+        let lib = std::sync::Arc::clone(&state.library);
+        let user = tokio::task::spawn_blocking(move || lib.session_user(&token))
+            .await
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+        match user {
+            Some(u) => Caller::from_session(u),
+            None if open => Caller::anonymous(),
+            None if booru && guests_allowed(&state).await? => Caller::guest(),
+            None => return Err(ApiError::new(StatusCode::UNAUTHORIZED, "signed out: sign in again")),
+        }
+    } else if let Some(key) = key_from(&req) {
+        let lib = std::sync::Arc::clone(&state.library);
+        let presented = key.clone();
+        let record = tokio::task::spawn_blocking(move || lib.verify_access_key(&presented))
+            .await
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+        match record {
+            Some(r) => {
+                let c = Caller::from_record(&key, r);
+                if let Some(p) = &c.key_prefix {
+                    state.metrics.saw_key(p);
+                }
+                c
+            }
+            None if open => Caller::anonymous(),
+            None => {
+                return Err(ApiError::new(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid access key",
+                ));
+            }
+        }
+    } else if open {
+        Caller::anonymous()
+    } else if booru && guests_allowed(&state).await? {
+        Caller::guest()
+    } else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing Hyrust-Access-Key header",
+        ));
+    };
+    let mut caller = caller;
+    caller.client = req.headers().get("hyrust-client").and_then(|v| v.to_str().ok()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    req.extensions_mut().insert(caller);
+    Ok(next.run(req).await)
+}
