@@ -298,3 +298,10 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo fmt --all
 ```
+
+## License
+
+Hyrust is under the [MIT License](LICENSE). Bundled third-party code keeps its
+own license: Blockly in `apps/booru/vendor/` is Apache-2.0 (its `LICENSE` is
+beside it). The optional `zenwebp` thumbnail encoder is AGPL-3.0; building with
+that feature makes the binary AGPL.
