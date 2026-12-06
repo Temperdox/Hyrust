@@ -121,6 +121,8 @@ export default function DownloaderPage({
         subscription: null,
         query_index: null,
         route,
+        seen_files: [],
+        seen_title: null,
       }),
     onSuccess: (job) => {
       setText("");

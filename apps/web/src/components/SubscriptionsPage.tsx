@@ -1064,6 +1064,8 @@ function NewCollection({
         subscription: null,
         query_index: null,
         route,
+        seen_files: [],
+        seen_title: null,
       },
     });
   return (
