@@ -4,3 +4,4 @@
 /apps/web/dist
 *.redb
 *.log
+/extension/dist

@@ -80,7 +80,12 @@ export default function SiteSetupDialog({ onOpenSettings, onOpenSubscriptions }:
               . If Hyrust uses a proxy route for these sites, give the route its "solver proxy" in settings so FlareSolverr goes out through the same exit.
             </li>
           </ul>
-          <h4>3. Start it again</h4>
+          <h4>3. Give Hyrust your login</h4>
+          <p className="muted">
+            {site} only answers a logged-in browser. Log in there in your browser, then send the login cookie to Hyrust with the Hyrust companion extension
+            (Firefox, Brave, Opera GX and other Chromium browsers; its zips are on the releases page), or paste it under "site cookies" in settings.
+          </p>
+          <h4>4. Start it again</h4>
           <p className="muted">
             Use "test" beside the FlareSolverr address in settings, then resume the subscription (or start the download again). Hyrust checks both again
             before it contacts {site}.

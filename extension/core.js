@@ -1,0 +1,157 @@
+// Hyrust companion, shared by the background script and the popup: the
+// settings, which cookies to read, and the one request that sends them.
+// Plain script (no modules), so the same file loads in a Chromium service
+// worker (importScripts), a Firefox background page and the popup.
+
+(function (root) {
+  const DEFAULTS = { server: "", key: "", domains: "pixiv.net\nfanbox.cc", every_hours: 0 };
+
+  async function settings() {
+    return { ...DEFAULTS, ...(await chrome.storage.local.get(DEFAULTS)) };
+  }
+
+  // "https://www.pixiv.net/en/" or ".pixiv.net" -> "pixiv.net"
+  function domainList(text) {
+    const out = [];
+    for (let d of String(text).split(/[\s,]+/)) {
+      d = d.trim().toLowerCase();
+      if (!d) continue;
+      d = d.replace(/^[a-z]+:\/\//, "").replace(/[/:?#].*$/, "").replace(/^\*?\./, "").replace(/^www\./, "");
+      if (d && /^[a-z0-9.-]+$/.test(d) && !out.includes(d)) out.push(d);
+    }
+    return out;
+  }
+
+  // The site a page belongs to, as a domain to list: its host without www.
+  function siteOf(url) {
+    try {
+      const u = new URL(url);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+      return u.hostname.replace(/^www\./, "").toLowerCase();
+    } catch {
+      return null;
+    }
+  }
+
+  // A match pattern has no port: http://nas:8787 -> http://nas/*
+  function serverOrigin(server) {
+    try {
+      const u = new URL(server);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+      return `${u.protocol}//${u.hostname}/*`;
+    } catch {
+      return null;
+    }
+  }
+
+  // What the browser must allow: the listed sites' cookies and the server.
+  function neededOrigins(cfg, withSites = true) {
+    const out = [];
+    if (withSites) for (const d of domainList(cfg.domains)) out.push(`*://*.${d}/*`);
+    const s = serverOrigin(cfg.server);
+    if (s) out.push(s);
+    return out;
+  }
+
+  function validate(cfg, withSites = true) {
+    if (!cfg.server) return "enter the Hyrust address";
+    if (!serverOrigin(cfg.server)) return "the Hyrust address is not a web address (http://your-server:8787)";
+    if (!cfg.key) return "enter an access key";
+    if (withSites && domainList(cfg.domains).length === 0) return "list at least one site";
+    return null;
+  }
+
+  async function cookiesOf(domain) {
+    // Firefox with first-party isolation wants the first-party domain named
+    // (null: any); Chromium refuses the unknown key.
+    if (typeof browser !== "undefined") {
+      try {
+        return await chrome.cookies.getAll({ domain, firstPartyDomain: null });
+      } catch {
+        // an older or stricter build: fall through
+      }
+    }
+    return chrome.cookies.getAll({ domain });
+  }
+
+  // Every cookie of every listed site, in the daemon's shape.
+  async function collect(cfg) {
+    const out = [];
+    const seen = new Set();
+    for (const d of domainList(cfg.domains)) {
+      for (const c of await cookiesOf(d)) {
+        const domain = c.domain.replace(/^\./, "");
+        const id = `${domain}\n${c.path}\n${c.name}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        out.push({
+          domain,
+          name: c.name,
+          value: c.value,
+          path: c.path || "/",
+          expires_ms: c.session || !c.expirationDate ? null : Math.round(c.expirationDate * 1000),
+          secure: !!c.secure,
+          http_only: !!c.httpOnly,
+        });
+      }
+    }
+    return out;
+  }
+
+  async function call(cfg, path, init = {}) {
+    const base = cfg.server.replace(/\/+$/, "");
+    let res;
+    try {
+      res = await fetch(`${base}/api/v1${path}`, {
+        ...init,
+        headers: { "Content-Type": "application/json", "Hyrust-Access-Key": cfg.key, ...(init.headers || {}) },
+      });
+    } catch {
+      throw new Error(`could not reach Hyrust at ${base}`);
+    }
+    if (!res.ok) {
+      let msg = `${res.status} ${res.statusText}`.trim();
+      try {
+        const j = await res.json();
+        if (j.error) msg = j.error;
+      } catch {
+        // keep the status
+      }
+      throw new Error(msg);
+    }
+    return res.json();
+  }
+
+  // Is the server there, and may this key manage cookies?
+  async function test(cfg) {
+    const problem = validate(cfg, false);
+    if (problem) throw new Error(problem);
+    const net = await call(cfg, "/network");
+    return { cookies: Array.isArray(net.cookies) ? net.cookies.length : 0 };
+  }
+
+  // Send a fresh snapshot: the daemon replaces its cookies for these sites.
+  async function send(cfg) {
+    const problem = validate(cfg);
+    if (problem) throw new Error(problem);
+    const origins = neededOrigins(cfg);
+    if (!(await chrome.permissions.contains({ origins }))) {
+      throw new Error("the browser has not allowed reading those sites' cookies yet: open the companion and press send");
+    }
+    const cookies = await collect(cfg);
+    const sites = domainList(cfg.domains);
+    const empty = sites.filter((d) => !cookies.some((c) => c.domain === d || c.domain.endsWith("." + d)));
+    if (cookies.length === 0) throw new Error(`this browser has no cookies for ${sites.join(", ")}: log in there first`);
+    const stored = await call(cfg, "/network/cookies", { method: "POST", body: JSON.stringify({ cookies, replace_domains: true }) });
+    const at = Date.now();
+    await chrome.storage.local.set({ last_sent_ms: at, last_count: cookies.length, last_error: null });
+    return { sent: cookies.length, stored: Array.isArray(stored) ? stored.length : cookies.length, empty, at };
+  }
+
+  async function schedule(cfg) {
+    await chrome.alarms.clear("hyrust-send");
+    if (cfg.every_hours > 0) chrome.alarms.create("hyrust-send", { periodInMinutes: cfg.every_hours * 60 });
+  }
+
+  root.Hyrust = { DEFAULTS, settings, domainList, siteOf, serverOrigin, neededOrigins, validate, collect, test, send, schedule };
+})(globalThis);

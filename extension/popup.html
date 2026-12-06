@@ -5,34 +5,65 @@
     <title>Hyrust companion</title>
     <style>
       :root {
-        color-scheme: light dark;
+        color-scheme: dark;
         font: 13px system-ui, sans-serif;
+        --bg: #14151f;
+        --card: #1d1f2c;
+        --line: #34374a;
+        --text: #eceef6;
+        --muted: #9a9db3;
+        --accent: #ff4f8b;
       }
       body {
         margin: 0;
         padding: 14px;
-        width: 320px;
+        width: 330px;
         display: grid;
         gap: 10px;
+        background: var(--bg);
+        color: var(--text);
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      header img {
+        width: 22px;
+        height: 22px;
+        border-radius: 6px;
       }
       h1 {
         margin: 0;
         font-size: 15px;
+      }
+      p {
+        margin: 0;
       }
       label {
         display: grid;
         gap: 4px;
         font-size: 12px;
         font-weight: 600;
-        color: #6b6d80;
+        color: var(--muted);
       }
       input,
       textarea,
       select {
         font: inherit;
-        padding: 6px 8px;
-        border: 1px solid #c6c2b8;
-        border-radius: 8px;
+        color: var(--text);
+        background: var(--card);
+        padding: 7px 10px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        min-width: 0;
+      }
+      input:focus,
+      textarea:focus,
+      select:focus {
+        outline: none;
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);
       }
       textarea {
         resize: vertical;
@@ -41,59 +72,95 @@
         display: flex;
         gap: 8px;
         align-items: center;
+        flex-wrap: wrap;
+      }
+      .spacer {
+        flex: 1;
       }
       button {
         font: inherit;
+        font-weight: 600;
+        color: var(--text);
         padding: 6px 12px;
         border-radius: 999px;
-        border: 1px solid #c6c2b8;
-        background: transparent;
+        border: 1px solid var(--line);
+        background: var(--card);
         cursor: pointer;
       }
+      button:hover:not(:disabled) {
+        border-color: var(--muted);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
       button.primary {
-        background: #121327;
-        color: #fff;
-        border-color: #121327;
+        background: var(--text);
+        color: var(--bg);
+        border-color: var(--text);
+      }
+      button.link {
+        justify-self: start;
+        font-size: 12px;
+        padding: 3px 10px;
       }
       .muted {
-        color: #7d7f92;
+        color: var(--muted);
         font-size: 12px;
       }
-      .error {
-        color: #d6336c;
+      .status {
         font-size: 12px;
+        min-height: 16px;
+        overflow-wrap: anywhere;
+      }
+      .status.error {
+        color: #ff7a9c;
+      }
+      .status.warn {
+        color: #ffc56b;
+      }
+      .status.ok {
+        color: #6fe0a0;
       }
     </style>
   </head>
   <body>
-    <h1>Hyrust companion</h1>
-    <p class="muted">Sends the login cookies of the sites below to your Hyrust daemon, replacing what it had for those sites.</p>
+    <header>
+      <img src="icon.png" alt="" />
+      <h1>Hyrust companion</h1>
+    </header>
+    <p class="muted">Sends this browser's login cookies for the sites below to your Hyrust, replacing what it had for them. Nothing goes anywhere else.</p>
     <label>
-      Hyrust server
-      <input id="server" placeholder="http://your-server:8787" spellcheck="false" />
+      Hyrust address
+      <input id="server" placeholder="http://127.0.0.1:8787" spellcheck="false" autocomplete="off" />
     </label>
     <label>
-      access key (needs "cookies, headers and network")
-      <input id="key" type="password" spellcheck="false" />
+      access key (with "cookies, headers and network")
+      <input id="key" type="password" spellcheck="false" autocomplete="off" />
     </label>
     <label>
-      domains, one per line
-      <textarea id="domains" rows="3" spellcheck="false">pixiv.net</textarea>
+      sites, one per line
+      <textarea id="domains" rows="3" spellcheck="false">pixiv.net
+fanbox.cc</textarea>
+      <button id="add" class="link" type="button" hidden></button>
     </label>
     <label>
-      send again automatically
+      send again by itself
       <select id="every">
-        <option value="0">never, only when I click</option>
+        <option value="0">never, only when I press send</option>
         <option value="6">every 6 hours</option>
-        <option value="24">daily</option>
-        <option value="168">weekly</option>
+        <option value="24">every day</option>
+        <option value="168">every week</option>
       </select>
     </label>
     <div class="row">
-      <button id="save">save</button>
-      <button id="send" class="primary">send cookies now</button>
+      <button id="save" type="button">save</button>
+      <button id="test" type="button">test</button>
+      <span class="spacer"></span>
+      <button id="send" type="button" class="primary">send cookies now</button>
     </div>
-    <div id="status" class="muted"></div>
-    <script src="popup.js" type="module"></script>
+    <div id="status" class="status muted"></div>
+    <script src="core.js"></script>
+    <script src="popup.js"></script>
   </body>
 </html>

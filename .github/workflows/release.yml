@@ -172,18 +172,20 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: out
+      - name: Companion extension (Brave, Opera GX, Chrome, Edge; Firefox)
+        run: python3 extension/build.py
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Hyrust ${GITHUB_REF_NAME#v}" --generate-notes \
-              out/windows/* out/macos/* out/linux/*
+              out/windows/* out/macos/* out/linux/* extension/dist/*.zip
           else
             # a test build: a public pre-release on a tag of its own at this commit
             v="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-test.${GITHUB_RUN_NUMBER}"
             gh release create "test-build-${GITHUB_RUN_NUMBER}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
               --title "Hyrust test build $v" \
               --notes "A test build of main at ${GITHUB_SHA::7}, for trying out; not a release. On macOS, right-click the app and choose Open the first time (it is not notarized)." \
-              out/windows/* out/macos/* out/linux/*
+              out/windows/* out/macos/* out/linux/* extension/dist/*.zip
           fi

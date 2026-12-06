@@ -192,7 +192,8 @@ The settings page (gear in the rail) holds network routes: named proxies
 and the domains they serve, for example a "jp" route through a gluetun
 container for pixiv. Jobs and subscriptions can pick a route. The same page
 stores per-domain login cookies (pasted, or sent by the companion browser
-extension in `extension/`), per-domain headers and the FlareSolverr address.
+extension for Firefox, Brave and Opera GX in `extension/`; each release
+has its zips), per-domain headers and the FlareSolverr address.
 Changes apply at once, no restart.
 
 Downloads are paced to be a polite guest, slower than Hydrus: one request
