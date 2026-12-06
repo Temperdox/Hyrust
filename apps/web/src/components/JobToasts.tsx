@@ -42,8 +42,9 @@ function isNews(j: JobInfo): boolean {
   return !(j.kind === "subscription" && j.state === "done" && j.files === 0 && j.failed === 0);
 }
 
-/// The footer's downloads pill and the panel it opens. The pill is there
-/// while a job runs and stays after it ends, until its card is dismissed:
+/// The footer's downloads pill and the panel it opens. The pill is always
+/// there ("No new downloads yet" when it has nothing to show); a job has
+/// a card in it while it runs and after it ends, until that is dismissed:
 /// what came in and has not been looked at yet is one click away, also
 /// after a refresh. It counts the running jobs and their progress over
 /// the newest picture those jobs brought in (darkened; left out in stream
@@ -150,8 +151,8 @@ export default function Downloads({ onOpenSearch }: { onOpenSearch: (q: Partial<
   const showPicture = picture !== null && attempt < PICTURE_TRIES;
   const pictureUrl = picture === null ? "" : client.thumbnailUrl(picture) + (attempt > 0 ? `${client.thumbnailUrl(picture).includes("?") ? "&" : "?"}again=${attempt}` : "");
 
-  if (cards.length === 0) return null;
-
+  // Nothing running and nothing unacknowledged: the pill stays, and says so.
+  const empty = cards.length === 0;
   const handled = running.reduce((n, j) => n + j.done + j.skipped + j.failed, 0);
   const total = running.reduce((n, j) => n + j.total, 0);
   const added = cards.reduce((n, j) => n + j.files, 0);
@@ -160,7 +161,7 @@ export default function Downloads({ onOpenSearch }: { onOpenSearch: (q: Partial<
 
   return (
     <div className="downloads" ref={wrap}>
-      {open && (
+      {open && !empty && (
         <section className="downloads-panel" role="dialog" aria-label="downloads">
           <div className="downloads-head">
             <strong>downloads</strong>
@@ -198,15 +199,17 @@ export default function Downloads({ onOpenSearch }: { onOpenSearch: (q: Partial<
         </section>
       )}
       <button
-        className={"downloads-pill" + (running.length > 0 ? " running" : "") + (showPicture ? " pictured" : "") + (open ? " open" : "")}
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        title={open ? "hide the downloads" : "show the downloads"}
+        className={"downloads-pill" + (running.length > 0 ? " running" : "") + (showPicture ? " pictured" : "") + (open ? " open" : "") + (empty ? " empty" : "")}
+        onClick={() => !empty && setOpen((o) => !o)}
+        aria-expanded={open && !empty}
+        title={empty ? "downloads show here while they run and until you have looked at them" : open ? "hide the downloads" : "show the downloads"}
       >
         {showPicture && <img className="downloads-picture" key={pictureUrl} src={pictureUrl} alt="" onError={failedPicture} />}
         {showPicture && <span className="downloads-shade" />}
         <span className="downloads-text">
-          {running.length > 0 ? (
+          {empty ? (
+            <span className="downloads-none">No new downloads yet</span>
+          ) : running.length > 0 ? (
             <>
               <i className="downloads-dot" aria-hidden />
               <b>

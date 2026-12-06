@@ -5132,6 +5132,25 @@ button.folder.wanted .folder-name {
   transform: translateY(-1px);
 }
 
+/* nothing to show: quiet, and not a button to press */
+.downloads-pill.empty {
+  cursor: default;
+  color: var(--muted);
+  border-color: var(--line);
+  background: transparent;
+}
+
+.downloads-pill.empty:hover {
+  border-color: var(--line);
+  box-shadow: none;
+  transform: none;
+}
+
+.downloads-text .downloads-none {
+  margin: 0 auto;
+  opacity: 1;
+}
+
 @keyframes downloads-in {
   from {
     opacity: 0;
