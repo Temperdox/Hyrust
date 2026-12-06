@@ -123,6 +123,8 @@ export default function DownloaderPage({
         route,
         seen_files: [],
         seen_title: null,
+        find_original: null,
+        seen_site: null,
       }),
     onSuccess: (job) => {
       setText("");

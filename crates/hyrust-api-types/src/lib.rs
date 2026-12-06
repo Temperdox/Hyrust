@@ -1292,6 +1292,16 @@ pub struct ImportJobParams {
     /// The page's title, for those files.
     #[serde(default)]
     pub seen_title: Option<String>,
+    /// A browser's send that wants the original looked for first: the
+    /// image's address, asked of SauceNAO. A post it names on a site with
+    /// a downloader is taken in place of what was sent. Cleared once
+    /// asked.
+    #[serde(default)]
+    pub find_original: Option<String>,
+    /// The site the browser was on (`x.com`). When no original is found
+    /// the files get the tag `source:<site>`.
+    #[serde(default)]
+    pub seen_site: Option<String>,
 }
 
 // Subscriptions
@@ -1567,6 +1577,11 @@ pub struct WebSendBody {
     /// Tags for the files, on top of any a downloader parses.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// One image: ask SauceNAO for the post it comes from first, and take
+    /// that (the original, with its tags) when Hyrust has a downloader
+    /// for it. Otherwise what was sent is taken, tagged `source:<site>`.
+    #[serde(default)]
+    pub find_original: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

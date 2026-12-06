@@ -14,6 +14,7 @@ function form() {
     domains: $("domains").value,
     every_hours: Number($("every").value),
     send_tags: H.tagList($("send_tags").value).join(", "),
+    find_original: $("find_original").checked,
   };
 }
 
@@ -28,6 +29,7 @@ async function load() {
   $("domains").value = cfg.domains;
   $("every").value = String(cfg.every_hours);
   $("send_tags").value = cfg.send_tags;
+  $("find_original").checked = Boolean(cfg.find_original);
   const extra = await chrome.storage.local.get(["last_sent_ms", "last_count", "last_error", "last_web"]);
   if (extra.last_web) {
     $("web").textContent = `last right-click send, ${new Date(extra.last_web.at).toLocaleTimeString()}: ${extra.last_web.text}`;

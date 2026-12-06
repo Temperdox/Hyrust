@@ -30,4 +30,10 @@ title: string | null,
 /**
  * Tags for the files, on top of any a downloader parses.
  */
-tags: Array<string>, };
+tags: Array<string>, 
+/**
+ * One image: ask SauceNAO for the post it comes from first, and take
+ * that (the original, with its tags) when Hyrust has a downloader
+ * for it. Otherwise what was sent is taken, tagged `source:<site>`.
+ */
+find_original: boolean, };

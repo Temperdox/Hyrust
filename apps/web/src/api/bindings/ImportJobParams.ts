@@ -35,4 +35,16 @@ seen_files: Array<string>,
 /**
  * The page's title, for those files.
  */
-seen_title: string | null, };
+seen_title: string | null, 
+/**
+ * A browser's send that wants the original looked for first: the
+ * image's address, asked of SauceNAO. A post it names on a site with
+ * a downloader is taken in place of what was sent. Cleared once
+ * asked.
+ */
+find_original: string | null, 
+/**
+ * The site the browser was on (`x.com`). When no original is found
+ * the files get the tag `source:<site>`.
+ */
+seen_site: string | null, };

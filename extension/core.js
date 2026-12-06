@@ -4,7 +4,7 @@
 // worker (importScripts), a Firefox background page and the popup.
 
 (function (root) {
-  const DEFAULTS = { server: "", key: "", domains: "pixiv.net\nfanbox.cc", every_hours: 0, send_tags: "" };
+  const DEFAULTS = { server: "", key: "", domains: "pixiv.net\nfanbox.cc", every_hours: 0, send_tags: "", find_original: false };
 
   async function settings() {
     return { ...DEFAULTS, ...(await chrome.storage.local.get(DEFAULTS)) };
@@ -238,7 +238,12 @@
     if (problem) throw new Error(problem + " (click the Hyrust companion icon)");
     body.images = (body.images || []).map(bestImage).filter(Boolean);
     body.tags = tagList(cfg.send_tags);
-    return call(cfg, "/import/web", { method: "POST", body: JSON.stringify(body) });
+    // one image: Hyrust asks SauceNAO where it comes from before taking it
+    const seek = Boolean(cfg.find_original) && !body.whole_page && body.images.length === 1;
+    if (seek) body.find_original = true;
+    const r = await call(cfg, "/import/web", { method: "POST", body: JSON.stringify(body) });
+    r.sought = seek;
+    return r;
   }
 
   // A job as it stands, and (for a job of one item) that item's note.

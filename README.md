@@ -194,7 +194,9 @@ container for pixiv. Jobs and subscriptions can pick a route. The same page
 stores per-domain login cookies (pasted, or sent by the companion browser
 extension for Firefox, Brave and Opera GX in `extension/`; each release
 has its zips; the extension also adds "Send to Hyrust" to the right-click
-menu of images, links and pages), per-domain headers and the FlareSolverr address.
+menu of images, links and pages, and can have Hyrust ask SauceNAO for an
+image's original first, which sends the image's address to saucenao.com),
+per-domain headers and the FlareSolverr address.
 Changes apply at once, no restart.
 
 Downloads are paced to be a polite guest, slower than Hydrus: one request

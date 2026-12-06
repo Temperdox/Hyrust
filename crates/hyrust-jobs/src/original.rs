@@ -1,0 +1,148 @@
+//! Finding the original of an image a browser sent, through SauceNAO.
+//!
+//! A picture reposted on a social site has lost its tags. SauceNAO is a
+//! reverse image search over the boorus, pixiv and others: asked about
+//! the image's address it answers the posts that hold the same picture,
+//! each with how alike it is. A post on a site Hyrust has a downloader
+//! for is then downloaded in place of the repost, with its tags.
+//!
+//! SauceNAO takes no questions without an account's API key (a free one
+//! allows about 100 searches a day). The key is a url parameter in the
+//! network settings: domain `saucenao.com`, name `api_key`.
+
+use serde_json::Value;
+
+/// In the note of an item whose file is the original SauceNAO found.
+pub const FOUND_BY: &str = "the original, found by SauceNAO";
+
+/// Results less alike than this are other pictures more often than not.
+const MIN_SIMILARITY: f64 = 80.0;
+
+/// The question: which posts hold the image at `image`.
+pub fn question(base: &str, image: &str) -> Option<String> {
+    hyrust_net::with_query(base, &[("output_type", "2"), ("db", "999"), ("numres", "8"), ("url", image)])
+}
+
+fn number(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+/// Text SauceNAO sends may hold markup: only its words are shown.
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    let mut tag = false;
+    for c in text.chars() {
+        match c {
+            '<' => tag = true,
+            '>' => tag = false,
+            c if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect()
+}
+
+/// The post pages SauceNAO's answer names for pictures alike enough, best
+/// match first. `Err` says why there is no answer to read.
+pub fn candidates(body: &[u8]) -> Result<Vec<String>, String> {
+    let v: Value = serde_json::from_slice(body).map_err(|_| "SauceNAO's answer could not be read".to_string())?;
+    let header = &v["header"];
+    let Some(results) = v["results"].as_array() else {
+        let message = plain(header["message"].as_str().unwrap_or_default());
+        if message.to_ascii_lowercase().contains("anonymous") || message.to_ascii_lowercase().contains("api key") {
+            return Err(
+                "SauceNAO needs an API key: make a free account there, then add it in settings as a url parameter (saucenao.com, api_key)".into(),
+            );
+        }
+        return match number(&header["status"]).unwrap_or(0.0) as i64 {
+            0 => Ok(Vec::new()),
+            _ if message.is_empty() => Err("SauceNAO could not search for it".into()),
+            _ => Err(format!("SauceNAO: {message}")),
+        };
+    };
+    let least = number(&header["minimum_similarity"]).unwrap_or(0.0).max(MIN_SIMILARITY);
+    let mut scored: Vec<(f64, Vec<String>)> = Vec::new();
+    for r in results {
+        let Some(similarity) = number(&r["header"]["similarity"]) else { continue };
+        if similarity < least {
+            continue;
+        }
+        let data = &r["data"];
+        let mut urls = Vec::new();
+        // The post by its number, in the address the site uses today (the
+        // addresses SauceNAO lists are often a site's old ones).
+        let id = |key: &str| number(&data[key]).map(|n| n as u64).filter(|n| *n > 0);
+        if let Some(n) = id("e621_id") {
+            urls.push(format!("https://e621.net/posts/{n}"));
+        }
+        if let Some(n) = id("danbooru_id") {
+            urls.push(format!("https://danbooru.donmai.us/posts/{n}"));
+        }
+        if let Some(n) = id("gelbooru_id") {
+            urls.push(format!("https://gelbooru.com/index.php?page=post&s=view&id={n}"));
+        }
+        if let Some(n) = id("pixiv_id") {
+            urls.push(format!("https://www.pixiv.net/artworks/{n}"));
+        }
+        for u in data["ext_urls"].as_array().into_iter().flatten().chain(std::iter::once(&data["source"])) {
+            if let Some(u) = u.as_str().map(str::trim).filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
+                urls.push(u.to_string());
+            }
+        }
+        scored.push((similarity, urls));
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out: Vec<String> = Vec::new();
+    for u in scored.into_iter().flat_map(|(_, urls)| urls) {
+        if !out.contains(&u) {
+            out.push(u);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posts_alike_enough_are_named_best_first_by_their_current_addresses() {
+        let body = serde_json::json!({
+            "header": { "status": 0, "minimum_similarity": 55.0, "results_returned": 3 },
+            "results": [
+                { "header": { "similarity": "61.2", "index_id": 9 }, "data": { "ext_urls": ["https://danbooru.donmai.us/post/show/5"], "danbooru_id": 5 } },
+                { "header": { "similarity": "93.10", "index_id": 5 }, "data": { "ext_urls": ["https://www.pixiv.net/member_illust.php?mode=medium&illust_id=77"], "pixiv_id": 77 } },
+                { "header": { "similarity": "96.4", "index_id": 29 }, "data": { "ext_urls": ["https://e621.net/post/show/1234"], "e621_id": 1234, "source": "https://example.com/art/9" } },
+            ]
+        });
+        let urls = candidates(body.to_string().as_bytes()).unwrap();
+        assert_eq!(
+            urls,
+            vec![
+                "https://e621.net/posts/1234",
+                "https://e621.net/post/show/1234",
+                "https://example.com/art/9",
+                "https://www.pixiv.net/artworks/77",
+                "https://www.pixiv.net/member_illust.php?mode=medium&illust_id=77",
+            ],
+            "the 61% match is another picture"
+        );
+    }
+
+    #[test]
+    fn no_match_is_an_empty_list_and_a_refusal_says_why() {
+        assert!(candidates(br#"{"header":{"status":0},"results":[]}"#).unwrap().is_empty());
+        assert!(candidates(br#"{"header":{"status":0}}"#).unwrap().is_empty());
+        let anonymous = br#"{"header":{"status":-1,"message":"The anonymous account type does not permit API usage."}}"#;
+        assert!(candidates(anonymous).unwrap_err().contains("needs an API key"));
+        let limit = br#"{"header":{"status":-2,"message":"<strong>Daily Search Limit Exceeded.</strong><br />Try later."}}"#;
+        assert_eq!(candidates(limit).unwrap_err(), "SauceNAO: Daily Search Limit Exceeded.Try later.");
+        assert!(candidates(b"<html>Just a moment...</html>").is_err());
+    }
+
+    #[test]
+    fn the_question_carries_the_image_address_whole() {
+        let q = question("https://saucenao.com/search.php", "https://pbs.twimg.com/media/abc?format=jpg&name=orig").unwrap();
+        assert!(q.ends_with("&url=https%3A%2F%2Fpbs.twimg.com%2Fmedia%2Fabc%3Fformat%3Djpg%26name%3Dorig"), "{q}");
+    }
+}

@@ -126,7 +126,16 @@ pub fn builtin_limits() -> Vec<DomainLimit> {
         slow("static1.e621.net", 3000, None),
         slow("e621.net", 1500, None),
         slow("e926.net", 1500, None),
+        // A free SauceNAO account allows 4 searches in 30 s and 100 a day.
+        slow("saucenao.com", 8000, Some((20, 60, 90))),
     ]
+}
+
+/// `url` with these query parameters added, each encoded.
+pub fn with_query(url: &str, pairs: &[(&str, &str)]) -> Option<String> {
+    let mut u = url::Url::parse(url).ok()?;
+    u.query_pairs_mut().extend_pairs(pairs);
+    Some(u.to_string())
 }
 
 /// "4 min", "2 h", "a day".
@@ -184,6 +193,9 @@ pub struct NetConfig {
     /// Where to ask which country a connection comes out in: a url that
     /// answers JSON with `ip`, `country` (ISO code) and `city`.
     pub geo_lookup_url: String,
+    /// SauceNAO's search address: asked which post holds an image when a
+    /// browser's send wants the original looked for.
+    pub saucenao_url: String,
     /// A site that answers 429 (too many requests) is left alone this long
     /// unless it names a time itself; each 429 in a row doubles it.
     pub rate_limit_cooldown_secs: u64,
@@ -219,6 +231,7 @@ impl Default for NetConfig {
             per_domain_requests_per_hour: 500,
             per_domain_requests_per_day: 2500,
             geo_lookup_url: "https://ipinfo.io/json".into(),
+            saucenao_url: "https://saucenao.com/search.php".into(),
             rate_limit_cooldown_secs: 60,
             global_bytes_per_day: 16 * GIB,
             subscription_requests_per_day: 1000,

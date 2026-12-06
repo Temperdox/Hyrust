@@ -350,7 +350,8 @@ export default function SettingsPage({ active, onStatus }: { active: boolean; on
           </div>
           <p className="muted small-note">
             Added to the url of every request to the domain: API keys that a site wants in the url. rule34.xxx needs its <code>api_key</code> and{" "}
-            <code>user_id</code> (from the account's options page) on <code>api.rule34.xxx</code>.
+            <code>user_id</code> (from the account's options page) on <code>api.rule34.xxx</code>. SauceNAO, which the companion extension can ask
+            for an image's original, needs a free account's <code>api_key</code> on <code>saucenao.com</code>.
           </p>
           {d.params.map((p, i) => (
             <div className="header-row" key={i}>

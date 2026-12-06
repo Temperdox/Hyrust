@@ -105,6 +105,9 @@ fn japan_problems(exit: Option<(&str, &str)>, solver: bool) -> Vec<String> {
     out
 }
 
+mod original;
+pub use original::FOUND_BY;
+
 /// Ends the note of a post page whose downloader was refused, when the
 /// files the browser showed are taken in its place.
 pub const SEEN_INSTEAD: &str = "taking what the browser showed instead";
@@ -471,6 +474,14 @@ impl Runner {
         };
         let title = send.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| t.chars().take(80).collect::<String>());
         let host = |u: &str| hyrust_net::host_of(u).unwrap_or_else(|| "the web".into());
+        // One image whose original is to be looked for first.
+        let mut params = params.clone();
+        if send.find_original && !send.whole_page && let Some(image) = images.first() {
+            params.find_original = Some(image.clone());
+            params.seen_site =
+                page.as_deref().or(link.as_deref()).and_then(hyrust_net::host_of).map(|h| h.trim_start_matches("www.").to_string());
+        }
+        let params = &params;
         if let Some((url, mode)) = parsed {
             let name = title.clone().unwrap_or_else(|| format!("page from {}", host(&url)));
             // A post: keep what the browser showed, in case the site will
@@ -530,7 +541,12 @@ impl Runner {
         })
         .await?;
         let lib = Arc::clone(&self.lib);
-        let params = serde_json::to_string(params).map_err(|e| JobsError::Params(e.to_string()))?;
+        // Already here under its own address: nothing to ask SauceNAO for.
+        let mut params = params.clone();
+        if known as usize >= images.len() {
+            params.find_original = None;
+        }
+        let params = serde_json::to_string(&params).map_err(|e| JobsError::Params(e.to_string()))?;
         let rec = blocking(move || lib.create_job_with_payloads(JobKind::ImportUrls, &name, &params, &items)).await?;
         self.wake.notify_one();
         Ok((rec, "images", known))
@@ -618,7 +634,7 @@ impl Runner {
 
     async fn run_job(&self, job: JobRecord, ctl: Arc<AtomicU8>) -> Result<()> {
         let id = job.id;
-        let params: ImportJobParams =
+        let mut params: ImportJobParams =
             serde_json::from_str(&job.params).map_err(|e| JobsError::Params(e.to_string()))?;
         {
             let lib = Arc::clone(&self.lib);
@@ -657,45 +673,7 @@ impl Runner {
                 self.japan_preflight(id, &params, site, route.as_deref()).await?;
             }
         }
-        let ctx = {
-            let lib = Arc::clone(&self.lib);
-            let p = params.clone();
-            Arc::new(
-                blocking(move || {
-                    let opts = lib.import_options_from(
-                        &p.tags,
-                        p.tag_service.as_deref(),
-                        p.archived,
-                        p.allow_deleted,
-                    )?;
-                    let parsed_tag_service = match p.parsed_tag_service.as_deref() {
-                        Some(s) => lib.resolve_service(s)?.id,
-                        None => lib
-                            .resolve_service("downloader tags")
-                            .map(|s| s.id)
-                            .or_else(|_| lib.default_tag_service().map(|s| s.id))?,
-                    };
-                    let seen = match p.subscription {
-                        Some(sid) => Some(
-                            lib.subscription_seen_urls(sid)?
-                                .into_iter()
-                                .collect::<HashSet<String>>(),
-                        ),
-                        None => None,
-                    };
-                    Ok(JobContext {
-                        opts,
-                        parsed_tag_service,
-                        file_limit: p.file_limit,
-                        contexts: p.subscription.map(|s| vec![format!("subscription:{s}")]).unwrap_or_default(),
-                        subscription: p.subscription,
-                        route: p.route.clone().filter(|r| !r.trim().is_empty()),
-                        seen,
-                    })
-                })
-                .await?,
-            )
-        };
+        let mut ctx = self.context(&params).await?;
 
         let mut index: u32 = 0;
         let mut gallery = GalleryProgress::default();
@@ -745,7 +723,49 @@ impl Runner {
                 let it = item.clone();
                 blocking(move || lib.put_job_item(id, i, &it)).await?;
             }
-            let outcome = match job.kind {
+            // A browser's send that wants the original: SauceNAO is asked
+            // once, before anything is downloaded.
+            let mut original: Option<ItemOutcome> = None;
+            // Why what was sent is taken after all; told in the item's note.
+            let mut unfound: Option<String> = None;
+            if index == 0
+                && let Some(image) = params.find_original.take()
+            {
+                match self.find_original(&image, params.seen_site.as_deref()).await {
+                    Ok(url) => {
+                        self.log(id, LogLevel::Info, format!("SauceNAO found the original: {url}")).await;
+                        match self.import_url(id, &url, &ctx, &mut gallery).await {
+                            Ok((status, note, Some(file))) => {
+                                let note = if note.is_empty() { String::new() } else { format!("{note}; ") };
+                                original = Some(Ok((status, format!("{note}{}: {url}", original::FOUND_BY), Some(file))));
+                            }
+                            Ok((_, note, None)) => unfound = Some(format!("SauceNAO's match {url} could not be taken ({note})")),
+                            Err(e) => unfound = Some(format!("SauceNAO's match {url} could not be taken ({e})")),
+                        }
+                    }
+                    Err(why) => unfound = Some(why),
+                }
+                if let Some(why) = &unfound {
+                    self.log(id, LogLevel::Warn, format!("{why}; taking what was sent")).await;
+                }
+                // What was sent is taken as it is, and says where it is from.
+                if original.is_none()
+                    && let Some(site) = &params.seen_site
+                {
+                    let tag = format!("source:{site}");
+                    if !params.tags.contains(&tag) {
+                        params.tags.push(tag);
+                    }
+                }
+                // Asked once: kept so with the job, for a run after a restart.
+                let json = serde_json::to_string(&params).map_err(|e| JobsError::Params(e.to_string()))?;
+                let lib = Arc::clone(&self.lib);
+                blocking(move || lib.update_job(id, |r| r.params = json)).await?;
+                ctx = self.context(&params).await?;
+            }
+            let outcome = match original {
+                Some(o) => o,
+                None => match job.kind {
                 JobKind::ImportPaths => self.import_path(&item.source, &ctx).await,
                 JobKind::RecoverFiles => self.recover_file(&item.source, &ctx).await,
                 JobKind::ImportUrls | JobKind::Gallery | JobKind::Subscription => {
@@ -776,6 +796,7 @@ impl Runner {
                         None => self.import_url(id, &item.source, &ctx, &mut gallery).await,
                     }
                 }
+            },
             };
             // A post page sent from a browser that its downloader could not
             // get (vetoed, or failed for anything but bandwidth): take the
@@ -815,7 +836,11 @@ impl Runner {
             match outcome {
                 Ok((status, note, file)) => {
                     item.status = status;
-                    item.note = note;
+                    item.note = match unfound {
+                        Some(why) if note.is_empty() => why,
+                        Some(why) => format!("{note}; {why}"),
+                        None => note,
+                    };
                     item.file_id = file.map(FileId::raw);
                 }
                 Err(e) if bandwidth_wait(&e).is_some() => {
@@ -998,6 +1023,88 @@ impl Runner {
         {
             tracing::warn!(subscription = sid, error = %e, "could not record subscription run");
         }
+    }
+
+    /// What every item of a job is imported with, from the job's parameters.
+    async fn context(&self, params: &ImportJobParams) -> Result<Arc<JobContext>> {
+        let lib = Arc::clone(&self.lib);
+        let p = params.clone();
+        Ok(Arc::new(
+                blocking(move || {
+                    let opts = lib.import_options_from(
+                        &p.tags,
+                        p.tag_service.as_deref(),
+                        p.archived,
+                        p.allow_deleted,
+                    )?;
+                    let parsed_tag_service = match p.parsed_tag_service.as_deref() {
+                        Some(s) => lib.resolve_service(s)?.id,
+                        None => lib
+                            .resolve_service("downloader tags")
+                            .map(|s| s.id)
+                            .or_else(|_| lib.default_tag_service().map(|s| s.id))?,
+                    };
+                    let seen = match p.subscription {
+                        Some(sid) => Some(
+                            lib.subscription_seen_urls(sid)?
+                                .into_iter()
+                                .collect::<HashSet<String>>(),
+                        ),
+                        None => None,
+                    };
+                    Ok(JobContext {
+                        opts,
+                        parsed_tag_service,
+                        file_limit: p.file_limit,
+                        contexts: p.subscription.map(|s| vec![format!("subscription:{s}")]).unwrap_or_default(),
+                        subscription: p.subscription,
+                        route: p.route.clone().filter(|r| !r.trim().is_empty()),
+                        seen,
+                    })
+                })
+                .await?,
+        ))
+    }
+
+    /// Ask SauceNAO which post holds the image at `image`, and name the
+    /// first one Hyrust has a downloader for. `Err` says why there is
+    /// none, in words for the job's log.
+    async fn find_original(&self, image: &str, site: Option<&str>) -> std::result::Result<String, String> {
+        let question = original::question(&self.fetcher.config().saucenao_url, image)
+            .ok_or_else(|| "SauceNAO's address in the settings is not a web address".to_string())?;
+        // The error's own text is not passed on: its url holds the API key.
+        let answer = self.fetcher.get_for(None, &question, &[], &[]).await.map_err(|e| match e {
+            hyrust_net::NetError::Status { status: 429, .. } => "SauceNAO's search limit is used up for now".to_string(),
+            hyrust_net::NetError::Status { status: 403, .. } => {
+                "SauceNAO refused the search: check its API key in settings (url parameters: saucenao.com, api_key)".to_string()
+            }
+            hyrust_net::NetError::Status { status, .. } => format!("SauceNAO answered http {status}"),
+            hyrust_net::NetError::Bandwidth { wait_secs, .. } => {
+                format!("SauceNAO has been asked as often as Hyrust allows; more in about {}", hyrust_net::human_wait(wait_secs))
+            }
+            hyrust_net::NetError::Challenge { .. } | hyrust_net::NetError::Solver(_) => {
+                "SauceNAO sits behind a challenge page: it needs FlareSolverr set up in settings".to_string()
+            }
+            _ => "SauceNAO could not be reached".to_string(),
+        })?;
+        let found = original::candidates(&answer.bytes)?;
+        if found.is_empty() {
+            return Err("SauceNAO does not know the image".into());
+        }
+        let set = self.downloaders.read().expect("downloader lock poisoned");
+        let usable: Vec<&String> = found
+            .iter()
+            .filter(|u| matches!(set.plan(u), Ok(Plan::Parse { class, .. }) if !class.is_gallery()))
+            // the site it was sent from is what could not be had already
+            .filter(|u| !site.is_some_and(|s| hyrust_net::host_of(u).is_some_and(|h| hyrust_net::domain_matches(s, &h))))
+            .collect();
+        // A booru before pixiv and fanbox, which are slow and need a route.
+        usable
+            .iter()
+            .find(|u| japan_only_site(u).is_none())
+            .or(usable.first())
+            .map(|u| u.to_string())
+            .ok_or_else(|| "SauceNAO knows the image, but only on sites Hyrust has no downloader for".to_string())
     }
 
     /// Before a pixiv or fanbox download: the connection must come out in
@@ -1767,6 +1874,118 @@ mod tests {
         // Nothing a download could start from.
         let none = WebSendBody { page: Some(page), whole_page: true, ..Default::default() };
         assert!(runner.create_web(&none, &p).await.unwrap_err().to_string().contains("no images were found"));
+    }
+
+    /// Which of the addresses `original::candidates` builds the built-in
+    /// downloaders take as a post. Printed, not asserted: a user's own
+    /// downloaders add to these.
+    #[test]
+    fn the_built_in_downloaders_take_the_post_addresses_saucenao_leads_to() {
+        let set = hyrust_downloader::builtin::builtin();
+        let post = |u: &str| matches!(set.plan(u), Ok(Plan::Parse { class, .. }) if !class.is_gallery());
+        for u in [
+            "https://e621.net/posts/1234",
+            "https://danbooru.donmai.us/posts/5",
+            "https://gelbooru.com/index.php?page=post&s=view&id=7",
+            "https://www.pixiv.net/artworks/77",
+            "https://e621.net/post/show/1234",
+        ] {
+            println!("{} {u}", if post(u) { "post " } else { "-    " });
+        }
+        assert!(post("https://e621.net/posts/1234"));
+    }
+
+    #[tokio::test]
+    async fn a_browser_send_takes_the_original_saucenao_finds_or_tags_where_it_came_from() {
+        use hyrust_api_types::WebSendBody;
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let base = fake_booru().await;
+        let host = base.trim_start_matches("http://").to_string();
+        // SauceNAO: knows picture 31 as post 2 of the booru (and, better
+        // still, on the site it was sent from and on one with no
+        // downloader), does not know 32, and refuses 33.
+        use std::sync::atomic::AtomicU32;
+        static ASKED: AtomicU32 = AtomicU32::new(0);
+        let sauce = serve(Router::new().route(
+            "/search.php",
+            get(|q: axum::extract::Query<HashMap<String, String>>| async move {
+                ASKED.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(q.get("output_type").map(String::as_str), Some("2"));
+                let image = q.get("url").cloned().unwrap_or_default();
+                axum::Json(if image.ends_with("/data/31.png") {
+                    serde_json::json!({ "header": { "status": 0, "minimum_similarity": 55 }, "results": [
+                        { "header": { "similarity": "97.0" }, "data": { "ext_urls": ["https://social.example/status/9", "https://nowhere.example/art/9"] } },
+                        { "header": { "similarity": "94.5" }, "data": { "ext_urls": ["https://fake.test/posts/2"] } },
+                        { "header": { "similarity": "40.1" }, "data": { "ext_urls": ["https://fake.test/posts/3"] } },
+                    ]})
+                } else if image.ends_with("/data/32.png") {
+                    serde_json::json!({ "header": { "status": 0 }, "results": [
+                        { "header": { "similarity": "38.0" }, "data": { "ext_urls": ["https://fake.test/posts/3"] } },
+                    ]})
+                } else {
+                    serde_json::json!({ "header": { "status": -1, "message": "The anonymous account type does not permit API usage." } })
+                })
+            }),
+        ))
+        .await;
+        let fetcher = Arc::new(
+            Fetcher::new(NetConfig { per_domain_min_delay_ms: 0, retries: 0, saucenao_url: format!("{sauce}/search.php"), ..Default::default() })
+                .unwrap(),
+        );
+        let runner = Runner::with_downloaders(Arc::clone(&lib), fetcher, 1, local_set(&host));
+        let _loop = runner.start();
+        let p = ImportJobParams::default();
+        let send = |n: u32| WebSendBody {
+            page: Some(format!("https://www.social.example/status/{n}")),
+            images: vec![format!("{base}/data/{n}.png")],
+            find_original: true,
+            ..Default::default()
+        };
+        let tagged = |tag: &str| lib.search_bitmap(&[tag.to_string()], None, None).unwrap();
+
+        // Found: the booru's post is taken, with its tags, not the repost.
+        let (job, mode, _) = runner.create_web(&send(31), &p).await.unwrap();
+        assert_eq!(mode, "images");
+        let done = wait_final(&lib, job.id).await;
+        assert_eq!((done.state, done.total, done.files), (JobState::Done, 1, 1), "{done:?}");
+        let item = lib.job_item(job.id, 0).unwrap().unwrap();
+        assert!(item.note.ends_with(&format!("{FOUND_BY}: https://fake.test/posts/2")), "{}", item.note);
+        let file = FileId::new(item.file_id.unwrap());
+        assert!(tagged("hat").contains(file.raw()) && tagged("creator:painter").contains(file.raw()));
+        let urls = lib.store.read().unwrap().file_urls(file).unwrap();
+        assert!(urls.iter().any(|u| u.ends_with("/data/2.png")) && !urls.iter().any(|u| u.ends_with("/data/31.png")), "{urls:?}");
+        assert!(tagged("source:social.example").is_empty());
+        let after: ImportJobParams = serde_json::from_str(&done.params).unwrap();
+        assert_eq!((after.find_original, after.tags.len()), (None, 0));
+
+        // Not found, and refused: what was sent is taken, and says where from.
+        for n in [32, 33] {
+            let (job, _, _) = runner.create_web(&send(n), &p).await.unwrap();
+            let done = wait_final(&lib, job.id).await;
+            assert_eq!((done.state, done.total, done.files), (JobState::Done, 1, 1), "{done:?}");
+            let file = lib.job_item(job.id, 0).unwrap().unwrap().file_id.unwrap();
+            assert!(tagged("source:social.example").contains(file), "picture {n}");
+            let note = lib.job_item(job.id, 0).unwrap().unwrap().note;
+            assert!(note.ends_with(if n == 32 { "SauceNAO does not know the image" } else { "(saucenao.com, api_key)" }), "{note}");
+            assert!(!tagged("hat").contains(file));
+            let urls = lib.store.read().unwrap().file_urls(FileId::new(file)).unwrap();
+            assert!(urls.iter().any(|u| u.ends_with(&format!("/data/{n}.png"))), "{urls:?}");
+            let after: ImportJobParams = serde_json::from_str(&done.params).unwrap();
+            assert_eq!((after.find_original, after.tags), (None, vec!["source:social.example".to_string()]));
+        }
+        assert_eq!(ASKED.load(Ordering::SeqCst), 3);
+
+        // Sent again, or sent whole, or not asked for: SauceNAO is left alone.
+        let (job, _, known) = runner.create_web(&send(32), &p).await.unwrap();
+        assert_eq!(known, 1);
+        wait_final(&lib, job.id).await;
+        let (job, _, _) = runner.create_web(&WebSendBody { whole_page: true, ..send(34) }, &p).await.unwrap();
+        wait_final(&lib, job.id).await;
+        let (job, _, _) = runner.create_web(&WebSendBody { find_original: false, ..send(35) }, &p).await.unwrap();
+        wait_final(&lib, job.id).await;
+        assert_eq!(ASKED.load(Ordering::SeqCst), 3);
+        assert_eq!(tagged("source:social.example").len(), 2);
     }
 
     #[tokio::test]

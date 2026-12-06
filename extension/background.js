@@ -105,15 +105,25 @@ async function report(cfg, r) {
   }
   if (r.count === 1) {
     // one file: wait a little and say how it ended
-    const j = await finished(cfg, r.job.id, 30).catch(() => null);
-    if (!j) return tell(true, r.mode === "post" ? "Sent the post: Hyrust is fetching the original with its tags." : "Sent: Hyrust is still downloading it.", id);
+    // asking SauceNAO first takes a while longer
+    const j = await finished(cfg, r.job.id, r.sought ? 120 : 30).catch(() => null);
+    if (!j) {
+      if (r.sought) return tell(true, "Sent: Hyrust is still looking for the original.", id);
+      return tell(true, r.mode === "post" ? "Sent the post: Hyrust is fetching the original with its tags." : "Sent: Hyrust is still downloading it.", id);
+    }
     const item = await H.firstItem(cfg, r.job.id).catch(() => null);
     const note = item?.note || j.error || "";
     // the site would not give Hyrust the post, so it took the file shown here
-    const shown = note.endsWith("taking what the browser showed instead");
+    const shown = note.includes("taking what the browser showed instead");
+    // SauceNAO was asked: either its match was taken, or the note says why not
+    const found = note.match(/the original, found by SauceNAO: (\S+)/);
+    const why = r.sought && !found ? note.match(/SauceNAO.*$/)?.[0] || "" : "";
+    const source = (j.params?.tags || []).find((t) => t.startsWith("source:"));
+    const unfound = why ? ` No original: ${why}.` + (source ? ` Tagged ${source}.` : "") : "";
     if (j.files >= 1) {
-      if (shown) return tell(true, "Added to Hyrust as shown here: the site would not give Hyrust the post itself, so it has no post tags.", id);
-      return tell(true, r.mode === "post" ? "Added to Hyrust, with the post's tags." : "Added to Hyrust.", id);
+      if (found) return tell(true, `Added to Hyrust: the original from ${H.siteOf(found[1]) || "its own site"}, found by SauceNAO, with its tags.`, id);
+      if (shown) return tell(true, "Added to Hyrust as shown here: the site would not give Hyrust the post itself, so it has no post tags." + unfound, id);
+      return tell(true, (r.mode === "post" ? "Added to Hyrust, with the post's tags." : why ? "Added to Hyrust as shown here." : "Added to Hyrust.") + unfound, id);
     }
     if (j.failed >= 1 || String(j.state).toLowerCase() === "failed") return tell(false, "Hyrust could not download it" + (note && !shown ? `: ${note}` : "."), id);
     if (shown || note.startsWith("already in db")) return tell(true, "Already in Hyrust: skipped.", id);
