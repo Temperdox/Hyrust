@@ -393,41 +393,45 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
           onOpenSubscriptions={() => switchPage((p) => p.kind === "subscriptions", newSubscriptionsPage)}
         />
         <footer className="statusbar">
-          <span>{status}</span>
-          <span className="spacer" />
+          {/* three columns: the downloads stay in the middle whatever the
+              text on either side does */}
+          <span className="statusbar-text" title={status}>
+            {status}
+          </span>
           <Downloads onOpenSearch={openJob} />
-          <span className="spacer" />
-          <span
-            className={"live " + live}
-            title={
-              live === "live"
-                ? "connected to the daemon's event stream: changes show up as they happen"
-                : live === "offline"
-                  ? "event stream lost; reconnecting"
-                  : "connecting to the event stream"
-            }
-          >
-            {live === "live" ? "connected to Hyrust" : live === "offline" ? "disconnected" : "connecting…"}
-          </span>
-          <span
-            className={"sync " + (sync.state === "synced" ? "good" : sync.state === "loading" ? "busy" : "bad")}
-            title={
-              sync.state === "synced"
-                ? "pages and arrangements are stored in the library"
-                : sync.state === "read-only"
-                  ? "this key cannot manage pages; changes stay in this browser"
-                  : sync.state === "local"
-                    ? "pages are kept in this browser only"
-                    : "loading pages"
-            }
-          >
-            {sync.state === "synced" ? "pages synced" : sync.state === "loading" ? "pages syncing…" : "pages not synced"}
-          </span>
-          <StreamPill />
-          <span className="build" title="web build">
-            build {__BUILD_ID__}
-          </span>
-          <ThemeControls />
+          <div className="statusbar-end">
+            <span
+              className={"live " + live}
+              title={
+                live === "live"
+                  ? "connected to the daemon's event stream: changes show up as they happen"
+                  : live === "offline"
+                    ? "event stream lost; reconnecting"
+                    : "connecting to the event stream"
+              }
+            >
+              {live === "live" ? "connected to Hyrust" : live === "offline" ? "disconnected" : "connecting…"}
+            </span>
+            <span
+              className={"sync " + (sync.state === "synced" ? "good" : sync.state === "loading" ? "busy" : "bad")}
+              title={
+                sync.state === "synced"
+                  ? "pages and arrangements are stored in the library"
+                  : sync.state === "read-only"
+                    ? "this key cannot manage pages; changes stay in this browser"
+                    : sync.state === "local"
+                      ? "pages are kept in this browser only"
+                      : "loading pages"
+              }
+            >
+              {sync.state === "synced" ? "pages synced" : sync.state === "loading" ? "pages syncing…" : "pages not synced"}
+            </span>
+            <StreamPill />
+            <span className="build" title="web build">
+              build {__BUILD_ID__}
+            </span>
+            <ThemeControls />
+          </div>
         </footer>
       </div>
     </div>

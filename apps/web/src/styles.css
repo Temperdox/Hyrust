@@ -591,13 +591,36 @@ body,
 }
 
 .statusbar {
-  display: flex;
+  display: grid;
+  /* the left text may be cut short; it never moves the middle */
+  grid-template-columns: minmax(0, 1fr) auto 1fr;
   align-items: center;
   gap: 12px;
   padding: 6px 24px 10px;
   color: var(--muted);
   font-size: 12px;
   min-height: 24px;
+}
+
+.statusbar-text {
+  grid-column: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.statusbar > .downloads {
+  grid-column: 2;
+}
+
+.statusbar-end {
+  grid-column: 3;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  min-width: 0;
 }
 
 .theme-controls {
