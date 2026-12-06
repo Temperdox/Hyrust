@@ -22,6 +22,9 @@ use hyrust_store::{Store, StoreError};
 use thiserror::Error;
 
 mod dumps;
+mod inspect;
+
+pub use inspect::{FileLocations, HYDRUS_DBS, HydrusInfo, file_locations, inspect, is_hydrus_dir};
 
 #[derive(Debug, Error)]
 pub enum MigrateError {

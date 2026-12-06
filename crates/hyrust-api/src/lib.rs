@@ -15,6 +15,7 @@ mod handlers;
 pub mod hybooru;
 pub mod hydrus;
 pub mod metrics;
+pub mod setup;
 pub mod tls;
 pub mod visibility;
 
@@ -45,6 +46,9 @@ pub struct ApiConfig {
     pub hydrus_bind: Option<SocketAddr>,
     /// Mark session cookies Secure (the API is served over HTTPS).
     pub secure_cookies: bool,
+    /// Run by the desktop app (`--control-stdin`), which restarts the daemon
+    /// on another library when told to.
+    pub desktop: bool,
 }
 
 pub struct AppState {
@@ -57,6 +61,8 @@ pub struct AppState {
     pub hydrus: hydrus::HydrusState,
     /// Request counters and connection counts for `GET /status`.
     pub metrics: Arc<metrics::Metrics>,
+    /// The library import or switch in progress (`/setup`).
+    pub setup: setup::SetupState,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -311,6 +317,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/rebuild-index", post(handlers::rebuild_index))
         .nest("/hybooru", hybooru::router())
         .merge(accounts::router())
+        .merge(setup::router())
         .merge(identity::router())
         .layer(middleware::from_fn_with_state(Arc::clone(&state), metrics::count_native))
         .layer(middleware::from_fn_with_state(

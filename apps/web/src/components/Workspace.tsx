@@ -29,6 +29,7 @@ import KeysPage from "./KeysPage";
 import AccountsPage from "./AccountsPage";
 import SettingsPage from "./SettingsPage";
 import JobToasts from "./JobToasts";
+import { SetupGate } from "./LibrarySetup";
 import { DismissAllToasts, NotificationBell, NoticeSync, NoticeToasts } from "./Notifications";
 import Tooltips from "./Tooltips";
 import { toggleStreamMode, useStreamMode } from "../state/streamMode";
@@ -383,6 +384,7 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
           <NoticeToasts />
           <Tooltips />
           <JobToasts onOpenSearch={openJob} />
+          <SetupGate />
           <DismissAllToasts />
         </div>
         <footer className="statusbar">

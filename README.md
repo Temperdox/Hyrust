@@ -63,6 +63,26 @@ this computer (127.0.0.1) and needs no sign-in; set `host = "0.0.0.0"` in
 then asks for keys and accounts (the first admin key is written to
 `admin-key.txt` beside it).
 
+**Coming from Hydrus?** The first time Hyrust opens, it asks how to start:
+
+1. Close Hydrus.
+2. Choose **Import from Hydrus**, then browse to Hydrus's database folder,
+   the one holding `client.db` (on an external drive too; Hydrus folders
+   are marked).
+3. Choose where Hyrust keeps its own library: **beside the Hydrus
+   database** (everything stays together on that drive) or **on this
+   computer**.
+4. Press **import**. Tags, inbox, ratings, notes, urls, duplicates,
+   downloaders and subscriptions (paused) come along, and the counts are
+   checked against Hydrus. Hyrust then restarts on the new library.
+
+Your files are not copied: Hyrust uses Hydrus's media folders where they
+are, and Hydrus's database is only read. From then on, manage files in
+Hyrust; both programs now share the same files. If the library is on a
+drive that is not plugged in when Hyrust starts, it says so and waits
+rather than starting an empty library. **Settings > library** shows where
+everything is, and imports or opens another library later.
+
 **On a server**, use `hyrust-<version>-linux-x64-server.tar.gz` (static
 binaries, no tray) or the container below. Nothing starts by itself:
 run `hyrustd` the way your system starts services. It serves the
@@ -113,10 +133,12 @@ hyrust phash some-image.png       # Hydrus-compatible perceptual hash
 hyrust stats
 hyrust rebuild-index
 
-# import an existing Hydrus client (use a checkpointed copy, e.g. a backup);
-# subscriptions and downloader definitions come along, subscriptions paused
+# import an existing Hydrus client (close Hydrus first, or use a backup);
+# subscriptions and downloader definitions come along, subscriptions paused.
+# --adopt uses Hydrus's media folders in place, found from its database
+# (or given with --client-files)
 hyrust init
-hyrust migrate-hydrus /path/to/hydrus/db --client-files /path/to/client_files --adopt
+hyrust migrate-hydrus /path/to/hydrus/db --adopt
 hyrust migrate-hydrus /path/to/hydrus/db --client-files /path/to/client_files --update --hydrus-wins   # later, only while you still work in Hydrus
 
 # serve the API

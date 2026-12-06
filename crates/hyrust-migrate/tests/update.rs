@@ -225,3 +225,22 @@ fn downloaders_and_subscriptions_migrate_once() {
     assert_eq!(r.downloader_imports().unwrap().len(), 1, "no duplicate downloader import");
     assert!(report.notes.iter().any(|n| n.contains("already present")), "{report:?}");
 }
+
+#[test]
+fn inspect_counts_hydrus_files_and_finds_client_files() {
+    let info = hyrust_migrate::inspect(&fixture("v1")).unwrap();
+    assert_eq!(info.files, 3);
+    assert!(!info.running);
+    assert!(info.problem.is_none(), "{:?}", info.problem);
+    let l = info.locations.unwrap();
+    assert_eq!(l.files, fixture("v1").join("client_files"));
+    assert_eq!(l.thumbnails, l.files);
+    assert!(hyrust_migrate::is_hydrus_dir(&fixture("v1")));
+}
+
+#[test]
+fn inspect_follows_moved_media() {
+    let l = hyrust_migrate::file_locations(&fixture("v2")).unwrap();
+    assert_eq!(l.files, fixture("v2").join("media"));
+    assert_eq!(l.thumbnails, fixture("v2").join("thumbs"));
+}

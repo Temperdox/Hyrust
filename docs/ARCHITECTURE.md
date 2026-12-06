@@ -303,6 +303,46 @@ the management app or the booru and stops either or both. By default
 everything stays on 127.0.0.1 without sign-in. The tray uses `tray-icon` on
 all three systems (its pure-Rust `ksni` backend on Linux).
 
+Stopping a listener gives open requests three seconds and then closes what
+is left: a browser tab's event stream never ends by itself, and graceful
+shutdown alone would wait for it.
+
+### Choosing the library and importing from Hydrus
+
+A library is opened once at start, so the daemon never swaps it while
+running. The welcome screen (shown for a new, empty library) and Settings >
+library use `/setup`:
+
+- **A folder browser** over the daemon's own machine (`/setup/folders`),
+  starting from the drives on Windows or `/`, the home folder and the
+  removable-drive mount points elsewhere. Each folder is marked when it holds
+  a Hydrus database (`client.db`, `client.master.db`, `client.mappings.db`)
+  or a Hyrust library (`hyrust.redb`). The browser's own file picker cannot
+  name a folder on the daemon's machine, and the daemon may be a NAS.
+- **A look at a Hydrus folder** (`/setup/hydrus`), reading `client.db` only:
+  how many local files, whether Hydrus is running (a `client_running` file or
+  a write-ahead log with frames), and where the media is.
+  `client_files_subfolders` (newer Hydrus) or `client_files_locations`
+  (older) say where each `fNN`/`tNN` prefix lives, relative to the database
+  folder when inside it. Files or thumbnails spread over several folders are
+  refused with the Hydrus menu item that gathers them.
+- **The import** (`/setup/import-hydrus`) makes a new library at the chosen
+  root: `hyrust.toml` points `files_root` and `thumbs_root` at Hydrus's
+  folders, then `hyrust-migrate` fills the store, subscriptions paused. It
+  runs on its own thread; progress lines and the counts report are polled.
+  A failed import takes back the files it made, so the folder can be tried
+  again. The target is always a folder without a library: never the open
+  store, and never the Hydrus folder itself.
+- **Switching** (`/setup/open`, and the end of an import): under the desktop
+  app the daemon prints `library <path>`; the app saves it in `desktop.toml`
+  and restarts the daemon there, and the web app reloads when `/setup`
+  reports the new root. A server's owner restarts `hyrustd --root` by hand.
+
+The desktop app never starts a library away from the default folder that
+has no `hyrust.redb` (an external drive not plugged in): `--init` would make
+an empty library in its place. It says so instead and offers to try again
+or to use the default library.
+
 `.github/workflows/release.yml` builds on version tags: a Windows installer
 and zip, a macOS dmg (arm64 and x86_64 merged), a Linux desktop archive and
 a static Linux server archive.
@@ -539,6 +579,9 @@ daemon, through the same `Backend` trait as local mode.
 | GET, PUT `/network`; POST `/network/cookies`; DELETE `/network/cookies/{domain}` | manage cookies and headers | Routes, default route, FlareSolverr, headers, cookies (values never returned) |
 | POST `/network/routes/{name}/test`; POST `/network/solver/test` | manage cookies and headers | What the world sees from a route; FlareSolverr's version |
 | POST `/rebuild-index` | manage database | Rebuild derived indexes |
+| GET `/setup`; POST `/setup/welcomed` | manage database, owner or admin | Where the library and its files are, whether the welcome screen is due, an import's progress |
+| GET `/setup/folders?path=`, `/setup/hydrus?path=` | manage database, owner or admin | Browse the daemon's folders; look at a Hydrus database before importing |
+| POST `/setup/import-hydrus` `{db_dir, root}`; POST `/setup/open` `{root}` | manage database, owner or admin | Import a Hydrus database into a new library using its media in place; switch to (or make) a library |
 | GET, POST `/jobs`; GET, DELETE `/jobs/{id}`; GET `/jobs/{id}/items`, `/jobs/{id}/log`; POST `/jobs/{id}/pause`, `/resume`, `/cancel` | import and delete files | Background jobs (url, path and gallery imports) |
 | GET `/downloaders`; POST `/downloaders/import` `{json}` | import and delete files / manage database | Downloader definitions; import Hydrus downloader objects |
 | GET, POST `/subscriptions`; GET, PUT, DELETE `/subscriptions/{id}`; POST `/subscriptions/{id}/run`, `/pause`, `/resume` | import and delete files | Subscriptions |

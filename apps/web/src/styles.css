@@ -4763,3 +4763,252 @@ button.better.recommended:hover {
   border-color: var(--accent);
   color: var(--accent);
 }
+
+/* library setup: the welcome screen, importing from Hydrus, the folder picker */
+
+.setup-dialog {
+  width: min(680px, 94vw);
+  max-height: 92vh;
+  overflow: auto;
+}
+
+.setup-dialog p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.setup-dialog code {
+  overflow-wrap: anywhere;
+}
+
+.setup-choices {
+  display: grid;
+  gap: 8px;
+}
+
+button.setup-choice {
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+  padding: 12px 14px;
+  text-align: left;
+  border-radius: var(--radius-sm);
+  white-space: normal;
+}
+
+.setup-choice span {
+  color: var(--text-soft);
+  font-weight: 400;
+}
+
+.setup-banner {
+  position: fixed;
+  left: 50%;
+  top: 10px;
+  transform: translateX(-50%);
+  z-index: 140;
+  max-width: min(720px, 94vw);
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--text);
+  border: 1px solid var(--danger);
+  box-shadow: var(--shadow-pop);
+  line-height: 1.45;
+}
+
+.folder-picker {
+  display: grid;
+  gap: 6px;
+}
+
+.folder-path {
+  display: flex;
+  gap: 6px;
+}
+
+.folder-path input {
+  flex: 1;
+  min-width: 0;
+}
+
+.folder-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  height: 240px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--card-soft);
+}
+
+.folder-list.compact {
+  height: 96px;
+}
+
+.folder-list li {
+  padding: 0;
+}
+
+.folder-list li.muted,
+.folder-list li.error {
+  padding: 8px;
+  margin: 0;
+}
+
+button.folder {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  border-radius: 8px;
+  text-align: left;
+  font-weight: 400;
+}
+
+button.folder:hover {
+  background: var(--card-hover);
+}
+
+button.folder.wanted .folder-name {
+  font-weight: 700;
+}
+
+.folder-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-tag {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.folder-tag.hyrust {
+  background: color-mix(in srgb, var(--ns-character) 18%, var(--card));
+}
+
+.setup-check {
+  display: grid;
+  gap: 10px;
+}
+
+.setup-place {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.setup-place legend {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.setup-place label,
+.setup-understood {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.setup-place label:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.setup-place input[type="radio"] {
+  accent-color: var(--accent);
+  margin-top: 4px;
+}
+
+.setup-error {
+  margin: 0;
+}
+
+.setup-task {
+  display: grid;
+  gap: 10px;
+}
+
+.setup-report {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0;
+  font-size: 12px;
+}
+
+.setup-report th,
+.setup-report td {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.setup-report td:not(:first-child),
+.setup-report th:not(:first-child) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.setup-report tr.differs td {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.setup-where {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0 0 10px;
+}
+
+.setup-where dt {
+  color: var(--muted);
+}
+
+.setup-where dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 4px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  vertical-align: -1px;
+  animation: setup-spin 0.8s linear infinite;
+}
+
+@keyframes setup-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 3s;
+  }
+}

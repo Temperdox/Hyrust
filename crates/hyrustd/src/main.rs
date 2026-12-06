@@ -136,10 +136,16 @@ async fn controlled(state: Arc<AppState>, args: &Args, web_dir: Option<PathBuf>,
             tx,
         )]
     };
+    /// Graceful shutdown waits for open connections, and a browser tab keeps
+    /// its event stream open for good: give requests a moment to finish,
+    /// then close what is left.
     async fn stop(r: &mut Running) {
         for (task, tx) in r.drain(..) {
             let _ = tx.send(());
-            let _ = task.await;
+            let abort = task.abort_handle();
+            if tokio::time::timeout(std::time::Duration::from_secs(3), task).await.is_err() {
+                abort.abort();
+            }
         }
     }
     fn alive(r: &Running) -> bool {
@@ -299,10 +305,12 @@ async fn main() -> Result<()> {
                 )
             },
             secure_cookies: args.tls || args.tls_cert.is_some() || args.tls_key.is_some(),
+            desktop: args.control_stdin,
         },
         jobs,
         hydrus: hyrust_api::hydrus::HydrusState::new(),
         metrics: Default::default(),
+        setup: Default::default(),
     });
     let web_dir = match args.web_dir.clone() {
         Some(d) if d.join("index.html").is_file() => Some(d),

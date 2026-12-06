@@ -63,6 +63,7 @@ fn fixture(no_auth: bool) -> Fixture {
                 jobs,
                 hydrus: hyrust_api::hydrus::HydrusState::new(),
                 metrics: Default::default(),
+                setup: Default::default(),
             }
         }),
         key,
@@ -2050,4 +2051,76 @@ async fn text_is_gzipped_and_pictures_and_events_are_not() {
     let events = get("/api/v1/events").await;
     assert_eq!(events.status(), StatusCode::OK);
     assert!(events.headers().get(header::CONTENT_ENCODING).is_none(), "the event stream flows as written");
+}
+
+#[tokio::test]
+async fn a_hydrus_database_is_imported_into_a_new_library() {
+    let fx = fixture(false);
+    let enc = |p: &std::path::Path| url::form_urlencoded::byte_serialize(p.display().to_string().as_bytes()).collect::<String>();
+    // A copy of the migration fixture with its (empty) media folder, so
+    // nothing is written into the repository.
+    let tmp = tempfile::tempdir().unwrap();
+    let hydrus = tmp.path().join("Hydrus");
+    std::fs::create_dir_all(hydrus.join("client_files")).unwrap();
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../hyrust-migrate/tests/fixtures/v1");
+    for n in ["client.db", "client.master.db", "client.mappings.db"] {
+        std::fs::copy(src.join(n), hydrus.join(n)).unwrap();
+    }
+
+    let (status, _, _) = call(&fx, "GET", "/api/v1/setup", Some(&fx.read_only_key), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, json, _) = call(&fx, "GET", "/api/v1/setup", Some(&fx.key), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["file_count"], 2);
+    assert_eq!(json["needs_welcome"], false);
+    assert_eq!(json["desktop"], false);
+
+    let (status, json, _) = call(&fx, "GET", &format!("/api/v1/setup/folders?path={}", enc(tmp.path())), Some(&fx.key), None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["folders"][0]["name"], "Hydrus");
+    assert_eq!(json["folders"][0]["kind"], "hydrus");
+
+    let (status, json, _) = call(&fx, "GET", &format!("/api/v1/setup/hydrus?path={}", enc(&hydrus)), Some(&fx.key), None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["files"], 3);
+    assert!(json["problem"].is_null(), "{json}");
+    assert_eq!(json["beside_root"], hydrus.join("hyrust").display().to_string());
+
+    let root = tmp.path().join("library");
+    let body = serde_json::json!({ "db_dir": hydrus.display().to_string(), "root": root.display().to_string() });
+    let (status, json, _) = call(&fx, "POST", "/api/v1/setup/import-hydrus", Some(&fx.key), Some(body.clone())).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{json}");
+    let mut task = serde_json::Value::Null;
+    for _ in 0..200 {
+        let (_, json, _) = call(&fx, "GET", "/api/v1/setup", Some(&fx.key), None).await;
+        task = json["task"].clone();
+        if task["state"] != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(task["restarting"], false);
+    // Every count matches but the files on disk: the copy's media folder is empty.
+    let lines = task["report"].as_array().unwrap();
+    assert!(lines.iter().filter(|l| l["what"] != "live files present in client_files").all(|l| l["hydrus"] == l["hyrust"]), "{task}");
+
+    let lib = Library::open(&root).unwrap();
+    assert_eq!(lib.store.read().unwrap().file_count().unwrap(), 3);
+    assert_eq!(lib.layout().files_root(), hydrus.join("client_files"));
+    assert!(lib.config().welcomed);
+    drop(lib);
+
+    // The same folder again: it holds a library now.
+    let (status, _, _) = call(&fx, "POST", "/api/v1/setup/import-hydrus", Some(&fx.key), Some(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // The Hydrus folder itself is never made into a library.
+    let (status, _, _) = call(&fx, "POST", "/api/v1/setup/open", Some(&fx.key), Some(serde_json::json!({ "root": hydrus.display().to_string() }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // An empty folder becomes a new, empty library.
+    let other = tmp.path().join("other");
+    let (status, json, _) = call(&fx, "POST", "/api/v1/setup/open", Some(&fx.key), Some(serde_json::json!({ "root": other.display().to_string() }))).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["state"], "done");
+    assert!(Library::db_path(&other).is_file());
 }

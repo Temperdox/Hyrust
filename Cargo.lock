@@ -1862,6 +1862,7 @@ dependencies = [
  "hyrust-downloader",
  "hyrust-jobs",
  "hyrust-library",
+ "hyrust-migrate",
  "hyrust-net",
  "image",
  "jiff",

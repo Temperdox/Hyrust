@@ -19,6 +19,12 @@
 //! daemon asks for keys and accounts, and the first run writes an admin key
 //! to `admin-key.txt`.
 //!
+//! The library can live anywhere, an external drive included: the welcome
+//! screen and Settings > Library choose it, and the daemon then prints
+//! `library <path>`, which this app saves and restarts it on. A library
+//! away from the default whose drive is not plugged in is never replaced by
+//! a new empty one: the tray says so and offers to try again.
+//!
 //! Servers do not use this: run `hyrustd` directly (see the README).
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -88,14 +94,58 @@ fn load_settings(data: &Path) -> Result<Settings> {
         return toml::from_str(&text).with_context(|| format!("reading {}", path.display()));
     }
     let s = Settings::defaults(data);
+    save_settings(data, &s)?;
+    Ok(s)
+}
+
+fn save_settings(data: &Path, s: &Settings) -> Result<()> {
     let text = format!(
         "# Hyrust desktop settings. Restart Hyrust after changing them.\n\
          # host = \"127.0.0.1\" keeps everything on this computer, with no sign-in.\n\
          # host = \"0.0.0.0\" lets other devices in; then keys and accounts are needed.\n{}",
-        toml::to_string_pretty(&s)?
+        toml::to_string_pretty(s)?
     );
-    std::fs::write(&path, text)?;
-    Ok(s)
+    std::fs::write(data.join("desktop.toml"), text)?;
+    Ok(())
+}
+
+/// A library away from the default folder that is not there: an external
+/// drive not plugged in, or a folder moved. Starting the daemon on it would
+/// make a new, empty library in its place.
+fn library_missing(s: &Settings, data: &Path) -> bool {
+    s.library != Settings::defaults(data).library && !s.library.join("hyrust.redb").is_file()
+}
+
+/// Tell the user something the tray cannot show well.
+fn alert(text: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide = |s: &str| std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let (body, title) = (wide(text), wide("Hyrust"));
+        // SAFETY: both strings are NUL-terminated UTF-16 that outlive the call.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                std::ptr::null_mut(),
+                body.as_ptr(),
+                title.as_ptr(),
+                windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING,
+            );
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let quoted = text.replace('\\', "\\\\").replace('"', "\\\"");
+        let _ = Command::new("osascript").args(["-e", &format!("display alert \"Hyrust\" message \"{quoted}\"")]).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = text;
+}
+
+/// `library <path>`: the daemon wants to be restarted on another library.
+fn parse_library(line: &str) -> Option<PathBuf> {
+    let path = line.trim_end_matches(['\r', '\n']).strip_prefix("library ")?;
+    (!path.trim().is_empty()).then(|| PathBuf::from(path))
 }
 
 /// Which listeners the daemon says are up.
@@ -122,6 +172,8 @@ struct Daemon {
     child: Child,
     stdin: ChildStdin,
     up: Arc<Mutex<Option<Up>>>,
+    /// A library the daemon asked to be restarted on.
+    switch: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl Daemon {
@@ -166,11 +218,14 @@ impl Daemon {
         let stdin = child.stdin.take().context("no stdin")?;
         let stdout = child.stdout.take().context("no stdout")?;
         let up = Arc::new(Mutex::new(None));
-        let seen = Arc::clone(&up);
+        let switch = Arc::new(Mutex::new(None));
+        let (seen, asked) = (Arc::clone(&up), Arc::clone(&switch));
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
                 if let Some(u) = parse_state(&line) {
                     *seen.lock().expect("state lock") = Some(u);
+                } else if let Some(root) = parse_library(&line) {
+                    *asked.lock().expect("switch lock") = Some(root);
                 } else if line.len() == 64 && line.bytes().all(|b| b.is_ascii_hexdigit()) && !key_file.exists() {
                     // --create-key prints the new key once; keep it for the owner.
                     let _ = std::fs::write(&key_file, format!("{line}\n"));
@@ -179,7 +234,11 @@ impl Daemon {
             // stdout closed: the daemon has exited
             *seen.lock().expect("state lock") = Some(Up::default());
         });
-        Ok(Self { child, stdin, up })
+        Ok(Self { child, stdin, up, switch })
+    }
+
+    fn switch(&self) -> Option<PathBuf> {
+        self.switch.lock().expect("switch lock").take()
     }
 
     fn send(&mut self, command: &str) {
@@ -316,21 +375,28 @@ mod mac {
 fn main() -> Result<()> {
     let data = data_dir();
     std::fs::create_dir_all(&data)?;
-    let settings = load_settings(&data)?;
-    std::fs::create_dir_all(&settings.library)?;
+    let mut settings = load_settings(&data)?;
     #[cfg(target_os = "macos")]
     mac::init();
 
-    let mut daemon = Daemon::start(&settings, &data)?;
     let host = settings.local_host().to_string();
     let scheme = "http";
     let manage_url = format!("{scheme}://{host}:{}/", settings.api_port);
     let booru_url = format!("{scheme}://{host}:{}/", settings.booru_port);
+    let missing_text = |s: &Settings| {
+        format!(
+            "Hyrust's library is not at {}.\n\nIf it is on an external drive, plug the drive in, then choose \
+             \"Try again\" in the Hyrust tray menu. To start over with a library on this computer instead, \
+             choose \"Use a library on this computer\".",
+            s.library.display()
+        )
+    };
 
     let open_hyrust = MenuItem::new("Open Hyrust", true, None);
     let open_booru = MenuItem::new("Open booru", settings.booru, None);
     let toggle_booru = MenuItem::new("Stop booru", true, None);
     let toggle_hyrust = MenuItem::new("Stop Hyrust", true, None);
+    let use_local = MenuItem::new("Use a library on this computer", false, None);
     let quit = MenuItem::new("Quit (stop both)", true, None);
     let menu = Menu::new();
     menu.append_items(&[
@@ -339,10 +405,31 @@ fn main() -> Result<()> {
         &PredefinedMenuItem::separator(),
         &toggle_booru,
         &toggle_hyrust,
+        &use_local,
         &PredefinedMenuItem::separator(),
         &quit,
     ])?;
     let tray = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Hyrust: starting").with_icon(icon()).build()?;
+
+    // Start the daemon, unless the library's drive is missing: then say so
+    // and wait for "Try again" or "Use a library on this computer".
+    let start = |s: &Settings| -> Result<Option<Daemon>> {
+        if library_missing(s, &data) {
+            toggle_hyrust.set_text("Try again");
+            toggle_booru.set_enabled(false);
+            use_local.set_enabled(true);
+            let _ = tray.set_tooltip(Some("Hyrust: library drive not found"));
+            return Ok(None);
+        }
+        std::fs::create_dir_all(&s.library)?;
+        toggle_booru.set_enabled(true);
+        use_local.set_enabled(false);
+        Daemon::start(s, &data).map(Some)
+    };
+    let mut daemon = start(&settings)?;
+    if daemon.is_none() {
+        alert(&missing_text(&settings));
+    }
 
     let mut shown: Option<Up> = None;
     let mut started = Instant::now();
@@ -350,42 +437,80 @@ fn main() -> Result<()> {
     loop {
         pump(Duration::from_millis(50));
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
-            let up = daemon.up().unwrap_or_default();
+            let Some(d) = daemon.as_mut() else {
+                // No daemon: the library's drive is missing.
+                if ev.id == toggle_hyrust.id() || ev.id == open_hyrust.id() {
+                    daemon = start(&settings)?;
+                    if daemon.is_none() {
+                        alert(&missing_text(&settings));
+                    } else if ev.id == open_hyrust.id() {
+                        open_url(&manage_url);
+                    }
+                    (started, restarts, shown) = (Instant::now(), 0, None);
+                } else if ev.id == use_local.id() {
+                    settings.library = Settings::defaults(&data).library;
+                    save_settings(&data, &settings)?;
+                    daemon = start(&settings)?;
+                    (started, restarts, shown) = (Instant::now(), 0, None);
+                    open_url(&manage_url);
+                } else if ev.id == quit.id() {
+                    let _ = tray.set_visible(false);
+                    return Ok(());
+                }
+                continue;
+            };
+            let up = d.up().unwrap_or_default();
             if ev.id == open_hyrust.id() {
                 if !up.hyrust {
-                    daemon.send("start hyrust");
+                    d.send("start hyrust");
                 }
                 open_url(&manage_url);
             } else if ev.id == open_booru.id() {
                 if !up.booru {
-                    daemon.send("start booru");
+                    d.send("start booru");
                 }
                 open_url(&booru_url);
             } else if ev.id == toggle_booru.id() {
-                daemon.send(if up.booru { "stop booru" } else { "start booru" });
+                d.send(if up.booru { "stop booru" } else { "start booru" });
             } else if ev.id == toggle_hyrust.id() {
-                if !daemon.running() {
+                if !d.running() {
                     // gave up restarting it: try again now
-                    daemon = Daemon::start(&settings, &data)?;
+                    daemon = start(&settings)?;
                     (started, restarts) = (Instant::now(), 0);
                 } else {
-                    daemon.send(if up.hyrust { "stop hyrust" } else { "start hyrust" });
+                    d.send(if up.hyrust { "stop hyrust" } else { "start hyrust" });
                 }
             } else if ev.id == quit.id() {
-                drop(tray);
-                daemon.quit();
+                let _ = tray.set_visible(false);
+                if let Some(d) = daemon.take() {
+                    d.quit();
+                }
                 return Ok(());
             }
+        }
+        let Some(d) = daemon.as_mut() else { continue };
+        // The welcome screen or Settings > Library chose another library:
+        // remember it and restart the daemon there.
+        if let Some(root) = d.switch() {
+            settings.library = root;
+            save_settings(&data, &settings)?;
+            if let Some(old) = daemon.take() {
+                old.quit();
+            }
+            daemon = start(&settings)?;
+            (started, restarts, shown) = (Instant::now(), 0, None);
+            continue;
         }
         // The daemon died (a crash, or another copy holds the library):
         // start it again a few times, then leave it to the menu (its log is
         // hyrustd.log in the data folder).
-        if !daemon.running() && restarts < 3 && started.elapsed() > Duration::from_secs(5) {
-            daemon = Daemon::start(&settings, &data)?;
+        if !d.running() && restarts < 3 && started.elapsed() > Duration::from_secs(5) {
+            daemon = start(&settings)?;
             started = Instant::now();
             restarts += 1;
+            continue;
         }
-        let up = daemon.up();
+        let up = d.up();
         if up != shown && up.is_some() {
             let u = up.unwrap_or_default();
             toggle_booru.set_text(if u.booru { "Stop booru" } else { "Start booru" });
@@ -422,6 +547,23 @@ mod tests {
         let lan = Settings { host: "0.0.0.0".into(), ..s };
         assert!(!lan.loopback());
         assert_eq!(lan.local_host(), "127.0.0.1");
+    }
+
+    #[test]
+    fn library_lines() {
+        assert_eq!(parse_library("library E:\\Hydrus\\hyrust\r\n"), Some(PathBuf::from(r"E:\Hydrus\hyrust")));
+        assert_eq!(parse_library("library /Volumes/Drive/my lib"), Some(PathBuf::from("/Volumes/Drive/my lib")));
+        assert_eq!(parse_library("library "), None);
+        assert_eq!(parse_library("state hyrust=on booru=on"), None);
+    }
+
+    #[test]
+    fn a_missing_drive_is_noticed_and_the_default_library_never_is() {
+        let data = std::env::temp_dir().join(format!("hyrust-desktop-{}", std::process::id()));
+        let s = Settings::defaults(&data);
+        assert!(!library_missing(&s, &data), "the default library is made when missing");
+        let away = Settings { library: data.join("no-such-drive").join("hyrust"), ..s };
+        assert!(library_missing(&away, &data));
     }
 
     #[test]

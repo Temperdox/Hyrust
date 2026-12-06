@@ -47,7 +47,7 @@ fn fixture() -> Fixture {
     let jobs = hyrust_jobs::Runner::new(Arc::clone(&library), fetcher, 1);
     Fixture {
         _dir: dir,
-        state: Arc::new(AppState { library, config: ApiConfig { no_auth: false, ..Default::default() }, jobs, hydrus: HydrusState::new(), metrics: Default::default() }),
+        state: Arc::new(AppState { library, config: ApiConfig { no_auth: false, ..Default::default() }, jobs, hydrus: HydrusState::new(), metrics: Default::default(), setup: Default::default() }),
         key,
         search_key,
     }

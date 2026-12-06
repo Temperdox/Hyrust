@@ -245,6 +245,13 @@ def build(path, version):
     client.executemany("INSERT INTO deleted_files_1 VALUES (?, ?, ?)", deleted_my)
     client.executemany("INSERT INTO deleted_files_2 VALUES (?, ?, ?)", deleted_trash)
     client.executemany("INSERT INTO file_inbox VALUES (?)", [(x,) for x in inbox])
+    if version == 2:
+        # v2's media was moved (database > move media files): files to a
+        # folder beside the database, thumbnails elsewhere. Hydrus stores a
+        # location inside the database folder relative to it.
+        client.execute("CREATE TABLE client_files_subfolders (prefix TEXT, location TEXT, purge INTEGER_BOOLEAN, PRIMARY KEY (prefix, location))")
+        rows = [(f"f{i:02x}", "media", 0) for i in range(256)] + [(f"t{i:02x}", "thumbs", 0) for i in range(256)]
+        client.executemany("INSERT INTO client_files_subfolders VALUES (?, ?, ?)", rows)
     # species:dog is a sibling of species:cat; species:cat has the parent animal
     client.execute("INSERT INTO current_tag_siblings_3 VALUES (2, 1)")
     client.execute("INSERT INTO current_tag_parents_3 VALUES (1, 5)")

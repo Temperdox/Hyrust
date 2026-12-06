@@ -215,7 +215,8 @@ enum Cmd {
         /// Hydrus client_files directory, used to verify that files exist.
         #[arg(long)]
         client_files: Option<PathBuf>,
-        /// Point this library's file and thumbnail roots at --client-files (no copying).
+        /// Use Hydrus's media folders in place for files and thumbnails (no
+        /// copying): --client-files, or else where the Hydrus database says they are.
         #[arg(long)]
         adopt: bool,
         /// Bring an already migrated library up to date with Hydrus: new files,
@@ -1173,21 +1174,26 @@ fn migrate_hydrus(
     flags: MigrateFlags,
     batch: usize,
 ) -> Result<()> {
+    // Without --client-files, the folders Hydrus itself records.
+    let mut adopted = None;
     if adopt {
-        let Some(cf) = client_files else {
-            bail!("--adopt requires --client-files");
+        let found = match client_files {
+            Some(cf) => hyrust_migrate::FileLocations { files: cf.to_path_buf(), thumbnails: cf.to_path_buf() },
+            None => hyrust_migrate::file_locations(db_dir)?,
         };
-        if !cf.is_dir() {
-            bail!("{} is not a directory", cf.display());
+        if !found.files.is_dir() {
+            bail!("{} is not a directory", found.files.display());
         }
         LibraryConfig {
-            files_root: Some(cf.to_path_buf()),
-            thumbs_root: Some(cf.to_path_buf()),
+            files_root: Some(found.files.clone()),
+            thumbs_root: Some(found.thumbnails.clone()),
             ..LibraryConfig::load(root)?
         }
         .save(root)?;
-        println!("library now uses {} for files and thumbnails", cf.display());
+        println!("library now uses {} for files and {} for thumbnails", found.files.display(), found.thumbnails.display());
+        adopted = Some(found.files);
     }
+    let client_files = client_files.or(adopted.as_deref());
     let lib = Library::open(root)?;
     let opts = MigrateOptions {
         db_dir: db_dir.to_path_buf(),

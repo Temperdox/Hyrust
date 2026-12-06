@@ -66,6 +66,10 @@ import type { NewInvite } from "./bindings/NewInvite";
 import type { SignupOutcome } from "./bindings/SignupOutcome";
 import type { UserInfo } from "./bindings/UserInfo";
 import type { IdentitySettings } from "./bindings/IdentitySettings";
+import type { SetupStatus } from "./bindings/SetupStatus";
+import type { SetupTask } from "./bindings/SetupTask";
+import type { FolderListing } from "./bindings/FolderListing";
+import type { HydrusCheck } from "./bindings/HydrusCheck";
 
 /** What the sign-in page may know (no secrets). */
 export interface AuthConfig {
@@ -508,5 +512,27 @@ export class Client {
   }
   clearNotices() {
     return this.request<AffectedResponse>("DELETE", "/notices");
+  }
+  // Where the library lives: the welcome screen and Settings > Library.
+  setup() {
+    return this.request<SetupStatus>("GET", "/setup");
+  }
+  /** Start with the empty library: no welcome screen again. */
+  setupWelcomed() {
+    return this.request<void>("POST", "/setup/welcomed");
+  }
+  /** Folders on the daemon's machine; no path lists the drives. */
+  folders(path: string) {
+    return this.request<FolderListing>("GET", "/setup/folders", undefined, { path });
+  }
+  checkHydrus(path: string) {
+    return this.request<HydrusCheck>("GET", "/setup/hydrus", undefined, { path });
+  }
+  importHydrus(dbDir: string, root: string) {
+    return this.request<SetupTask>("POST", "/setup/import-hydrus", { db_dir: dbDir, root });
+  }
+  /** Switch to the library in a folder, making an empty one if it has none. */
+  openLibrary(root: string) {
+    return this.request<SetupTask>("POST", "/setup/open", { root });
   }
 }

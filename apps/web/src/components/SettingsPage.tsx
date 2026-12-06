@@ -10,6 +10,7 @@ import Slider from "./Slider";
 import TagPatternBox from "./TagPatternBox";
 import { cleanPatterns, setStreamMode, useStreamMode } from "../state/streamMode";
 import { formatSize } from "./tags";
+import { LibraryCard } from "./LibrarySetup";
 
 /// "8 GB", "512 MB" from a byte count (null: not set).
 function gb(bytes: bigint | number | null | undefined): string {
@@ -93,6 +94,7 @@ export default function SettingsPage({ active, onStatus }: { active: boolean; on
   return (
     <div className="settings-page">
       <div className="settings-main">
+        <LibraryCard />
         <StreamModeCard />
         <section className="card">
           <div className="card-head">

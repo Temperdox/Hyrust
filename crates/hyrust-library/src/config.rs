@@ -18,6 +18,10 @@ pub struct LibraryConfig {
     /// then `PATH`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ffmpeg: Option<PathBuf>,
+    /// The owner has been past the welcome screen (an empty library then
+    /// stays empty without asking again).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub welcomed: bool,
 }
 
 impl LibraryConfig {

@@ -1975,3 +1975,126 @@ pub struct SolverTest {
     pub elapsed_ms: u64,
     pub error: Option<String>,
 }
+
+// Library setup: the welcome screen, importing a Hydrus database, choosing
+// where the library lives.
+
+/// `GET /setup`: where the library is and whether the welcome screen is due.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SetupStatus {
+    /// A new, empty library nobody has chosen what to do with yet.
+    pub needs_welcome: bool,
+    pub root: String,
+    pub files_root: String,
+    pub thumbs_root: String,
+    /// The files folder is not there (a drive that is not plugged in).
+    pub files_missing: bool,
+    pub file_count: u64,
+    /// The desktop app runs this daemon and restarts it on another library
+    /// by itself; otherwise the owner restarts it with `--root`.
+    pub desktop: bool,
+    /// Where a library "on this computer" would go.
+    pub local_root: String,
+    pub task: Option<SetupTask>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum SetupTaskState {
+    Running,
+    Done,
+    Failed,
+}
+
+/// An import or library switch in progress, or how the last one ended.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SetupTask {
+    pub state: SetupTaskState,
+    /// The library it fills or switches to.
+    pub root: String,
+    /// Progress lines, oldest first (the last 200).
+    pub log: Vec<String>,
+    pub error: Option<String>,
+    /// Hydrus's counts against the library's, when an import finished.
+    pub report: Vec<SetupReportLine>,
+    pub notes: Vec<String>,
+    /// The daemon is restarting on `root` (desktop); when false and done,
+    /// restart it with `--root <root>` by hand.
+    pub restarting: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SetupReportLine {
+    pub what: String,
+    pub hydrus: u64,
+    pub hyrust: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum FolderKind {
+    Folder,
+    /// Holds a Hydrus client database.
+    Hydrus,
+    /// Holds a Hyrust library.
+    Hyrust,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FolderEntry {
+    pub name: String,
+    pub path: String,
+    pub kind: FolderKind,
+}
+
+/// `GET /setup/folders?path=`: the folders in a folder on the daemon's
+/// machine. Without a path: the drives (Windows) or `/` and the home folder.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FolderListing {
+    /// Empty for the list of drives.
+    pub path: String,
+    pub kind: FolderKind,
+    pub parent: Option<String>,
+    pub folders: Vec<FolderEntry>,
+}
+
+/// `GET /setup/hydrus?path=`: a Hydrus database folder, looked at before
+/// importing it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct HydrusCheck {
+    pub path: String,
+    pub files: u64,
+    pub running: bool,
+    pub files_dir: Option<String>,
+    pub thumbs_dir: Option<String>,
+    /// Why it cannot be imported as it stands.
+    pub problem: Option<String>,
+    /// Where a library "beside the Hydrus database" would go.
+    pub beside_root: String,
+}
+
+/// `POST /setup/import-hydrus`: make a library at `root` from the Hydrus
+/// database in `db_dir`, using Hydrus's media folders in place, then switch
+/// to it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ImportHydrusBody {
+    pub db_dir: String,
+    pub root: String,
+}
+
+/// `POST /setup/open`: switch to the library at `root`, making a new one
+/// there if the folder holds none.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct OpenLibraryBody {
+    pub root: String,
+}

@@ -31,6 +31,7 @@ fn daemon() -> (tempfile::TempDir, std::net::SocketAddr, String, String) {
                 jobs,
                 hydrus: hyrust_api::hydrus::HydrusState::new(),
                 metrics: Default::default(),
+                setup: Default::default(),
             });
             hyrust_api::serve(state, addr, None, Some(&tls)).await.unwrap();
         });

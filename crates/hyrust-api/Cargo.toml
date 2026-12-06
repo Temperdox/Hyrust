@@ -10,6 +10,7 @@ hyrust-core = { workspace = true }
 hyrust-api-types = { workspace = true }
 hyrust-library = { workspace = true }
 hyrust-jobs = { workspace = true }
+hyrust-migrate = { workspace = true }
 hyrust-downloader = { workspace = true }
 hyrust-net = { workspace = true }
 axum = { workspace = true }
