@@ -268,6 +268,33 @@ async fn main() -> Result<()> {
             "ffmpeg/ffprobe not found (beside hyrustd, on PATH, or `ffmpeg` in hyrust.toml): videos get no thumbnails"
         ),
     }
+    // Tell the person once, in the app: a notice that stays until dismissed.
+    // It is taken away again when a later start finds ffmpeg.
+    let told = library.notices()?.into_iter().find(|n| n.key.as_deref() == Some("ffmpeg") && n.source.is_none());
+    match (library.ffmpeg_path().is_some(), told) {
+        (false, None) => {
+            let how = if cfg!(windows) {
+                "Run `winget install Gyan.FFmpeg` in a terminal (or put ffmpeg.exe and ffprobe.exe beside hyrustd.exe), then quit Hyrust from its tray icon and start it again."
+            } else {
+                "Install ffmpeg with your package manager (or put ffmpeg and ffprobe beside hyrustd), then restart Hyrust."
+            };
+            library.add_notice(
+                hyrust_api_types::NoticeInfo {
+                    kind: hyrust_api_types::NoticeKind::Warn,
+                    title: "ffmpeg was not found: videos have no thumbnails".into(),
+                    body: Some(format!("Pictures are not affected. {how}")),
+                    ttl_ms: Some(0),
+                    key: Some("ffmpeg".into()),
+                    ..Default::default()
+                },
+                None,
+            )?;
+        }
+        (true, Some(n)) => {
+            library.delete_notice(n.id)?;
+        }
+        _ => {}
+    }
     let library = Arc::new(library);
     let net = DaemonConfig::load(&args.root)?.network;
     tracing::info!(

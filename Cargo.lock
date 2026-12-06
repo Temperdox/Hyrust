@@ -2135,6 +2135,7 @@ dependencies = [
  "anyhow",
  "clap",
  "hyrust-api",
+ "hyrust-api-types",
  "hyrust-core",
  "hyrust-jobs",
  "hyrust-library",
