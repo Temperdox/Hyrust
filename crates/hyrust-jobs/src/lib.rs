@@ -441,7 +441,7 @@ impl Runner {
     /// image urls are downloaded as they are, each with the page as its
     /// source url (and Referer), so "files from this site" still finds
     /// them when the images live on another host.
-    pub async fn create_web(&self, send: &hyrust_api_types::WebSendBody, params: &ImportJobParams) -> Result<(JobRecord, &'static str)> {
+    pub async fn create_web(&self, send: &hyrust_api_types::WebSendBody, params: &ImportJobParams) -> Result<(JobRecord, &'static str, u32)> {
         let web = |u: &Option<String>| u.as_deref().map(str::trim).filter(|u| u.starts_with("http://") || u.starts_with("https://")).map(String::from);
         let (page, link) = (web(&send.page), web(&send.link));
         let mut images: Vec<String> = Vec::new();
@@ -469,7 +469,7 @@ impl Runner {
         let host = |u: &str| hyrust_net::host_of(u).unwrap_or_else(|| "the web".into());
         if let Some((url, mode)) = parsed {
             let name = title.unwrap_or_else(|| format!("page from {}", host(&url)));
-            return Ok((self.create(JobKind::ImportUrls, &name, params, vec![url]).await?, mode));
+            return Ok((self.create(JobKind::ImportUrls, &name, params, vec![url]).await?, mode, 0));
         }
         if images.is_empty() {
             return Err(JobsError::Params(match &page {
@@ -500,11 +500,29 @@ impl Runner {
                 (u.clone(), serde_json::to_string(&post).ok())
             })
             .collect();
+        // How many are in the library already under their own url, so the
+        // sender can say so at once. (The job still runs: it adds the page
+        // and the tags to those files.)
+        let normal: Vec<String> = {
+            let set = self.downloaders.read().expect("downloader lock poisoned");
+            images.iter().map(|u| set.normalise(u)).collect()
+        };
+        let lib = Arc::clone(&self.lib);
+        let known = blocking(move || {
+            let mut n = 0u32;
+            for u in &normal {
+                if !lib.files_with_url(u)?.is_empty() {
+                    n += 1;
+                }
+            }
+            Ok(n)
+        })
+        .await?;
         let lib = Arc::clone(&self.lib);
         let params = serde_json::to_string(params).map_err(|e| JobsError::Params(e.to_string()))?;
         let rec = blocking(move || lib.create_job_with_payloads(JobKind::ImportUrls, &name, &params, &items)).await?;
         self.wake.notify_one();
-        Ok((rec, "images"))
+        Ok((rec, "images", known))
     }
 
     pub async fn pause(&self, id: u64) -> Result<JobRecord> {
@@ -1650,8 +1668,8 @@ mod tests {
             title: Some("  a post with two pictures ".into()),
             ..Default::default()
         };
-        let (job, mode) = runner.create_web(&send, &p).await.unwrap();
-        assert_eq!((mode, job.total, job.name.as_str()), ("images", 2, "a post with two pictures"));
+        let (job, mode, known) = runner.create_web(&send, &p).await.unwrap();
+        assert_eq!((mode, job.total, job.name.as_str(), known), ("images", 2, "a post with two pictures", 0));
         let done = wait_final(&lib, job.id).await;
         assert_eq!((done.state, done.files), (JobState::Done, 2), "{done:?}");
         let found = lib.search_bitmap(&[format!("system:job={}", job.id)], None, None).unwrap();
@@ -1661,7 +1679,8 @@ mod tests {
             assert!(urls.contains(&page), "{urls:?}");
         }
         // Sent again: both known by their own urls.
-        let (again, _) = runner.create_web(&send, &p).await.unwrap();
+        let (again, _, known) = runner.create_web(&send, &p).await.unwrap();
+        assert_eq!(known, 2, "known at once, before anything is downloaded");
         let again = wait_final(&lib, again.id).await;
         assert_eq!((again.files, again.skipped), (0, 2), "{again:?}");
 
@@ -1672,14 +1691,14 @@ mod tests {
             images: vec![format!("{base}/data/9.png")],
             ..Default::default()
         };
-        let (job, mode) = runner.create_web(&one, &p).await.unwrap();
+        let (job, mode, _) = runner.create_web(&one, &p).await.unwrap();
         assert_eq!(mode, "post");
         assert_eq!(lib.job_item(job.id, 0).unwrap().unwrap().source, "https://fake.test/posts/1");
         // One image on a listing, in no link: only that image, never the listing.
-        let (_, mode) = runner.create_web(&WebSendBody { link: None, ..one.clone() }, &p).await.unwrap();
+        let (_, mode, _) = runner.create_web(&WebSendBody { link: None, ..one.clone() }, &p).await.unwrap();
         assert_eq!(mode, "images");
         // The listing itself, sent whole: the downloader walks it.
-        let (_, mode) = runner.create_web(&WebSendBody { link: None, images: Vec::new(), whole_page: true, ..one }, &p).await.unwrap();
+        let (_, mode, _) = runner.create_web(&WebSendBody { link: None, images: Vec::new(), whole_page: true, ..one }, &p).await.unwrap();
         assert_eq!(mode, "gallery");
         // Nothing a download could start from.
         let none = WebSendBody { page: Some(page), whole_page: true, ..Default::default() };

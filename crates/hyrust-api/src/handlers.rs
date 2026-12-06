@@ -821,8 +821,8 @@ pub async fn import_web(
 ) -> ApiResult<Json<hyrust_api_types::WebSendResponse>> {
     caller.require(Permission::ImportAndDeleteFiles)?;
     let params = ImportJobParams { tags: body.tags.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(), ..Default::default() };
-    let (rec, mode) = state.jobs.create_web(&body, &params).await?;
-    Ok(Json(hyrust_api_types::WebSendResponse { count: rec.total, job: job_info(&rec), mode: mode.to_string() }))
+    let (rec, mode, known) = state.jobs.create_web(&body, &params).await?;
+    Ok(Json(hyrust_api_types::WebSendResponse { count: rec.total, job: job_info(&rec), mode: mode.to_string(), known }))
 }
 
 /// Import files from paths the daemon can see. Directories are recursed.

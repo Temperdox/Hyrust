@@ -67,17 +67,60 @@ chrome.runtime.onInstalled.addListener(makeMenus);
 chrome.runtime.onStartup.addListener(makeMenus);
 
 // Say how a send went: a notification, a mark on the icon, and a line the
-// popup shows.
-async function tell(ok, text) {
+// popup shows. The same `id` replaces the earlier notification.
+async function tell(ok, text, id) {
   await chrome.storage.local.set({ last_web: { ok, text, at: Date.now() } });
   try {
     chrome.action.setBadgeBackgroundColor({ color: ok ? "#2f9e62" : "#d6336c" });
     chrome.action.setBadgeText({ text: ok ? "✓" : "!" });
     setTimeout(() => chrome.action.setBadgeText({ text: "" }), 6000);
-    chrome.notifications.create("hyrust-" + Date.now(), { type: "basic", iconUrl: "icon.png", title: ok ? "Hyrust" : "Hyrust: not sent", message: text });
+    chrome.notifications.create(id || "hyrust-" + Date.now(), { type: "basic", iconUrl: "icon.png", title: ok ? "Hyrust" : "Hyrust: not sent", message: text });
   } catch {
     // the line in the popup is still there
   }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const plural = (n, one, many) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
+
+// Wait for a job to end, for at most `secs`. Null if it has not by then.
+async function finished(cfg, id, secs) {
+  const until = Date.now() + secs * 1000;
+  while (Date.now() < until) {
+    await sleep(1500);
+    await chrome.runtime.getPlatformInfo(); // keeps a service worker awake while it waits
+    const j = await H.job(cfg, id);
+    if (["done", "failed", "cancelled", "canceled"].includes(String(j.state).toLowerCase())) return j;
+  }
+  return null;
+}
+
+// Tell what became of a send: at once when Hyrust already knows the
+// answer, otherwise when its download is done.
+async function report(cfg, r) {
+  const id = "hyrust-job-" + r.job.id;
+  if (r.mode === "gallery") return tell(true, "Sent the page: Hyrust's downloader goes through it.", id);
+  if (r.mode === "images" && r.known >= r.count) {
+    return tell(true, r.count === 1 ? "Already in Hyrust: skipped." : `All ${r.count} are already in Hyrust: skipped.`, id);
+  }
+  if (r.count === 1) {
+    // one file: wait a little and say how it ended
+    const j = await finished(cfg, r.job.id, 30).catch(() => null);
+    if (!j) return tell(true, r.mode === "post" ? "Sent the post: Hyrust is fetching the original with its tags." : "Sent: Hyrust is still downloading it.", id);
+    if (j.files >= 1) return tell(true, r.mode === "post" ? "Added to Hyrust, with the post's tags." : "Added to Hyrust.", id);
+    const item = await H.firstItem(cfg, r.job.id).catch(() => null);
+    const note = item?.note || j.error || "";
+    if (j.failed >= 1 || String(j.state).toLowerCase() === "failed") return tell(false, "Hyrust could not download it" + (note ? `: ${note}` : "."), id);
+    if (note.startsWith("already in db")) return tell(true, "Already in Hyrust: skipped.", id);
+    return tell(true, "Skipped" + (note ? `: ${note}` : "."), id);
+  }
+  await tell(true, `Sent ${r.count} files to Hyrust` + (r.known ? ` (${r.known} already there).` : "."), id);
+  const j = await finished(cfg, r.job.id, 240).catch(() => null);
+  if (!j) return;
+  const parts = [plural(j.files, "new file", "new files")];
+  if (j.skipped) parts.push(`${j.skipped} already in Hyrust: skipped`);
+  if (j.failed) parts.push(`${j.failed} failed`);
+  return tell(j.failed === 0, parts.join(", ") + ".", id);
 }
 
 async function clicked(info, tab) {
@@ -101,7 +144,7 @@ async function clicked(info, tab) {
     } else {
       return;
     }
-    await tell(true, await H.sendWeb(cfg, body));
+    await report(cfg, await H.sendWeb(cfg, body));
   } catch (e) {
     await tell(false, message(e));
   }

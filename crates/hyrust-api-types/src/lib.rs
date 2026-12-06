@@ -1570,6 +1570,11 @@ pub struct WebSendResponse {
     pub mode: String,
     /// How many items the job starts with.
     pub count: u32,
+    /// Of those, how many are in the library already under the same url
+    /// (`images` mode). Others may still turn out to be known files once
+    /// downloaded; the job's `skipped` says so when it is done.
+    #[serde(default)]
+    pub known: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

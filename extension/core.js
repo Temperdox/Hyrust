@@ -232,16 +232,22 @@
   }
 
   // Send an image, a link or a page to Hyrust, which chooses how to fetch
-  // it. Returns a sentence saying what it did.
+  // it. Returns its answer: { mode, count, known, job }.
   async function sendWeb(cfg, body) {
     const problem = validate(cfg, false);
     if (problem) throw new Error(problem + " (click the Hyrust companion icon)");
     body.images = (body.images || []).map(bestImage).filter(Boolean);
     body.tags = tagList(cfg.send_tags);
-    const r = await call(cfg, "/import/web", { method: "POST", body: JSON.stringify(body) });
-    if (r.mode === "post") return "Sent the post: Hyrust's downloader gets the original file with its tags.";
-    if (r.mode === "gallery") return "Sent the page: Hyrust's downloader goes through it.";
-    return r.count === 1 ? "Sent 1 file to Hyrust." : `Sent ${r.count} files to Hyrust.`;
+    return call(cfg, "/import/web", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  // A job as it stands, and (for a job of one item) that item's note.
+  async function job(cfg, id) {
+    return call(cfg, `/jobs/${id}`);
+  }
+  async function firstItem(cfg, id) {
+    const r = await call(cfg, `/jobs/${id}/items?limit=1`);
+    return (r.items || r)[0] || null;
   }
 
   async function schedule(cfg) {
@@ -249,5 +255,5 @@
     if (cfg.every_hours > 0) chrome.alarms.create("hyrust-send", { periodInMinutes: cfg.every_hours * 60 });
   }
 
-  root.Hyrust = { DEFAULTS, settings, domainList, siteOf, serverOrigin, neededOrigins, validate, collect, test, send, schedule, tagList, bestImage, collectImages, sendWeb, serverBase };
+  root.Hyrust = { DEFAULTS, settings, domainList, siteOf, serverOrigin, neededOrigins, validate, collect, test, send, schedule, tagList, bestImage, collectImages, sendWeb, job, firstItem, serverBase };
 })(globalThis);

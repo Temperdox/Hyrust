@@ -86,7 +86,10 @@ question; the send still happens. Open the popup again to see the result.
   a file.
 
 Hyrust downloads at its usual careful pace and skips what it already has.
-A notification says what was sent; the popup shows the last result. Tags
+A notification says how it ended: "Added to Hyrust", "Already in Hyrust:
+skipped" (known by its address at once, or by its content once
+downloaded), or why it could not be downloaded; for a page, how many were
+new, skipped and failed. The popup shows the last result. Tags
 entered in the popup ("tags for what you send") are added to every file
 sent this way. A picture the page draws itself (a `blob:` or `data:`
 address) has no address to download from and cannot be sent.
