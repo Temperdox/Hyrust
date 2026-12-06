@@ -1163,13 +1163,21 @@ async fn accounts_sign_up_sign_in_and_roles_over_the_api() {
         call(&fx, "POST", "/api/v1/auth/claim-owner", admin_key, Some(json!({"name": "boss2", "password": "correct horse"}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // sign-up without a code waits; signing in is refused until approved
+    // sign-up without a code waits: the account is unverified. It can sign
+    // in, and like a guest it browses the booru and nothing else.
     let (status, out, _) = call(&fx, "POST", "/api/v1/auth/signup", None, Some(json!({"name": "newbie", "password": "password1"}))).await;
     assert_eq!(status, StatusCode::OK, "{out}");
-    assert_eq!(out["pending"], true);
+    assert_eq!((out["pending"].clone(), out["user"]["role"].clone()), (json!(true), json!("unverified")));
     let newbie = out["user"]["id"].as_u64().unwrap();
-    let (status, _, _) = call(&fx, "POST", "/api/v1/auth/login", None, Some(json!({"name": "newbie", "password": "password1"}))).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, login, _) = call(&fx, "POST", "/api/v1/auth/login", None, Some(json!({"name": "newbie", "password": "password1"}))).await;
+    assert_eq!(status, StatusCode::OK, "{login}");
+    let as_newbie = [("cookie", format!("hyrust_session={}", login["token"].as_str().unwrap()))];
+    let (_, me, _) = call_with(&fx, "GET", "/api/v1/auth/me", &as_newbie, None).await;
+    assert_eq!((me["kind"].clone(), me["role"].clone()), (json!("session"), json!("unverified")));
+    let (status, _, _) = call_with(&fx, "GET", "/api/v1/stats", &as_newbie, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "the management API is not for the unverified");
+    let (status, _, _) = call_with(&fx, "GET", "/api/v1/hybooru/api/post?pageSize=1", &as_newbie, None).await;
+    assert_eq!(status, StatusCode::OK, "guests may browse here, so may the unverified");
 
     // the owner signs in: a token and a cookie
     let (status, login, headers) =
@@ -1186,8 +1194,10 @@ async fn accounts_sign_up_sign_in_and_roles_over_the_api() {
     assert_eq!(status, StatusCode::OK);
 
     // the owner approves, makes an invite, and makes an admin
-    let (status, _, _) = call_with(&fx, "POST", &format!("/api/v1/users/{newbie}/approve"), &as_owner, None).await;
-    assert_eq!(status, StatusCode::OK);
+    let (status, approved, _) = call_with(&fx, "POST", &format!("/api/v1/users/{newbie}/approve"), &as_owner, None).await;
+    assert_eq!((status, approved["role"].clone()), (StatusCode::OK, json!("user")));
+    let (status, _, _) = call_with(&fx, "GET", "/api/v1/stats", &as_newbie, None).await;
+    assert_eq!(status, StatusCode::OK, "approved: a user, in the same session");
     let (_, inv, _) = call_with(&fx, "POST", "/api/v1/invites", &as_owner, Some(json!({"max_uses": 1, "note": "one friend"}))).await;
     let code = inv["code"].as_str().unwrap().to_string();
     let (_, out, _) =

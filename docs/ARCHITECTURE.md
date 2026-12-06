@@ -172,15 +172,18 @@ app, the booru, agents and Hydrus tools, goes through its APIs:
 
 ## Accounts, roles and content rules
 
-People have accounts with one of five roles, ordered: guest (anyone not
-signed in), user, moderator, admin and a single owner.
+People have one of six roles, ordered: guest (anyone not signed in),
+unverified (an account nobody has approved yet: it can sign in and has a
+profile, and otherwise sees what a guest sees, in the booru only), user,
+moderator, admin and a single owner.
 
 - Passwords are Argon2id. Signing in gives a random session token (`hys_`
   prefix) stored as a hash, sent as a header or the `hyrust_session` cookie,
   so signing out and disabling an account take effect at once.
-- **Sign-up** only ever creates users. Approval and invite codes are
-  separate switches: with both on, a valid code gets someone in at once and
-  no code waits for a moderator. Invites carry a use limit and an expiry.
+- **Sign-up** creates a user, or with approval on an unverified account
+  that a moderator approves (it becomes a user) or turns down (it is
+  removed). Approval and invite codes are separate switches: with both
+  on, a valid code makes a user at once and no code waits for a moderator. Invites carry a use limit and an expiry.
 - **Who may do what:** moderators approve sign-ups; admins move users to and
   from moderator, disable or remove them and make invites; the owner can
   also make admins and pass ownership on.

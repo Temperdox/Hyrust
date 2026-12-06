@@ -61,7 +61,7 @@ impl Library {
             let applies = match &r.scope {
                 RuleScope::Users => !role.is_staff(),
                 RuleScope::NonAdmins => !role.at_least(Role::Admin),
-                RuleScope::Guests => role == Role::Guest,
+                RuleScope::Guests => role.is_guest_like(),
                 RuleScope::Keys { prefixes } => {
                     key_prefix.is_some_and(|p| prefixes.iter().any(|x| x.eq_ignore_ascii_case(p)))
                 }

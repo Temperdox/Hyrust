@@ -101,11 +101,11 @@ pub enum LibraryError {
 
 pub type Result<T> = std::result::Result<T, LibraryError>;
 
-/// A key's holder is an admin, moderator or user; guests and the owner are
-/// people, not keys.
+/// A key's holder is an admin, moderator or user; guests, the unverified
+/// and the owner are people, not keys.
 fn key_role(role: hyrust_core::Role) -> Result<()> {
     match role {
-        hyrust_core::Role::Guest | hyrust_core::Role::Owner => {
+        hyrust_core::Role::Guest | hyrust_core::Role::Unverified | hyrust_core::Role::Owner => {
             Err(LibraryError::Invalid("a key's role is admin, moderator or user".into()))
         }
         _ => Ok(()),

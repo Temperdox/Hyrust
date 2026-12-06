@@ -4,9 +4,11 @@
  * Someone's standing: a key holder's or an account's. Permissions say
  * what a key may do; the role says which content rules apply and, for
  * accounts, what they may manage. From least to most: guest (not signed
- * in), user, moderator, admin, owner (one per library).
+ * in), unverified (has an account nobody has approved yet: sees what a
+ * guest sees, and has a profile of their own), user, moderator, admin,
+ * owner (one per library).
  *
  * Stored by variant position (postcard), so new roles go at the end;
  * order them with `rank`, never by declaration.
  */
-export type Role = "admin" | "moderator" | "user" | "guest" | "owner";
+export type Role = "admin" | "moderator" | "user" | "guest" | "owner" | "unverified";

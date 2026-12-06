@@ -102,7 +102,7 @@ impl Library {
             if src.name.is_empty() || src.key_prefix.len() < 8 {
                 return Err(LibraryError::Invalid("a sync source needs a name and its key's 8-character prefix".into()));
             }
-            if src.max_role.at_least(Role::Owner) || src.max_role == Role::Guest {
+            if src.max_role.at_least(Role::Owner) || src.max_role.is_guest_like() {
                 src.max_role = Role::Admin;
             }
         }
@@ -125,7 +125,7 @@ impl Library {
         role: Role,
         permissions: Option<Vec<Permission>>,
     ) -> Result<(u32, UserRecord)> {
-        let role = if role.at_least(Role::Owner) { Role::Admin } else if role == Role::Guest { Role::User } else { role };
+        let role = if role.at_least(Role::Owner) { Role::Admin } else if role.is_guest_like() { Role::User } else { role };
         let name = clean_name(name_hint);
         let mut w = self.store.write()?;
         let existing = self
@@ -189,7 +189,7 @@ impl Library {
         let mut kept: Vec<String> = Vec::new();
         for u in &req.users {
             let role = if u.role.rank() > cap.rank() { cap } else { u.role };
-            if role == Role::Guest || role == Role::Owner {
+            if role.is_guest_like() || role == Role::Owner {
                 report.skipped.push(format!("{}: guest and owner are not synced roles", u.name));
                 continue;
             }

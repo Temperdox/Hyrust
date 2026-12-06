@@ -352,7 +352,7 @@ enum UserCmd {
         #[arg(long, default_value = "user")]
         role: String,
     },
-    /// Change an account's role (admin, moderator or user).
+    /// Change an account's role (admin, moderator, user or unverified).
     Role { name: String, role: String },
     /// Set a new password; the account's sessions end.
     Password { name: String },

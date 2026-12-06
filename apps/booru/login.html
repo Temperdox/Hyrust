@@ -93,8 +93,8 @@ $('#f-up').onsubmit=async e=>{e.preventDefault();say();
   if(password!==$('#up-pass2').value){say('#err','the passwords differ');return;}
   const b=$('#up-go');b.disabled=true;
   try{const out=await post('/auth/signup',{name,password,invite:invite||undefined});
-    if(out.pending){say('#ok','Thanks, '+out.user.name+'. Your account is waiting for a moderator to approve it; sign in once it is.');$('#f-up').reset();}
-    else{await post('/auth/login',{name,password});location.href=back;}}
+    /* waiting for approval: the account is unverified, and signed in all the same */
+    await post('/auth/login',{name,password});location.href=back;}
   catch(err){say('#err',err.message);}finally{b.disabled=false;}};
 
 fetch('/auth/config').then(r=>r.json()).then(c=>{

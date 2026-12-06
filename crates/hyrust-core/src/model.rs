@@ -329,7 +329,9 @@ pub struct AccessKeyRecord {
 /// Someone's standing: a key holder's or an account's. Permissions say
 /// what a key may do; the role says which content rules apply and, for
 /// accounts, what they may manage. From least to most: guest (not signed
-/// in), user, moderator, admin, owner (one per library).
+/// in), unverified (has an account nobody has approved yet: sees what a
+/// guest sees, and has a profile of their own), user, moderator, admin,
+/// owner (one per library).
 ///
 /// Stored by variant position (postcard), so new roles go at the end;
 /// order them with `rank`, never by declaration.
@@ -343,6 +345,7 @@ pub enum Role {
     User,
     Guest,
     Owner,
+    Unverified,
 }
 
 impl Role {
@@ -352,6 +355,7 @@ impl Role {
             "admin" | "administrator" => Some(Role::Admin),
             "moderator" | "mod" => Some(Role::Moderator),
             "user" => Some(Role::User),
+            "unverified" => Some(Role::Unverified),
             "guest" => Some(Role::Guest),
             _ => None,
         }
@@ -363,19 +367,26 @@ impl Role {
             Role::Admin => "admin",
             Role::Moderator => "moderator",
             Role::User => "user",
+            Role::Unverified => "unverified",
             Role::Guest => "guest",
         }
     }
 
-    /// Guest 0, user 1, moderator 2, admin 3, owner 4.
+    /// Guest 0, unverified 1, user 2, moderator 3, admin 4, owner 5.
     pub fn rank(self) -> u8 {
         match self {
             Role::Guest => 0,
-            Role::User => 1,
-            Role::Moderator => 2,
-            Role::Admin => 3,
-            Role::Owner => 4,
+            Role::Unverified => 1,
+            Role::User => 2,
+            Role::Moderator => 3,
+            Role::Admin => 4,
+            Role::Owner => 5,
         }
+    }
+
+    /// A guest or an unverified account: sees what guests may see.
+    pub fn is_guest_like(self) -> bool {
+        !self.at_least(Role::User)
     }
 
     pub fn at_least(self, other: Role) -> bool {

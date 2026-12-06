@@ -10,8 +10,10 @@
 //!   or moderators admins, and passes ownership on.
 //!
 //! Sign-up follows the owner's settings: open (anyone becomes a user at
-//! once), approval (the account waits for a moderator), invite codes (a
-//! valid code skips approval). Approval and invites can both be on, so a
+//! once), approval (the account is made at once but unverified: it can
+//! sign in and has a profile, sees only what a guest may, and becomes a
+//! user when a moderator approves it), invite codes (a valid code skips
+//! approval). Approval and invites can both be on, so a
 //! code gets you in at once and without one you wait.
 //!
 //! Sessions are random tokens (`hys_` + 64 hex); only their SHA-256 is
@@ -37,7 +39,7 @@ const SEEN_SLACK_MS: u64 = 10 * 60 * 1000;
 pub fn role_permissions(role: Role) -> Vec<Permission> {
     use Permission::*;
     match role {
-        Role::Guest | Role::User => vec![SearchForAndFetchFiles],
+        Role::Guest | Role::Unverified | Role::User => vec![SearchForAndFetchFiles],
         Role::Moderator => vec![
             SearchForAndFetchFiles,
             EditFileTags,
@@ -158,6 +160,11 @@ fn invite_info(code: &str, i: &InviteRecord, now: u64) -> InviteInfo {
         note: i.note.clone(),
         usable: invite_usable(i, now),
     }
+}
+
+/// Is this account waiting for a moderator's approval?
+pub fn waiting(u: &UserRecord) -> bool {
+    u.status == UserStatus::Pending || (u.role == Role::Unverified && u.status == UserStatus::Active)
 }
 
 fn invite_usable(i: &InviteRecord, now: u64) -> bool {
@@ -282,28 +289,29 @@ impl Library {
         valid_password(password)?;
         let code = invite.map(|c| c.trim().to_ascii_uppercase()).filter(|c| !c.is_empty());
         let now = now_ms();
-        let status = match &code {
+        // Waiting for approval: the account exists and can sign in, unverified.
+        let role = match &code {
             Some(c) => {
                 if !settings.signup_invites {
                     return Err(invalid("invite codes are turned off here"));
                 }
                 let r = self.store.read()?;
                 match r.invite(c)? {
-                    Some(i) if invite_usable(&i, now) => UserStatus::Active,
+                    Some(i) if invite_usable(&i, now) => Role::User,
                     Some(_) => return Err(invalid("that invite code has expired or is used up")),
                     None => return Err(invalid("that invite code is not valid")),
                 }
             }
-            None if settings.signup_open => UserStatus::Active,
-            None if settings.signup_approval => UserStatus::Pending,
+            None if settings.signup_open => Role::User,
+            None if settings.signup_approval => Role::Unverified,
             None if settings.signup_invites => return Err(invalid("signing up here needs an invite code")),
             None => return Err(invalid("sign-up is closed")),
         };
         let rec = UserRecord {
             name,
             password_hash: Some(hash_password(password)?),
-            role: Role::User,
-            status,
+            role,
+            status: UserStatus::Active,
             source: UserSource::Local,
             created_ms: now,
             last_login_ms: None,
@@ -328,7 +336,7 @@ impl Library {
         w.put_user(id, &rec)?;
         w.commit()?;
         self.emit(Change::AccountsChanged);
-        Ok(SignupOutcome { user: user_info(id, &rec), pending: status == UserStatus::Pending })
+        Ok(SignupOutcome { user: user_info(id, &rec), pending: role == Role::Unverified })
     }
 
     /// Check a name and password. Returns a new session token and who it is.
@@ -394,7 +402,8 @@ impl Library {
             w.put_session(&h, &SessionRecord { last_seen_ms: now, ..s.clone() })?;
             w.commit()?;
         }
-        let permissions = effective_permissions(&u);
+        // Unverified: what a guest may, so nothing where guests may not browse.
+        let permissions = if u.role == Role::Unverified && !self.account_settings()?.guest_browse { Vec::new() } else { effective_permissions(&u) };
         Ok(Some(SessionUser { id: s.user_id, name: u.name, role: u.role, permissions }))
     }
 
@@ -443,7 +452,7 @@ impl Library {
     pub fn set_user_role(&self, actor: &Actor, id: u32, role: Role) -> Result<UserInfo> {
         let mut u = self.store.read()?.user(id)?.ok_or_else(|| invalid(format!("no account {id}")))?;
         if matches!(role, Role::Guest | Role::Owner) {
-            return Err(invalid("an account is a user, moderator or admin; ownership is passed on separately"));
+            return Err(invalid("an account is unverified, a user, a moderator or an admin; ownership is passed on separately"));
         }
         if !Self::may_manage(actor, u.role) {
             return Err(forbidden(format!("a {} cannot change a {}'s role", actor.role.name(), u.role.name())));
@@ -462,16 +471,22 @@ impl Library {
         Ok(user_info(id, &u))
     }
 
-    /// Approve a pending sign-up (moderators and above).
+    /// Approve a sign-up that is waiting (moderators and above): the
+    /// unverified account becomes a user. (`Pending` is how such accounts
+    /// were kept before there was an unverified role.)
     pub fn approve_user(&self, actor: &Actor, id: u32) -> Result<UserInfo> {
         if !actor.role.at_least(Role::Moderator) {
             return Err(forbidden("approving sign-ups needs a moderator or above"));
         }
         let mut u = self.store.read()?.user(id)?.ok_or_else(|| invalid(format!("no account {id}")))?;
-        if u.status != UserStatus::Pending {
+        if !waiting(&u) {
             return Err(invalid("that account is not waiting for approval"));
         }
+        if !matches!(u.source, UserSource::Local) {
+            return Err(invalid("this account's role comes from another service; change it there"));
+        }
         u.status = UserStatus::Active;
+        u.role = Role::User;
         let mut w = self.store.write()?;
         w.put_user(id, &u)?;
         w.commit()?;
@@ -485,7 +500,7 @@ impl Library {
             return Err(forbidden("turning sign-ups down needs a moderator or above"));
         }
         let u = self.store.read()?.user(id)?.ok_or_else(|| invalid(format!("no account {id}")))?;
-        if u.status != UserStatus::Pending {
+        if !waiting(&u) {
             return Err(invalid("that account is not waiting for approval"));
         }
         let mut w = self.store.write()?;
@@ -693,16 +708,31 @@ mod tests {
         let s = lib.account_settings().unwrap();
         assert!(s.guest_browse && s.signup_approval && s.signup_invites && !s.signup_open, "defaults");
 
-        // no code: waits for approval, cannot sign in yet
+        // no code: waits for approval as an unverified account, which can
+        // sign in and may do what a guest may
         let out = lib.sign_up("newbie", "password1", None).unwrap();
         assert!(out.pending);
-        assert_eq!(out.user.role, Role::User);
-        assert!(matches!(lib.log_in("newbie", "password1"), Err(LibraryError::Forbidden(_))));
-        assert!(lib.approve_user(&actor(Role::User), out.user.id).is_err(), "users do not approve");
-        lib.approve_user(&actor(Role::Moderator), out.user.id).unwrap();
+        assert_eq!(out.user.role, Role::Unverified);
         let (token, who) = lib.log_in("newbie", "password1").unwrap();
         assert!(token.starts_with(TOKEN_PREFIX));
-        assert_eq!(lib.session_user(&token).unwrap().unwrap().id, who.id);
+        let session = lib.session_user(&token).unwrap().unwrap();
+        assert_eq!((session.id, session.role, session.permissions.clone()), (who.id, Role::Unverified, role_permissions(Role::Guest)));
+        // where guests may not browse, neither may the unverified
+        let owner = Actor::local();
+        lib.set_account_settings(&owner, AccountSettings { guest_browse: false, ..s.clone() }).unwrap();
+        assert!(lib.session_user(&token).unwrap().unwrap().permissions.is_empty());
+        lib.set_account_settings(&owner, s.clone()).unwrap();
+        assert!(lib.approve_user(&actor(Role::User), out.user.id).is_err(), "users do not approve");
+        assert_eq!(lib.approve_user(&actor(Role::Moderator), out.user.id).unwrap().role, Role::User);
+        assert_eq!(lib.session_user(&token).unwrap().unwrap().role, Role::User, "the same session, now a user");
+        assert!(lib.approve_user(&actor(Role::Moderator), out.user.id).is_err(), "not waiting any more");
+        // an admin can send a user back to unverified, to be approved again
+        lib.set_user_role(&actor(Role::Admin), out.user.id, Role::Unverified).unwrap();
+        lib.approve_user(&actor(Role::Moderator), out.user.id).unwrap();
+        // turning an unverified account down removes it
+        let other = lib.sign_up("passerby", "password1", None).unwrap();
+        lib.reject_user(&actor(Role::Moderator), other.user.id).unwrap();
+        assert!(lib.log_in("passerby", "password1").is_err());
 
         // a code with two uses skips approval twice, then is used up
         let inv = lib

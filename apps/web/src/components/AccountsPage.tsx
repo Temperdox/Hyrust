@@ -14,13 +14,13 @@ import IdentityCard from "./IdentityCard";
 /// an admin makes users moderators, removes them and hands out invite
 /// codes; the owner does that to admins too and makes admins.
 
-const RANK: Record<Role, number> = { guest: 0, user: 1, moderator: 2, admin: 3, owner: 4 };
+const RANK: Record<Role, number> = { guest: 0, unverified: 1, user: 2, moderator: 3, admin: 4, owner: 5 };
 const at = (r: Role | undefined, min: Role) => r !== undefined && RANK[r] >= RANK[min];
 
 /// The roles `me` may give an account that has `target` now.
 function assignable(me: Role | undefined, target: Role): Role[] {
-  if (me === "owner" && target !== "owner") return ["user", "moderator", "admin"];
-  if (me === "admin" && RANK[target] < RANK.admin) return ["user", "moderator"];
+  if (me === "owner" && target !== "owner") return ["unverified", "user", "moderator", "admin"];
+  if (me === "admin" && RANK[target] < RANK.admin) return ["unverified", "user", "moderator"];
   return [];
 }
 
@@ -61,8 +61,10 @@ export default function AccountsPage({ onStatus }: { onStatus: (s: string) => vo
       },
     });
 
-  const pending = (users.data ?? []).filter((u) => u.status === "pending");
-  const others = (users.data ?? []).filter((u) => u.status !== "pending");
+  // Waiting for approval: unverified accounts ("pending" is how they were kept before that role).
+  const waiting = (u: { status: string; role: Role }) => u.status === "pending" || (u.role === "unverified" && u.status === "active");
+  const pending = (users.data ?? []).filter(waiting);
+  const others = (users.data ?? []).filter((u) => !waiting(u));
 
   return (
     <div className="keys-page accounts-page">

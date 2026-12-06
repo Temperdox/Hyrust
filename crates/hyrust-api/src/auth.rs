@@ -244,6 +244,11 @@ pub async fn authenticate(
         ));
     };
     let mut caller = caller;
+    // Like a guest, an unverified account browses the booru and never the
+    // rest of the API (its own account routes ask for no permission).
+    if caller.role == Role::Unverified && !booru {
+        caller.permissions.clear();
+    }
     caller.client = req.headers().get("hyrust-client").and_then(|v| v.to_str().ok()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     req.extensions_mut().insert(caller);
     Ok(next.run(req).await)
