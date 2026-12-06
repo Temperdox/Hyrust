@@ -482,10 +482,17 @@ body,
 /* The title sits flush left in a box as wide as the search panel below it,
    so the tab strip starts in line with the thumbnail container and never
    shifts when a page with a longer or shorter name becomes active. */
+/* It is drawn as a rounded box, like the cards under it. */
 .topbar h1 {
   margin: 0;
   flex: none;
+  box-sizing: border-box;
   width: 420px;
+  padding: 8px 18px 9px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
   text-align: left;
   font-size: 26px;
   font-weight: 800;
@@ -515,23 +522,30 @@ body,
   font-weight: 700;
 }
 
-/* tabs: underlined text tabs */
+/* tabs: each page a rounded box; the open one is filled like a card */
 
 .tabs {
   display: flex;
-  align-items: flex-end;
-  gap: 4px;
+  align-items: center;
+  gap: 6px;
   overflow-x: auto;
   min-width: 0;
+  /* room for the boxes' own edges inside the scrolling strip */
+  padding: 2px;
 }
 
 .tab {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px 6px;
-  border-bottom: 2px solid transparent;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
   cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
   color: var(--muted);
   font-weight: 600;
   white-space: nowrap;
@@ -553,9 +567,16 @@ body,
   padding: 1px 7px;
 }
 
+.tab:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
 .tab.active {
   color: var(--text);
-  border-bottom-color: var(--text);
+  background: var(--card);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow);
 }
 
 .tab.active .tab-count {
@@ -5407,4 +5428,94 @@ button.folder.wanted .folder-name {
 .rule-subs .rule-label {
   font-size: 12px;
   color: var(--muted);
+}
+
+/* ---- page columns: one top line, edge fades, and air before the scrollbar ----
+
+   Every page is columns of boxes under the top bar. So that they look the
+   same from page to page:
+
+   * the first box of every column starts on the same line, 14px down, on
+     every page;
+   * a column that scrolls fades out at its top and bottom edges (a mask on
+     the scroll area that leaves the scrollbar's strip alone), with padding
+     so that a list scrolled to its end fades only empty space;
+   * a scrollbar stands 8px clear of what it scrolls. The space is part of
+     the scrollbar itself (a transparent left border on its thumb), so a
+     column that does not need to scroll keeps its full width. */
+
+.dl-sidebar,
+.subs-log,
+.subs-inner,
+.dupes-side,
+.stats-side,
+.stats-main,
+.keys-sidebar,
+.keys-main,
+.settings-main,
+.settings-side,
+.grid {
+  --fade: linear-gradient(to bottom, transparent, #000 14px, #000 calc(100% - 64px), transparent);
+  mask-image: var(--fade), var(--scrollbar-strip);
+  -webkit-mask-composite: source-over;
+  mask-composite: add;
+  padding-top: 14px;
+  padding-bottom: 64px;
+}
+
+/* columns made to fit the page's height: only the line they start on */
+.search-page > .sidebar,
+.search-page > .content,
+.dl-main,
+.dupes-main {
+  margin-top: 14px;
+}
+
+/* the grid is inside its card: the card starts on the line, not the grid */
+.grid {
+  padding-top: 12px;
+}
+
+.dl-sidebar::-webkit-scrollbar,
+.subs-log::-webkit-scrollbar,
+.subs-inner::-webkit-scrollbar,
+.dupes-side::-webkit-scrollbar,
+.stats-side::-webkit-scrollbar,
+.stats-main::-webkit-scrollbar,
+.keys-sidebar::-webkit-scrollbar,
+.keys-main::-webkit-scrollbar,
+.settings-main::-webkit-scrollbar,
+.settings-side::-webkit-scrollbar,
+.search-page > .sidebar::-webkit-scrollbar {
+  width: 18px;
+}
+
+.dl-sidebar::-webkit-scrollbar-thumb,
+.subs-log::-webkit-scrollbar-thumb,
+.subs-inner::-webkit-scrollbar-thumb,
+.dupes-side::-webkit-scrollbar-thumb,
+.stats-side::-webkit-scrollbar-thumb,
+.stats-main::-webkit-scrollbar-thumb,
+.keys-sidebar::-webkit-scrollbar-thumb,
+.keys-main::-webkit-scrollbar-thumb,
+.settings-main::-webkit-scrollbar-thumb,
+.settings-side::-webkit-scrollbar-thumb,
+.search-page > .sidebar::-webkit-scrollbar-thumb {
+  border-left-width: 10px;
+}
+
+/* browsers without those scrollbar parts: the space is the column's own */
+@supports not selector(::-webkit-scrollbar) {
+  .dl-sidebar,
+  .subs-log,
+  .subs-inner,
+  .dupes-side,
+  .stats-side,
+  .stats-main,
+  .keys-sidebar,
+  .keys-main,
+  .settings-main,
+  .settings-side {
+    padding-right: 8px;
+  }
 }
