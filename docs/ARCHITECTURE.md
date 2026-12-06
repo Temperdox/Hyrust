@@ -578,6 +578,12 @@ work on bytes; `postcard` builds without default features, dropping
   `dist/index.js` and `media/` without the sounds. The core's one `fetch`
   loads sound files from the media path; Hyrust sets its own path and turns
   sounds off. **Accepted.** `flate2` serves them gzipped.
+- The plugin's group blocks are used; its previewer is not. It adds a slot
+  beside every filled slot a dragged piece passes, so a group grew under
+  the pointer and the pieces moved away from where they were aimed. A group
+  keeps its one empty slot instead: filled slots refuse a drop (a
+  connection checker), and a piece let go anywhere on a group is put into
+  the empty slot, the group glowing while the piece is over it.
 
 ### Desktop tray app
 

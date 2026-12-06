@@ -246,6 +246,9 @@
   .bk-wait{display:grid;place-items:center;height:100%;color:var(--dim);font-size:12px}
   .bk .blocklyFlyoutLabelText{fill:var(--dim)!important;font-family:var(--mono)!important}
   .bk .blocklyMainBackground{stroke:none}
+  /* a scrollbar Blockly makes for the panel and never sizes: it lay over the pieces' left ends and took their clicks */
+  .bk svg.blocklyFlyoutScrollbar:not([height]){display:none}
+  .bk .bk-into>.blocklyPath{stroke:var(--accent)!important;stroke-width:3px!important}
   .pz-out{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:12px}
   .pz-out input{flex:1;min-width:220px;background:#05070d;color:var(--fg);border:1px solid var(--box);border-radius:7px;
     padding:8px 10px;font-family:var(--mono);font-size:12.5px}
@@ -349,7 +352,8 @@
     <section class="card">
       <h3>search builder</h3>
       <p class="hint">Drag pieces from the left into the <b>catch posts that are</b> block: they snap into its slot and into
-        each other. <b>all of</b> and <b>any of</b> grow another slot whenever theirs are full; <b>not</b> holds one piece.
+        each other. <b>all of</b> and <b>any of</b> always keep one empty slot: drop a piece anywhere on a group (it glows)
+        and it goes into that slot; <b>not</b> holds one piece.
         Drag a piece back to the left, or onto the bin, to remove it. The line underneath is the search; type or paste a
         line there to see it as pieces.</p>
       <div class="bk" id="bk"></div>
@@ -863,7 +867,9 @@ for(const el of [$('#side'),$('#post'),$('#settings')])el.addEventListener('scro
 /* ---------- search builder ----------
    Blockly (vendored under /vendor/, loaded the first time the settings open) with Scratch's look (the
    zelos renderer): tag pieces are pills, "all of", "any of" and "not" hexagons. The groups take
-   block-dynamic-connection's growing inputs, kept with one empty slot at the end. The pieces are read into
+   block-dynamic-connection's growing inputs, kept with one empty slot at the end. A group does not grow
+   while a piece is dragged over it (the pieces under the pointer would move away): a piece dropped anywhere
+   on a group goes into its empty slot, and the group that will take it glows. The pieces are read into
    a small tree ({t:'tag',v} or {t:'all'|'any'|'not',k:[...]}) and written out as one line of the lists'
    syntax; a line typed or pasted there is read back into pieces. */
 const PZ={root:null};
@@ -994,6 +1000,7 @@ function bkDefine(){const B=Blockly;if(B.Blocks.hy_tag)return;
     appendValueInput(name){const i=B.Block.prototype.appendValueInput.call(this,name).setCheck('Boolean');
       if(this.inputList.length>1)i.appendField(join);return i;},
     addFirstInput(){return this.appendValueInput('ADD0').appendField(word);},
+    onPendingConnection(){},
     removeUnnecessaryEmptyConns(conns){const full=conns.filter(Boolean);
       return[...full,...Array(Math.max(this.minInputs,full.length+1)-full.length).fill(null)];}});
   B.Blocks.hy_all=group('all of','and','hy_all','Needs every piece in it.');
@@ -1002,15 +1009,45 @@ function bkDefine(){const B=Blockly;if(B.Blocks.hy_tag)return;
 const BK_PANEL_SCALE=.8;
 function bkInject(){const B=Blockly;bkDefine();
   class Panel extends B.VerticalFlyout{getFlyoutScale(){return BK_PANEL_SCALE;}}
+  /* a filled slot of a group takes no piece: dropping there would push out the piece it holds */
+  class Checker extends B.ConnectionChecker{doDragChecks(a,b,d){const g=b.getSourceBlock(),t=b.targetBlock();
+    if(g&&g.finalizeConnections&&b.type===B.ConnectionType.INPUT_VALUE&&t&&!t.isInsertionMarker())return false;
+    return super.doDragChecks(a,b,d);}}
   BK=B.inject($('#bk'),{renderer:'zelos',theme:bkTheme(),media:BK_DIR+'media/',sounds:false,modalInputs:false,
     toolbox:{kind:'flyoutToolbox',contents:[{kind:'label',text:'drag a piece'},
       ...['hy_tag','hy_all','hy_any','hy_not'].map(type=>({kind:'block',type}))]},
     trashcan:true,comments:false,collapse:false,disable:false,maxInstances:{hy_root:1},
     zoom:{controls:true,wheel:false,startScale:.8,maxScale:1.6,minScale:.5},move:{scrollbars:true,drag:true,wheel:false},
-    plugins:{connectionPreviewer:window.decoratePreviewer(B.InsertionMarkerPreviewer),flyoutsVerticalToolbox:Panel}});
+    plugins:{connectionChecker:Checker,flyoutsVerticalToolbox:Panel}});
+  BK.addChangeListener(bkDrag);
   if(B.Events.disableOrphans)BK.addChangeListener(B.Events.disableOrphans);
   BK.addChangeListener(bkChanged);
   bkLoad(PZ.root);}
+/* the block a dragged piece would drop into: the innermost block under the piece's left end, or the nearest
+   block around that one, with an empty slot. Not the piece itself or anything inside it. */
+function bkEmptySlot(b){return b.inputList.map(i=>i.connection).find(c=>c&&c.type===Blockly.ConnectionType.INPUT_VALUE&&
+  (!c.targetBlock()||c.targetBlock().isInsertionMarker()));}
+function bkDropTarget(d){if(!d||!d.outputConnection||d.outputConnection.isConnected())return null;
+  const xy=d.getRelativeToSurfaceXY(),x=xy.x+6,y=xy.y+d.getHeightWidth().height/2,own=new Set(d.getDescendants(false));
+  let best=null,area=Infinity;
+  for(const b of BK.getAllBlocks(false)){if(own.has(b)||b.isInsertionMarker()||b.isDeadOrDying())continue;
+    const r=b.getBoundingRectangle();if(x<r.left||x>r.right||y<r.top||y>r.bottom)continue;
+    const a=(r.right-r.left)*(r.bottom-r.top);if(a<area){best=b;area=a;}}
+  for(;best;best=best.getParent())if(bkEmptySlot(best))return best;
+  return null;}
+let bkDragged=null,bkInto=null,bkTick=0;
+function bkGlow(b){if(bkInto===b)return;bkInto?.getSvgRoot()?.classList.remove('bk-into');bkInto=b;b?.getSvgRoot()?.classList.add('bk-into');}
+function bkDragMove(){if(bkTick)return;bkTick=requestAnimationFrame(()=>{bkTick=0;
+  if(bkDragged&&BK.isDragging())bkGlow(bkDropTarget(BK.getBlockById(bkDragged)));});}
+/* a drag's start and end: while it lasts the group under the piece glows; at its end a piece left loose on a
+   group (or on an empty "not") is put into the empty slot */
+function bkDrag(e){if(e.type!==Blockly.Events.BLOCK_DRAG)return;
+  if(e.isStart){bkDragged=e.blockId;addEventListener('pointermove',bkDragMove,{capture:true,passive:true});return;}
+  removeEventListener('pointermove',bkDragMove,{capture:true});bkDragged=null;bkGlow(null);
+  const d=BK.getBlockById(e.blockId),into=d&&!d.isDeadOrDying()?bkDropTarget(d):null,slot=into&&bkEmptySlot(into);
+  if(!slot||!BK.connectionChecker.canConnect(slot,d.outputConnection,false))return;
+  const E=Blockly.Events,g=E.getGroup();E.setGroup(e.group||true);
+  try{slot.connect(d.outputConnection);}finally{E.setGroup(g);}}
 /* a group with its slots out of order (one emptied in the middle, or no empty one at the end) */
 function bkShapeOk(b){const conns=b.inputList.map(i=>i.connection?.targetConnection),full=conns.filter(Boolean).length;
   return b.isCorrectlyFormatted()&&conns.length===Math.max(2,full+1)&&conns.slice(0,full).every(Boolean);}
