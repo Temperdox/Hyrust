@@ -1,5 +1,6 @@
 //! Tagging rules: files some keys may see but not tag. A rule names where
-//! files came from (sites, matched against the urls recorded for a file)
+//! files came from (sites, matched against the urls recorded for a file;
+//! subscriptions, matched against the urls their checks came across)
 //! and/or tags they carry, and who it applies to. It is checked on every
 //! tag edit, whatever API the edit came through, so a key given to an AI
 //! tagger cannot tag what a rule keeps from it.
@@ -33,6 +34,19 @@ pub fn host_is(host: &str, site: &str) -> bool {
     host == site || host.strip_suffix(site).is_some_and(|h| h.ends_with('.'))
 }
 
+/// Whether a file with these urls came in through one of the
+/// subscriptions: a check of it came across one of the file's urls.
+fn from_subscription(read: &hyrust_store::ReadTxn, urls: &[String], subscriptions: &[u64]) -> Result<bool> {
+    for s in subscriptions {
+        for u in urls {
+            if read.subscription_has_seen(*s, u)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn covers(scope: &RuleScope, role: Role, key_prefix: Option<&str>) -> bool {
     match scope {
         RuleScope::Users => !role.is_staff(),
@@ -64,6 +78,8 @@ impl Library {
     /// and a rule that names neither is dropped.
     pub fn set_tagging_rules(&self, mut rules: TaggingRules) -> Result<TaggingRules> {
         let mut next_id = rules.rules.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        // A subscription that is gone is dropped from the rules naming it.
+        let known: Vec<u64> = self.subscriptions()?.iter().map(|s| s.id).collect();
         for r in &mut rules.rules {
             r.name = r.name.trim().to_string();
             r.sites = r.sites.iter().map(|s| normal_site(s)).filter(|s| !s.is_empty()).collect();
@@ -72,6 +88,9 @@ impl Library {
             r.tags = r.tags.iter().map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
             r.tags.sort();
             r.tags.dedup();
+            r.subscriptions.retain(|s| known.contains(s));
+            r.subscriptions.sort();
+            r.subscriptions.dedup();
             if let RuleScope::Keys { prefixes } = &mut r.scope {
                 prefixes.retain(|p| !p.trim().is_empty());
             }
@@ -80,7 +99,7 @@ impl Library {
                 next_id += 1;
             }
         }
-        rules.rules.retain(|r| !(r.sites.is_empty() && r.tags.is_empty()));
+        rules.rules.retain(|r| !(r.sites.is_empty() && r.tags.is_empty() && r.subscriptions.is_empty()));
         let json = serde_json::to_string(&rules).map_err(|e| LibraryError::Invalid(e.to_string()))?;
         let mut w = self.store.write()?;
         w.put_setting(SETTINGS_KEY, &json)?;
@@ -106,17 +125,24 @@ impl Library {
         for r in &rules {
             tagged.push(if r.tags.is_empty() { None } else { Some(self.hidden_files(&r.tags)?) });
         }
-        let any_site = rules.iter().any(|r| !r.sites.is_empty());
+        let any_url = rules.iter().any(|r| !r.sites.is_empty() || !r.subscriptions.is_empty());
         let read = self.store.read()?;
         let mut out = Taggable::default();
         for id in ids {
-            let hosts: Vec<String> =
-                if any_site { read.file_urls(*id)?.iter().filter_map(|u| host_of(u)).collect() } else { Vec::new() };
-            let hit = rules.iter().zip(&tagged).find(|(r, bm)| {
-                bm.as_ref().is_some_and(|b| b.contains(id.raw())) || r.sites.iter().any(|s| hosts.iter().any(|h| host_is(h, s)))
-            });
+            let urls = if any_url { read.file_urls(*id)? } else { Vec::new() };
+            let hosts: Vec<String> = urls.iter().filter_map(|u| host_of(u)).collect();
+            let mut hit = None;
+            for (r, bm) in rules.iter().zip(&tagged) {
+                if bm.as_ref().is_some_and(|b| b.contains(id.raw()))
+                    || r.sites.iter().any(|s| hosts.iter().any(|h| host_is(h, s)))
+                    || from_subscription(&read, &urls, &r.subscriptions)?
+                {
+                    hit = Some(r);
+                    break;
+                }
+            }
             match hit {
-                Some((r, _)) => {
+                Some(r) => {
                     out.skipped += 1;
                     if !out.rules.contains(&r.name) {
                         out.rules.push(r.name.clone());
@@ -130,16 +156,23 @@ impl Library {
 }
 
 impl Library {
-    /// Take tags off every file from one of `sites` or carrying one of
-    /// `tags`: those a model applied (recorded as applied by an AI key),
+    /// Take tags off every file from one of `sites`, brought in by one of
+    /// `subscriptions`, or carrying one of `tags`: those a model applied (recorded as applied by an AI key),
     /// or with `service` every tag in that tag service, for a tagger that
     /// wrote to a service of its own. Nothing else is touched, on those
     /// files or any other. With `dry_run`, only counts.
-    pub fn clear_ai_tags(&self, sites: &[String], tags: &[String], service: Option<&str>, dry_run: bool) -> Result<ClearAiTagsResponse> {
+    pub fn clear_ai_tags(
+        &self,
+        sites: &[String],
+        tags: &[String],
+        subscriptions: &[u64],
+        service: Option<&str>,
+        dry_run: bool,
+    ) -> Result<ClearAiTagsResponse> {
         let sites: Vec<String> = sites.iter().map(|s| normal_site(s)).filter(|s| !s.is_empty()).collect();
         let tags: Vec<String> = tags.iter().map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
-        if sites.is_empty() && tags.is_empty() {
-            return Err(LibraryError::Invalid("name a site or a tag: which files should lose the tags?".into()));
+        if sites.is_empty() && tags.is_empty() && subscriptions.is_empty() {
+            return Err(LibraryError::Invalid("name a site, a subscription or a tag: which files should lose the tags?".into()));
         }
         let service = match service.map(str::trim).filter(|s| !s.is_empty()) {
             Some(s) => {
@@ -157,8 +190,15 @@ impl Library {
         {
             let read = self.store.read()?;
             let matches = |file: FileId| -> Result<bool> {
-                Ok(tagged.as_ref().is_some_and(|b| b.contains(file.raw()))
-                    || (!sites.is_empty() && read.file_urls(file)?.iter().filter_map(|u| host_of(u)).any(|h| sites.iter().any(|s| host_is(&h, s)))))
+                if tagged.as_ref().is_some_and(|b| b.contains(file.raw())) {
+                    return Ok(true);
+                }
+                if sites.is_empty() && subscriptions.is_empty() {
+                    return Ok(false);
+                }
+                let urls = read.file_urls(file)?;
+                Ok(urls.iter().filter_map(|u| host_of(u)).any(|h| sites.iter().any(|s| host_is(&h, s)))
+                    || from_subscription(&read, &urls, subscriptions)?)
             };
             match service {
                 // Every tag of the service, on every matched file.
@@ -249,20 +289,20 @@ mod tests {
             v.sort();
             v
         };
-        assert!(lib.clear_ai_tags(&[], &[], None, true).is_err());
-        let would = lib.clear_ai_tags(&["e621.net".into()], &[], None, true).unwrap();
+        assert!(lib.clear_ai_tags(&[], &[], &[], None, true).is_err());
+        let would = lib.clear_ai_tags(&["e621.net".into()], &[], &[], None, true).unwrap();
         assert_eq!((would.files, would.tags), (1, 2));
         assert_eq!(names(from_site).len(), 4, "a dry run changes nothing");
-        let did = lib.clear_ai_tags(&["https://www.e621.net/".into()], &[], None, false).unwrap();
+        let did = lib.clear_ai_tags(&["https://www.e621.net/".into()], &[], &[], None, false).unwrap();
         assert_eq!((did.files, did.tags), (1, 2));
         assert_eq!(names(from_site), vec!["by hand".to_string(), "from the site".to_string()]);
         assert_eq!(names(elsewhere).len(), 4, "a file from elsewhere keeps its AI tags");
-        assert_eq!(lib.clear_ai_tags(&["e621.net".into()], &[], None, false).unwrap().tags, 0);
+        assert_eq!(lib.clear_ai_tags(&["e621.net".into()], &[], &[], None, false).unwrap().tags, 0);
         // A whole tag service, for a tagger that had one of its own: every
         // tag of it on the site's files, and only there.
         let svc = service.raw().to_string();
-        assert!(lib.clear_ai_tags(&["e621.net".into()], &[], Some("no such service"), true).is_err());
-        let did = lib.clear_ai_tags(&["e621.net".into()], &[], Some(&svc), false).unwrap();
+        assert!(lib.clear_ai_tags(&["e621.net".into()], &[], &[], Some("no such service"), true).is_err());
+        let did = lib.clear_ai_tags(&["e621.net".into()], &[], &[], Some(&svc), false).unwrap();
         assert_eq!((did.files, did.tags), (1, 2));
         assert!(names(from_site).is_empty());
         assert_eq!(names(elsewhere).len(), 4);
@@ -301,6 +341,7 @@ mod tests {
                         name: "not e621".into(),
                         sites: vec!["https://www.e621.net/".into()],
                         tags: Vec::new(),
+                        subscriptions: Vec::new(),
                         scope: RuleScope::Keys { prefixes: vec!["abcd1234".into()] },
                     },
                     TaggingRule {
@@ -308,9 +349,10 @@ mod tests {
                         name: "done by hand".into(),
                         sites: Vec::new(),
                         tags: vec!["Hand Tagged".into()],
+                        subscriptions: Vec::new(),
                         scope: RuleScope::Keys { prefixes: vec!["abcd1234".into()] },
                     },
-                    TaggingRule { id: 0, name: "empty".into(), sites: vec![" ".into()], tags: Vec::new(), scope: RuleScope::Users },
+                    TaggingRule { id: 0, name: "empty".into(), sites: vec![" ".into()], tags: Vec::new(), subscriptions: Vec::new(), scope: RuleScope::Users },
                 ],
             })
             .unwrap();

@@ -427,9 +427,11 @@ function TaggingRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
   // tag service's id for every tag in it (a tagger with a service of its own).
   const [from, setFrom] = useState("");
   const services = useQuery({ queryKey: ["services"], queryFn: () => client.services(), staleTime: 60_000 });
+  const subscriptions = useQuery({ queryKey: ["subscriptions"], queryFn: () => client.subscriptions() });
+  const subs = subscriptions.data ?? [];
   const tagServices = (services.data ?? []).filter((x) => x.kind.toLowerCase().includes("tag"));
   const fromName = (id: string) => tagServices.find((x) => String(x.id) === id)?.name ?? id;
-  const body = (rule: TaggingRule, service: string, dry_run: boolean) => ({ sites: rule.sites, tags: rule.tags, dry_run, ...(service ? { service } : {}) });
+  const body = (rule: TaggingRule, service: string, dry_run: boolean) => ({ sites: rule.sites, tags: rule.tags, subscriptions: rule.subscriptions ?? [], dry_run, ...(service ? { service } : {}) });
   const [cleared, setCleared] = useState<string | null>(null);
   const count = useMutation({
     mutationFn: (rule: TaggingRule) => client.clearAiTags(body(rule, from, true)).then((r) => ({ rule, service: from, ...r })),
@@ -483,6 +485,26 @@ function TaggingRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
             do not tag files from these sites (comma separated)
             <ListInput value={r.sites} placeholder="e.g. e621.net, danbooru.donmai.us" onChange={(sites) => update(i, { sites })} />
           </label>
+          <div className="rule-subs">
+            <span className="rule-label">or files these subscriptions brought in</span>
+            <div className="rule-keys">
+              {subs.length === 0 && <span className="muted small-note">no subscriptions yet</span>}
+              {subs.map((sub) => {
+                const id = Number(sub.id);
+                const on = (r.subscriptions ?? []).includes(id);
+                return (
+                  <label key={id} className={"chip" + (on ? " active" : "")} title={sub.gug}>
+                    <input
+                      type="checkbox"
+                      checked={on}
+                      onChange={() => update(i, { subscriptions: on ? r.subscriptions.filter((x) => x !== id) : [...(r.subscriptions ?? []), id] })}
+                    />
+                    {sub.name}
+                  </label>
+                );
+              })}
+            </div>
+          </div>
           <label>
             or files tagged (comma separated)
             <ListInput value={r.tags} placeholder="e.g. tagged by hand" onChange={(tags) => update(i, { tags })} />
@@ -530,7 +552,7 @@ function TaggingRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
           <div className="row rule-clear">
             <button
               className="small"
-              disabled={count.isPending || (r.sites.length === 0 && r.tags.length === 0)}
+              disabled={count.isPending || (r.sites.length === 0 && r.tags.length === 0 && (r.subscriptions ?? []).length === 0)}
               title="count the tags to remove from the files this rule names, then ask before removing them"
               onClick={() => count.mutate(r)}
             >
@@ -564,7 +586,7 @@ function TaggingRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
         />
       )}
       <div className="row">
-        <button className="small" onClick={() => setDraft([...list, { id: 0, name: "", sites: [], tags: [], scope: { kind: "keys", prefixes: [] } }])}>
+        <button className="small" onClick={() => setDraft([...list, { id: 0, name: "", sites: [], tags: [], subscriptions: [], scope: { kind: "keys", prefixes: [] } }])}>
           add rule
         </button>
         <span className="spacer" />

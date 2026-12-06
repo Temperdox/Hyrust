@@ -481,7 +481,7 @@ impl Server {
                 if rules.is_empty() {
                     vec![json!({ "type": "text", "text": "no tagging rule applies to this key: it may tag any file it can see" })]
                 } else {
-                    text(json!(rules.iter().map(|r| json!({ "name": r.name, "do_not_tag_files_from_sites": r.sites, "do_not_tag_files_tagged": r.tags })).collect::<Vec<_>>()))
+                    text(json!(rules.iter().map(|r| json!({ "name": r.name, "do_not_tag_files_from_sites": r.sites, "do_not_tag_files_from_subscription_ids": r.subscriptions, "do_not_tag_files_tagged": r.tags })).collect::<Vec<_>>()))
                 }
             }
             "notify" => {

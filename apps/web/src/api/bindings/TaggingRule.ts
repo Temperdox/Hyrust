@@ -7,4 +7,8 @@ import type { RuleScope } from "./RuleScope";
  * these tags as displayed. For keeping an AI tagger off files that came
  * tagged, or that were tagged by hand.
  */
-export type TaggingRule = { id: number, name: string, sites: Array<string>, tags: Array<string>, scope: RuleScope, };
+export type TaggingRule = { id: number, name: string, sites: Array<string>, tags: Array<string>, 
+/**
+ * Subscription ids: files a check of one of these brought in.
+ */
+subscriptions: Array<number>, scope: RuleScope, };

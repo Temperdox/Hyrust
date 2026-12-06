@@ -1132,6 +1132,10 @@ pub struct TaggingRule {
     pub sites: Vec<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Subscription ids: files a check of one of these brought in.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "Array<number>"))]
+    pub subscriptions: Vec<u64>,
     pub scope: RuleScope,
 }
 
@@ -1146,6 +1150,10 @@ pub struct ClearAiTagsBody {
     pub sites: Vec<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Subscription ids: files a check of one of these brought in.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "Array<number>"))]
+    pub subscriptions: Vec<u64>,
     #[serde(default)]
     pub dry_run: bool,
     /// A tag service (name or id): take every tag in it off the matched

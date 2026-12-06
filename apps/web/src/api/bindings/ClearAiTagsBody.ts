@@ -6,7 +6,11 @@
  * downloaders applied stay. With `dry_run` nothing changes and the answer
  * is what would.
  */
-export type ClearAiTagsBody = { sites: Array<string>, tags: Array<string>, dry_run: boolean, 
+export type ClearAiTagsBody = { sites: Array<string>, tags: Array<string>, 
+/**
+ * Subscription ids: files a check of one of these brought in.
+ */
+subscriptions: Array<number>, dry_run: boolean, 
 /**
  * A tag service (name or id): take every tag in it off the matched
  * files, whoever applied it, instead of only model-applied tags. For

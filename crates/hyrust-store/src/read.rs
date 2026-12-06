@@ -604,6 +604,12 @@ impl ReadTxn {
         Ok(out)
     }
 
+    /// Whether a subscription's checks have come across this url.
+    pub fn subscription_has_seen(&self, id: u64, url: &str) -> Result<bool> {
+        let t = self.txn.open_table(tables::SUBSCRIPTION_SEEN)?;
+        Ok(t.get((id, url))?.is_some())
+    }
+
     pub fn subscription_seen_count(&self, id: u64) -> Result<u64> {
         let t = self.txn.open_table(tables::SUBSCRIPTION_SEEN)?;
         Ok(t.range((id, "")..(id + 1, ""))?.count() as u64)

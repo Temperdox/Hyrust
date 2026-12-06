@@ -1809,6 +1809,34 @@ mod tests {
         let tags: Vec<String> = detail.tags.iter().flat_map(|s| s.tags.clone()).collect();
         assert!(tags.contains(&"from sub".to_string()), "{tags:?}");
 
+        // A tagging rule naming the subscription keeps its files, and only
+        // those, from being tagged; a subscription that is gone is dropped.
+        {
+            use hyrust_api_types::{RuleScope, TaggingRule, TaggingRules};
+            let other = FileId::new(lib.import_bytes(b"not from the subscription".to_vec(), None, &Default::default()).unwrap().id);
+            let saved = lib
+                .set_tagging_rules(TaggingRules {
+                    rules: vec![TaggingRule {
+                        id: 0,
+                        name: "leave the subscription alone".into(),
+                        sites: Vec::new(),
+                        tags: Vec::new(),
+                        subscriptions: vec![sub.id, 9999],
+                        scope: RuleScope::Users,
+                    }],
+                })
+                .unwrap();
+            assert_eq!(saved.rules[0].subscriptions, vec![sub.id]);
+            let mut ids: Vec<FileId> = found.iter().map(FileId::new).collect();
+            ids.push(other);
+            let may = lib.taggable(&ids, hyrust_core::Role::User, None).unwrap();
+            assert_eq!((may.allowed.clone(), may.skipped), (vec![other], 3), "{may:?}");
+            assert_eq!(lib.taggable(&ids, hyrust_core::Role::Admin, None).unwrap().skipped, 0);
+            let would = lib.clear_ai_tags(&[], &[], &[sub.id], Some("my tags"), true);
+            assert!(would.is_ok(), "{would:?}");
+            lib.set_tagging_rules(TaggingRules::default()).unwrap();
+        }
+
         // Run again now: everything is seen, so page one ends the walk.
         runner.run_subscription_now(sub.id, None).await.unwrap();
         let mut second = None;

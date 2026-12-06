@@ -5356,3 +5356,13 @@ button.folder.wanted .folder-name {
   user-select: all;
   font-size: 12px;
 }
+
+/* a tagging rule's subscriptions: a label over a row of chips */
+.rule-subs {
+  display: grid;
+  gap: 4px;
+}
+.rule-subs .rule-label {
+  font-size: 12px;
+  color: var(--muted);
+}

@@ -285,7 +285,8 @@ including the Hydrus-compatible API and MCP tools.
 
 Tagging rules, on the same page, keep a key from tagging certain files
 while it still sees them: files from a site (`e621.net` covers its
-subdomains) or files carrying a tag you choose. They are meant for a key
+subdomains), files a subscription you tick brought in, or files carrying a
+tag you choose. They are meant for a key
 handed to an AI tagger, so it leaves alone what arrived already tagged.
 The daemon refuses those edits whichever API they come through, and the
 MCP server tells the agent which rule stopped it (`tagging_rules` lists
