@@ -384,9 +384,10 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
           <NoticeToasts />
           <Tooltips />
           <JobToasts onOpenSearch={openJob} />
-          <SetupGate />
           <DismissAllToasts />
         </div>
+        {/* not in the toast layer: that one lets clicks through to the page */}
+        <SetupGate />
         <footer className="statusbar">
           <span>{status}</span>
           <span className="spacer" />
