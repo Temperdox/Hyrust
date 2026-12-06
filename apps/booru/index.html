@@ -10,6 +10,8 @@
     --bg:#0a0e17; --bg2:#0d1420; --box:#26314a; --box-soft:#1a2334;
     --fg:#c6d2e2; --dim:#738095; --faint:#313c52;
     --accent:#4de1c1; --g1:#57e389; --g2:#e8cf5b; --g3:#f0685a;
+    /* tags keep these colours in every theme (themes do not set them) */
+    --t-general:#c6d2e2; --t-creator:#f0685a; --t-character:#57e389; --t-series:#e8cf5b; --t-meta:#4de1c1;
     --mono:'Fira Code','JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace;
   }
   *{box-sizing:border-box}
@@ -83,16 +85,20 @@
   .stag{display:flex;align-items:baseline;gap:7px;padding:2px 0;font-size:12.5px;white-space:nowrap;min-width:0}
   .stag .op{color:var(--dim);cursor:pointer;width:9px;text-align:center;flex:0 0 auto;user-select:none}
   .stag .op:hover{color:var(--accent)}
-  .stag .nm{color:var(--fg);cursor:pointer;overflow:hidden;text-overflow:ellipsis}
+  .stag .nm{color:var(--t-general);cursor:pointer;overflow:hidden;text-overflow:ellipsis}
   .stag .nm:hover{text-decoration:underline}
   .stag .cnt{color:var(--dim);font-size:10.5px;flex:0 0 auto}
-  .stag.k-creator .nm,.stag.k-artist .nm{color:var(--g3)} .stag.k-character .nm{color:var(--g1)}
-  .stag.k-series .nm{color:var(--g2)} .stag.k-meta .nm{color:var(--accent)}
+  .stag.k-creator .nm,.stag.k-artist .nm{color:var(--t-creator)} .stag.k-character .nm{color:var(--t-character)}
+  .stag.k-series .nm{color:var(--t-series)} .stag.k-meta .nm{color:var(--t-meta)}
   .stag.inq .nm{font-weight:700}
   .side-empty{color:var(--dim);font-size:11.5px;font-style:italic}
-  button.b{font-family:var(--mono);font-size:12px;background:var(--bg2);color:var(--fg);border:1px solid var(--box);
-    border-radius:6px;padding:7px 11px;cursor:pointer;transition:.12s;white-space:nowrap}
-  button.b:hover{border-color:var(--accent);color:var(--accent)}
+  button.b{display:inline-flex;align-items:center;gap:7px;font-family:var(--mono);font-size:12px;font-weight:600;
+    background:color-mix(in srgb,var(--box) 38%,var(--bg2));color:var(--fg);border:1px solid var(--box);border-radius:8px;
+    padding:7px 13px;cursor:pointer;white-space:nowrap;transition:background .12s,border-color .12s,color .12s,transform .06s}
+  button.b:hover{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb,var(--accent) 13%,var(--bg2))}
+  button.b:active{transform:translateY(1px)}
+  button.b:focus-visible,.vbtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  button.b svg,.vbtn svg{width:15px;height:15px;flex:0 0 auto}
   @media(max-width:720px){
     .shell{grid-template-columns:1fr;min-height:0}
     #side{height:auto;max-height:70vh;z-index:20;padding:10px 12px 8px;border-right:0;border-bottom:1px solid var(--box-soft)}
@@ -151,12 +157,16 @@
   .vtop{position:absolute;top:0;left:0;right:0;z-index:6;display:flex;align-items:center;justify-content:center;
     padding:16px;gap:10px;pointer-events:none}
   .vtop .vbtn{pointer-events:auto}
-  .vbtn{background:var(--bg2);border:1px solid var(--accent);color:var(--fg);
-    border-radius:999px;padding:11px 20px;cursor:pointer;font-family:var(--mono);font-size:14px;font-weight:600;
-    box-shadow:0 4px 18px rgba(0,0,0,.55)}
-  .vbtn:hover{background:color-mix(in srgb,var(--accent) 22%, var(--bg2));color:var(--accent)}
-  .vback{position:absolute;left:16px;padding:10px 16px;font-size:19px;line-height:1}
-  .stage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:3.2vmin;overflow:hidden;transition:padding .25s ease}
+  .vbtn{display:inline-flex;align-items:center;justify-content:center;gap:8px;
+    background:color-mix(in srgb,var(--bg2) 84%,transparent);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
+    border:1px solid color-mix(in srgb,var(--fg) 24%,transparent);color:var(--fg);
+    border-radius:999px;padding:10px 20px;min-height:42px;cursor:pointer;font-family:var(--mono);font-size:13.5px;font-weight:600;
+    box-shadow:0 4px 18px rgba(0,0,0,.55);transition:background .12s,border-color .12s,color .12s,transform .06s}
+  .vbtn:hover{background:color-mix(in srgb,var(--accent) 20%, var(--bg2));border-color:var(--accent);color:var(--accent)}
+  .vbtn:active{transform:translateY(1px)}
+  .vback{position:absolute;left:16px;width:42px;padding:0} .vback svg{width:18px;height:18px}
+  /* the picture's layer is below the buttons' (z-index 8) by number, not by order */
+  .stage{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;padding:3.2vmin;overflow:hidden;transition:padding .25s ease}
   #viewer.full .stage{padding:0}
   .stage.zoom{cursor:none} .stage.zoom.drag{cursor:grabbing}
   #vimg{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px;
@@ -185,9 +195,9 @@
   .post-side .sform{margin-bottom:6px}
   .taggroup{margin:14px 0}
   .taggroup h4{margin:0 0 6px;font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim)}
-  .tag{display:block;padding:2px 0;font-size:12.5px;cursor:pointer;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .tag:hover{color:var(--accent)} .tag .cnt{color:var(--dim);font-size:10px;margin-left:6px}
-  .tag.k-creator,.tag.k-artist{color:var(--g3)} .tag.k-character{color:var(--g1)} .tag.k-series{color:var(--g2)} .tag.k-meta{color:var(--accent)}
+  .tag{display:block;padding:2px 0;font-size:12.5px;cursor:pointer;color:var(--t-general);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tag:hover{text-decoration:underline} .tag .cnt{color:var(--dim);font-size:10px;margin-left:6px}
+  .tag.k-creator,.tag.k-artist{color:var(--t-creator)} .tag.k-character{color:var(--t-character)} .tag.k-series{color:var(--t-series)} .tag.k-meta{color:var(--t-meta)}
   .pinfo{margin-top:14px;font-size:11.5px;color:var(--dim);border-top:1px solid var(--box-soft);padding-top:12px}
   .pinfo div{margin:3px 0} .pinfo b{color:var(--fg)}
   .post-main{display:flex;align-items:flex-start;justify-content:center;padding:20px}
@@ -263,7 +273,7 @@
   .theme-btn{display:flex;align-items:center;gap:7px;font-family:var(--mono);font-size:12px;color:var(--fg);background:#05070d;
     border:1px solid var(--box);border-radius:999px;padding:5px 12px 5px 7px;cursor:pointer}
   .theme-btn:hover,.theme-btn.cur{border-color:var(--accent);color:var(--accent)}
-  .theme-btn i{width:13px;height:13px;border-radius:50%;display:inline-block}
+  .theme-btn i{width:36px;height:12px;border-radius:6px;display:inline-block}
   #toast{position:fixed;bottom:34px;left:50%;transform:translateX(-50%);z-index:99;padding:9px 16px;border-radius:7px;
     font-size:12px;background:var(--bg2);border:1px solid var(--box);opacity:0;transition:opacity .3s}
   #toast.top{top:24px;bottom:auto}
@@ -306,7 +316,7 @@
 <div id="viewer">
   <div class="vchrome">
     <div class="vtop">
-      <button class="vbtn vback" onclick="closeViewer()">←</button>
+      <button class="vbtn vback" onclick="closeViewer()" title="back to the grid" aria-label="back to the grid"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></button>
       <button class="vbtn" onclick="openPost()">open post</button>
     </div>
     <div class="strip"><div class="strip-track" id="strip"></div></div>
@@ -317,7 +327,7 @@
 <div id="post">
   <div class="post-wrap">
     <div class="post-side">
-      <button class="b pbtn" onclick="closePost()">← back to search</button>
+      <button class="b pbtn" onclick="closePost()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg>back to search</button>
       <form class="sform" onsubmit="event.preventDefault();postSearch()">
         <input id="psearch" placeholder="search tags…" autocomplete="off" spellcheck="false">
         <button type="submit" title="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg></button>
@@ -330,7 +340,7 @@
 </div>
 <div id="settings">
   <div class="set-wrap">
-    <div class="set-head"><button class="b" onclick="closeSettings()">← back</button><h2>settings</h2></div>
+    <div class="set-head"><button class="b" onclick="closeSettings()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg>back</button><h2>settings</h2></div>
     <section class="card">
       <h3>stream mode</h3>
       <p class="hint">Blur pictures, or leave posts out entirely, so the booru can be shown on a stream or a shared screen.
@@ -436,14 +446,14 @@ const state={q:"",page:0,total:0,posts:[],loading:false,done:false,idx:0,mode:"c
 /* ---------- themes ---------- */
 const THEMES={
   terminal:['#0a0e17','#0d1420','#26314a','#1a2334','#c6d2e2','#738095','#313c52','#4de1c1','#57e389','#e8cf5b','#f0685a'],
-  neon:['#0b0714','#120a1f','#34204a','#1c1230','#f0e9ff','#8575a3','#3a2a52','#33e6ff','#33e6ff','#c04dff','#ff3d9a'],
+  neon:['#0b0714','#120a1f','#34204a','#1c1230','#f0e9ff','#8575a3','#3a2a52','#33e6ff','#5dffa0','#c04dff','#ff3d9a'],
   mocha:['#1e1e2e','#181825','#45475a','#313244','#cdd6f4','#8287a0','#313244','#cba6f7','#a6e3a1','#f9e2af','#f38ba8'],
   gruvbox:['#282828','#1d2021','#504945','#3c3836','#ebdbb2','#9d8e7b','#3c3836','#8ec07c','#b8bb26','#fabd2f','#f95b43'],
   tokyo:['#1a1b26','#16161e','#2f334d','#24283b','#c0caf5','#7a83ae','#24283b','#7aa2f7','#9ece6a','#e0af68','#f7768e'],
   dracula:['#282a36','#21222c','#44475a','#343746','#f8f8f2','#8692b7','#343746','#bd93f9','#50fa7b','#f1fa8c','#ff5555'],
   nord:['#2e3440','#272c36','#434c5e','#3b4252','#e5e9f0','#969ead','#3b4252','#88c0d0','#a3be8c','#ebcb8b','#cb8d95'],
-  amber:['#0a0700','#120c02','#3a2a08','#221806','#ffb642','#a47223','#3a2a08','#ffcf6b','#cc7a1a','#ffb642','#ffe08a'],
-  matrix:['#000600','#001200','#0a3a0a','#052605','#7dffa0','#2c8e48','#0a3a0a','#5cff8f','#1f9a3f','#45e070','#b6ffcf'],
+  amber:['#0c0802','#141006','#40311a','#251c0e','#f6e7cb','#a08a66','#40311a','#ffb642','#9be36b','#6bc7ff','#ff6257'],
+  matrix:['#020803','#06120a','#1d3a2a','#0f2418','#dcf5e4','#7d9c8a','#1d3a2a','#4dff88','#4dd8ff','#ffd25c','#ff6b7a'],
 };
 const VARS=['--bg','--bg2','--box','--box-soft','--fg','--dim','--faint','--accent','--g1','--g2','--g3'];
 function applyTheme(n){const t=THEMES[n];if(!t)return;const r=document.documentElement.style;VARS.forEach((v,i)=>r.setProperty(v,t[i]));
@@ -451,7 +461,7 @@ function applyTheme(n){const t=THEMES[n];if(!t)return;const r=document.documentE
   $$('.theme-btn').forEach(b=>b.classList.toggle('cur',b.dataset.t===n));bkRetheme();}
 function buildThemes(){const c=$('#themes');Object.entries(THEMES).forEach(([n,t])=>{const d=document.createElement('span');
   d.className='theme-dot';d.dataset.t=n;d.style.background=t[7];d.title=n;d.onclick=()=>applyTheme(n);c.appendChild(d);
-  const b=document.createElement('button');b.className='theme-btn';b.dataset.t=n;b.innerHTML=`<i style="background:${t[7]}"></i>${n}`;
+  const b=document.createElement('button');b.className='theme-btn';b.dataset.t=n;b.innerHTML=`<i style="background:linear-gradient(90deg,${t[7]} 0 25%,${t[8]} 25% 50%,${t[9]} 50% 75%,${t[10]} 75%)"></i>${n}`;
   b.onclick=()=>applyTheme(n);$('#theme-list').appendChild(b);});}
 
 /* ---------- api ---------- */
@@ -560,7 +570,11 @@ function seekVideo(d){const p=state.posts[state.idx],vv=$('#vvid');if(!p||!isVid
 /* single click = fullscreen toggle · double click = zoom toggle.
    Manual click-count detection (don't rely on the native dblclick racing the fullscreen timer). */
 let clickN=0, clickT=null, lastClick=null, suppressTap=false;
-stage.addEventListener('click',e=>{if(suppressTap){suppressTap=false;return;} if(onVideoControls(e))return; lastClick=e; clickN++; clearTimeout(clickT);
+/* a click that reaches the picture inside a button's outline is that button's */
+function vbtnAt(x,y){if(state.mode!=='chrome')return null;
+  for(const b of $$('.vtop .vbtn')){const r=b.getBoundingClientRect();if(x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom)return b;}return null;}
+stage.addEventListener('click',e=>{const over=vbtnAt(e.clientX,e.clientY);if(over){suppressTap=false;over.click();return;}
+  if(suppressTap){suppressTap=false;return;} if(onVideoControls(e))return; lastClick=e; clickN++; clearTimeout(clickT);
   clickT=setTimeout(()=>{const dbl=clickN>=2; clickN=0;
     if(dbl){ if(state.mode==='zoom') setMode(state.prevMode||'chrome');
              else { state.prevMode=state.mode; enterZoom(lastClick); } }
@@ -603,6 +617,7 @@ function fling(vx,vy){ if(Math.hypot(vx,vy)<0.06)return; let last=performance.no
   momo=requestAnimationFrame(step); }
 function zoomBase(){const r=vimg.getBoundingClientRect();z.baseW=r.width;z.baseH=r.height;vimg.style.transformOrigin='center center';}
 stage.addEventListener('touchstart',e=>{stopMomo();
+  if(e.touches.length===1&&vbtnAt(e.touches[0].clientX,e.touches[0].clientY)){touch=null;return;}
   if(e.touches.length===2){const[a,b]=e.touches;
     if(state.mode!=='zoom'){state.prevMode=state.mode;zoomBase();z.scale=1;z.tx=0;z.ty=0;setMode('zoom');}
     touch={type:'pinch',d0:_d(a,b)||1,s0:z.scale,m0:_m(a,b),tx0:z.tx,ty0:z.ty};e.preventDefault();
