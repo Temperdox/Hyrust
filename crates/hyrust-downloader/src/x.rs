@@ -8,7 +8,9 @@
 //!   `entities.hashtags[].text`, `mediaDetails[]` with `media_url_https` and
 //!   `video_info.variants[]`). The token is derived from the id the way the
 //!   official embed code does it. Unavailable tweets answer a tombstone
-//!   `__typename` and are vetoed.
+//!   `__typename` and are vetoed. So are posts marked sensitive, which the
+//!   embed service does not give out; one sent from a browser is then
+//!   taken as the browser showed it (hyrust-jobs, `seen_files`).
 //! - **Timelines through the official API v2** at `api.x.com`, which is
 //!   pay-per-use (a few tenths of a cent per post read, no free tier) and
 //!   needs the app's bearer token: put an `Authorization: Bearer …` header

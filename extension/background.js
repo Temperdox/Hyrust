@@ -107,11 +107,16 @@ async function report(cfg, r) {
     // one file: wait a little and say how it ended
     const j = await finished(cfg, r.job.id, 30).catch(() => null);
     if (!j) return tell(true, r.mode === "post" ? "Sent the post: Hyrust is fetching the original with its tags." : "Sent: Hyrust is still downloading it.", id);
-    if (j.files >= 1) return tell(true, r.mode === "post" ? "Added to Hyrust, with the post's tags." : "Added to Hyrust.", id);
     const item = await H.firstItem(cfg, r.job.id).catch(() => null);
     const note = item?.note || j.error || "";
-    if (j.failed >= 1 || String(j.state).toLowerCase() === "failed") return tell(false, "Hyrust could not download it" + (note ? `: ${note}` : "."), id);
-    if (note.startsWith("already in db")) return tell(true, "Already in Hyrust: skipped.", id);
+    // the site would not give Hyrust the post, so it took the file shown here
+    const shown = note.endsWith("taking what the browser showed instead");
+    if (j.files >= 1) {
+      if (shown) return tell(true, "Added to Hyrust as shown here: the site would not give Hyrust the post itself, so it has no post tags.", id);
+      return tell(true, r.mode === "post" ? "Added to Hyrust, with the post's tags." : "Added to Hyrust.", id);
+    }
+    if (j.failed >= 1 || String(j.state).toLowerCase() === "failed") return tell(false, "Hyrust could not download it" + (note && !shown ? `: ${note}` : "."), id);
+    if (shown || note.startsWith("already in db")) return tell(true, "Already in Hyrust: skipped.", id);
     return tell(true, "Skipped" + (note ? `: ${note}` : "."), id);
   }
   await tell(true, `Sent ${r.count} files to Hyrust` + (r.known ? ` (${r.known} already there).` : "."), id);

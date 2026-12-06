@@ -74,7 +74,9 @@ question; the send still happens. Open the popup again to see the result.
   size). If the image is a thumbnail linking to a post Hyrust has a
   downloader for (e621, pixiv and so on), or the page itself is such a
   post, the downloader is used instead: it gets the original file with
-  its tags.
+  its tags. When the site will not give Hyrust the post (x.com hides
+  posts marked sensitive from anyone not signed in), the file shown in
+  the browser is taken instead, with the post as its source.
 - **Send page to Hyrust**: if Hyrust has a downloader for the page (a
   post, a search, an artist), it goes through it. Otherwise the extension
   reads the page for its pictures and videos and sends those: only ones at

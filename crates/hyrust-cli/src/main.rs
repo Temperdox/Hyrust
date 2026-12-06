@@ -837,6 +837,7 @@ fn main() -> Result<()> {
                 subscription: None,
                 query_index: None,
                 route: None,
+                ..Default::default()
             };
             let body = hyrust_api_types::CreateJobBody {
                 kind: if gallery.is_some() {

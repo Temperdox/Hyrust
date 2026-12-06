@@ -105,6 +105,10 @@ fn japan_problems(exit: Option<(&str, &str)>, solver: bool) -> Vec<String> {
     out
 }
 
+/// Ends the note of a post page whose downloader was refused, when the
+/// files the browser showed are taken in its place.
+pub const SEEN_INSTEAD: &str = "taking what the browser showed instead";
+
 /// The context and wait when an item failed only for want of bandwidth.
 fn bandwidth_wait(e: &Boxed) -> Option<(String, u64)> {
     match e.downcast_ref::<hyrust_net::NetError>() {
@@ -468,8 +472,15 @@ impl Runner {
         let title = send.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| t.chars().take(80).collect::<String>());
         let host = |u: &str| hyrust_net::host_of(u).unwrap_or_else(|| "the web".into());
         if let Some((url, mode)) = parsed {
-            let name = title.unwrap_or_else(|| format!("page from {}", host(&url)));
-            return Ok((self.create(JobKind::ImportUrls, &name, params, vec![url]).await?, mode, 0));
+            let name = title.clone().unwrap_or_else(|| format!("page from {}", host(&url)));
+            // A post: keep what the browser showed, in case the site will
+            // not give the post to the downloader.
+            let mut params = params.clone();
+            if mode == "post" {
+                params.seen_files = images.iter().take(500).cloned().collect();
+                params.seen_title = title;
+            }
+            return Ok((self.create(JobKind::ImportUrls, &name, &params, vec![url]).await?, mode, 0));
         }
         if images.is_empty() {
             return Err(JobsError::Params(match &page {
@@ -765,6 +776,41 @@ impl Runner {
                         None => self.import_url(id, &item.source, &ctx, &mut gallery).await,
                     }
                 }
+            };
+            // A post page sent from a browser that its downloader could not
+            // get (vetoed, or failed for anything but bandwidth): take the
+            // files the browser showed there instead, with the page as
+            // their source.
+            let refused = match &outcome {
+                Ok((JobItemStatus::Skipped, note, None)) if note.starts_with("vetoed") => Some(note.clone()),
+                Err(e) if bandwidth_wait(e).is_none() => Some(e.to_string()),
+                _ => None,
+            };
+            let outcome = match refused {
+                Some(why) if index == 0 && !params.seen_files.is_empty() => {
+                    let page = item.source.clone();
+                    let items: Vec<(String, Option<String>)> = params
+                        .seen_files
+                        .iter()
+                        .map(|u| {
+                            let post = PostData {
+                                file_urls: vec![u.clone()],
+                                source_urls: vec![page.clone()],
+                                title: params.seen_title.clone(),
+                                shared_source: true,
+                                referer: Some(page.clone()),
+                                ..Default::default()
+                            };
+                            (u.clone(), serde_json::to_string(&post).ok())
+                        })
+                        .collect();
+                    let n = items.len();
+                    let lib = Arc::clone(&self.lib);
+                    blocking(move || lib.append_job_items(id, &items)).await?;
+                    self.log(id, LogLevel::Warn, format!("{page}: {why}; taking what the browser showed instead ({n} queued)")).await;
+                    Ok((JobItemStatus::Skipped, format!("{why}; {SEEN_INSTEAD}"), None))
+                }
+                _ => outcome,
             };
             match outcome {
                 Ok((status, note, file)) => {
@@ -1700,6 +1746,24 @@ mod tests {
         // The listing itself, sent whole: the downloader walks it.
         let (_, mode, _) = runner.create_web(&WebSendBody { link: None, images: Vec::new(), whole_page: true, ..one }, &p).await.unwrap();
         assert_eq!(mode, "gallery");
+        // A post its downloader cannot get (this one's file answers an
+        // error): the image the browser showed is taken, with the post
+        // page as its source.
+        let hidden = WebSendBody {
+            page: Some("https://fake.test/posts/999".into()),
+            images: vec![format!("{base}/data/21.png")],
+            title: Some("a post only a signed-in browser sees".into()),
+            ..Default::default()
+        };
+        let (job, mode, _) = runner.create_web(&hidden, &p).await.unwrap();
+        assert_eq!(mode, "post");
+        let done = wait_final(&lib, job.id).await;
+        assert_eq!((done.state, done.total, done.files, done.failed), (JobState::Done, 2, 1, 0), "{done:?}");
+        assert!(lib.job_item(job.id, 0).unwrap().unwrap().note.ends_with(SEEN_INSTEAD));
+        let taken = FileId::new(lib.job_item(job.id, 1).unwrap().unwrap().file_id.unwrap());
+        let urls = lib.store.read().unwrap().file_urls(taken).unwrap();
+        assert!(urls.contains(&"https://fake.test/posts/999".to_string()), "{urls:?}");
+
         // Nothing a download could start from.
         let none = WebSendBody { page: Some(page), whole_page: true, ..Default::default() };
         assert!(runner.create_web(&none, &p).await.unwrap_err().to_string().contains("no images were found"));

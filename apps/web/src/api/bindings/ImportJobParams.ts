@@ -25,4 +25,14 @@ subscription: number | null, query_index: number | null,
  * job leaves through. None: the route matched by domain, else the
  * default.
  */
-route: string | null, };
+route: string | null, 
+/**
+ * A browser's send of a post page: the files it showed there. They
+ * are taken if the page's downloader cannot get the post (a site
+ * that hides it from anyone not signed in).
+ */
+seen_files: Array<string>, 
+/**
+ * The page's title, for those files.
+ */
+seen_title: string | null, };

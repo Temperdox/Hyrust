@@ -1284,6 +1284,14 @@ pub struct ImportJobParams {
     /// default.
     #[serde(default)]
     pub route: Option<String>,
+    /// A browser's send of a post page: the files it showed there. They
+    /// are taken if the page's downloader cannot get the post (a site
+    /// that hides it from anyone not signed in).
+    #[serde(default)]
+    pub seen_files: Vec<String>,
+    /// The page's title, for those files.
+    #[serde(default)]
+    pub seen_title: Option<String>,
 }
 
 // Subscriptions
