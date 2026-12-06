@@ -5133,14 +5133,14 @@ button.folder.wanted .folder-name {
 }
 
 /* nothing to show: quiet, and not a button to press */
-.downloads-pill.empty {
+.downloads-pill.idle {
   cursor: default;
   color: var(--muted);
   border-color: var(--line);
   background: transparent;
 }
 
-.downloads-pill.empty:hover {
+.downloads-pill.idle:hover {
   border-color: var(--line);
   box-shadow: none;
   transform: none;

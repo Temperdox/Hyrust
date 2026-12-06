@@ -199,7 +199,7 @@ export default function Downloads({ onOpenSearch }: { onOpenSearch: (q: Partial<
         </section>
       )}
       <button
-        className={"downloads-pill" + (running.length > 0 ? " running" : "") + (showPicture ? " pictured" : "") + (open ? " open" : "") + (empty ? " empty" : "")}
+        className={"downloads-pill" + (running.length > 0 ? " running" : "") + (showPicture ? " pictured" : "") + (open ? " open" : "") + (empty ? " idle" : "")}
         onClick={() => !empty && setOpen((o) => !o)}
         aria-expanded={open && !empty}
         title={empty ? "downloads show here while they run and until you have looked at them" : open ? "hide the downloads" : "show the downloads"}
