@@ -4,6 +4,7 @@ import type { JobInfo } from "../api/bindings/JobInfo";
 import type { JobState } from "../api/bindings/JobState";
 import { useClient } from "../api/context";
 import type { QueryState } from "../state/pages";
+import { dismiss as dismissNotice, useNotices } from "../state/notifications";
 import { useStreamMode } from "../state/streamMode";
 import RichText, { esc } from "./RichText";
 
@@ -61,6 +62,13 @@ export default function Downloads({ onOpenSearch }: { onOpenSearch: (q: Partial<
     // job_changed events invalidate this; the interval covers a lost stream.
     refetchInterval: (q) => (q.state.data?.some((j) => !isFinal(j.state)) ? 3000 : 60_000),
   });
+
+  // A job's notice in the bell's panel goes when its card here is cleared:
+  // one acknowledgement, not two.
+  const notices = useNotices();
+  const clearNotices = (jobIds: number[]) => {
+    for (const n of notices) if (n.job != null && jobIds.includes(n.job)) dismissNotice(n.id);
+  };
 
   const [ack, setAck] = useState<Acknowledged>(loadAcknowledged);
   const acknowledge = (next: Acknowledged) => {
@@ -176,8 +184,9 @@ export default function Downloads({ onOpenSearch }: { onOpenSearch: (q: Partial<
                   // up to the newest of them; one dismissed singly that ended later stays dismissed
                   const since = Math.max(ack.since, ...finished.map((j) => j.updated_ms));
                   acknowledge({ since, ids: ack.ids.filter((n) => jobs.data?.some((x) => x.id === n && x.updated_ms > since)) });
+                  clearNotices(finished.map((j) => j.id));
                 }}
-                title="take the finished ones off this list; their notices stay in the bell's panel"
+                title="take the finished ones off this list, and their notices out of the bell's panel"
               >
                 clear finished
               </button>
@@ -192,7 +201,10 @@ export default function Downloads({ onOpenSearch }: { onOpenSearch: (q: Partial<
                   setOpen(false);
                   onOpenSearch({ terms: [`system:job=${j.id}`], fileDomain: "my files" }, j.name);
                 }}
-                onDismiss={() => acknowledge({ since: ack.since, ids: [...ack.ids.filter((n) => jobs.data?.some((x) => x.id === n)), j.id] })}
+                onDismiss={() => {
+                  acknowledge({ since: ack.since, ids: [...ack.ids.filter((n) => jobs.data?.some((x) => x.id === n)), j.id] });
+                  clearNotices([j.id]);
+                }}
               />
             ))}
           </div>
