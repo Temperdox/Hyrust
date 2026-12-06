@@ -77,19 +77,27 @@ question; the send still happens. Open the popup again to see the result.
   its tags. When the site will not give Hyrust the post (x.com hides
   posts marked sensitive from anyone not signed in), the file shown in
   the browser is taken instead, with the post as its source.
-- **SauceNAO lookup, then send to Hyrust** (images): Hyrust first asks
-  [SauceNAO](https://saucenao.com) (a reverse image search) which post
-  the image comes from. If that is on a site Hyrust has a downloader for
-  (e621 and pixiv are built in), it takes that post: the original file
-  with its tags, not the repost. Otherwise the image is taken as "Send
-  to Hyrust" would and tagged `source:<site>` (`source:x.com`), and the
-  notification says why no original was had. This sends the image's
-  address to saucenao.com, and needs a SauceNAO account: put its API key
-  in Hyrust's settings under query parameters (domain `saucenao.com`,
-  name `api_key`), and have FlareSolverr set up, as SauceNAO sits behind
-  a challenge page. A free account allows about 100 searches a day;
-  Hyrust asks at most one every 8 seconds and 90 a day. An image Hyrust
-  already has asks nothing.
+- **Look up image, then send to Hyrust** (images): Hyrust first asks
+  its reverse image searches which post the image comes from. If that
+  is on a site Hyrust has a downloader for (e621 and pixiv are built
+  in), it takes that post: the original file with its tags, not the
+  repost. Otherwise the image is taken as "Send to Hyrust" would and
+  tagged `source:<site>` (`source:x.com`), and the notification says
+  why no original was had. An image Hyrust already has asks nothing.
+
+  Each search is used once its key is in Hyrust's settings, in this
+  order, stopping at the first that leads to a post Hyrust can download:
+
+  1. [FuzzySearch](https://fuzzysearch.net) (e621, FurAffinity, Weasyl,
+     Twitter): under headers, domain `api.fuzzysearch.net`, name
+     `x-api-key`. Hyrust asks at most one every 5 seconds.
+  2. [SauceNAO](https://saucenao.com) (boorus, pixiv and more): under
+     query parameters, domain `saucenao.com`, name `api_key`. It sits
+     behind a challenge page, so FlareSolverr must be set up. Hyrust
+     asks at most one every 8 seconds and 90 a day.
+
+  Each one asked is sent the image's address and fetches the image
+  itself.
 - **Ask for tags, then send to Hyrust** (images): the page asks for
   tags, separated by commas, and the image is sent with them (on top of
   the tags set in the companion). The last answer is offered again.

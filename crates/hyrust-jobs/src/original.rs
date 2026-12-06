@@ -1,25 +1,98 @@
-//! Finding the original of an image a browser sent, through SauceNAO.
+//! Finding the original of an image a browser sent, through reverse
+//! image searches.
 //!
-//! A picture reposted on a social site has lost its tags. SauceNAO is a
-//! reverse image search over the boorus, pixiv and others: asked about
-//! the image's address it answers the posts that hold the same picture,
-//! each with how alike it is. A post on a site Hyrust has a downloader
-//! for is then downloaded in place of the repost, with its tags.
+//! A picture reposted on a social site has lost its tags. A lookup
+//! service asked about the image's address answers the posts that hold
+//! the same picture; a post on a site Hyrust has a downloader for is then
+//! downloaded in place of the repost, with its tags.
 //!
-//! SauceNAO takes no questions without an account's API key (a free one
-//! allows about 100 searches a day). The key is a url parameter in the
-//! network settings: domain `saucenao.com`, name `api_key`.
+//! Two services are known, each used when its key is in the network
+//! settings, in this order:
+//!
+//! * **FuzzySearch** (api.fuzzysearch.net): e621, FurAffinity, Weasyl and
+//!   Twitter, matched by perceptual hash. Its key is a header: domain
+//!   `api.fuzzysearch.net`, name `x-api-key`.
+//! * **SauceNAO** (saucenao.com): the boorus, pixiv and many more. Its
+//!   key is a query parameter: domain `saucenao.com`, name `api_key`. It
+//!   sits behind a challenge page, so it needs FlareSolverr too.
 
 use serde_json::Value;
 
-/// In the note of an item whose file is the original SauceNAO found.
-pub const FOUND_BY: &str = "the original, found by SauceNAO";
+/// In the note of an item whose file is an original a lookup found:
+/// followed by the service's name, a colon and the post's address.
+pub const FOUND_BY: &str = "the original, found by";
+
+/// Starts the part of an item's note that says why no original was had.
+pub const NO_ORIGINAL: &str = "no original:";
+
+/// A lookup service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    FuzzySearch,
+    SauceNao,
+}
+
+impl Lookup {
+    pub fn name(self) -> &'static str {
+        match self {
+            Lookup::FuzzySearch => "FuzzySearch",
+            Lookup::SauceNao => "SauceNAO",
+        }
+    }
+}
+
+/// FuzzySearch compares 64-bit picture hashes: this many bits apart at
+/// most is the same picture, recompressed or resized.
+const MAX_DISTANCE: i64 = 5;
+
+/// FuzzySearch's question: which posts hold the image at `image`.
+pub fn fuzzysearch_question(base: &str, image: &str) -> Option<String> {
+    hyrust_net::with_query(base, &[("url", image)])
+}
+
+/// The post pages FuzzySearch's answer names, nearest first (and e621,
+/// which has the tags, before the others at the same distance).
+pub fn fuzzysearch_candidates(body: &[u8]) -> Result<Vec<String>, String> {
+    let v: Value = serde_json::from_slice(body).map_err(|_| "FuzzySearch's answer could not be read".to_string())?;
+    let Some(results) = v.as_array() else {
+        return Err("FuzzySearch's answer could not be read".into());
+    };
+    let mut scored: Vec<(i64, u8, String)> = Vec::new();
+    for r in results {
+        let Some(distance) = number(&r["distance"]).map(|d| d as i64) else { continue };
+        if distance > MAX_DISTANCE {
+            continue;
+        }
+        let Some(id) = r["site_id_str"].as_str().map(str::to_string).or_else(|| number(&r["site_id"]).map(|n| (n as i64).to_string())) else {
+            continue;
+        };
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let (rank, url) = match r["site"].as_str().unwrap_or_default() {
+            "e621" => (0, format!("https://e621.net/posts/{id}")),
+            "FurAffinity" => (1, format!("https://www.furaffinity.net/view/{id}/")),
+            "Weasyl" => (2, format!("https://www.weasyl.com/submission/{id}")),
+            "Twitter" => (3, format!("https://x.com/i/status/{id}")),
+            _ => continue,
+        };
+        scored.push((distance, rank, url));
+    }
+    scored.sort();
+    let mut out: Vec<String> = Vec::new();
+    for (_, _, u) in scored {
+        if !out.contains(&u) {
+            out.push(u);
+        }
+    }
+    Ok(out)
+}
 
 /// Results less alike than this are other pictures more often than not.
 const MIN_SIMILARITY: f64 = 80.0;
 
-/// The question: which posts hold the image at `image`.
-pub fn question(base: &str, image: &str) -> Option<String> {
+/// SauceNAO's question: which posts hold the image at `image`.
+pub fn saucenao_question(base: &str, image: &str) -> Option<String> {
     hyrust_net::with_query(base, &[("output_type", "2"), ("db", "999"), ("numres", "8"), ("url", image)])
 }
 
@@ -44,7 +117,7 @@ fn plain(text: &str) -> String {
 
 /// The post pages SauceNAO's answer names for pictures alike enough, best
 /// match first. `Err` says why there is no answer to read.
-pub fn candidates(body: &[u8]) -> Result<Vec<String>, String> {
+pub fn saucenao_candidates(body: &[u8]) -> Result<Vec<String>, String> {
     let v: Value = serde_json::from_slice(body).map_err(|_| "SauceNAO's answer could not be read".to_string())?;
     let header = &v["header"];
     let Some(results) = v["results"].as_array() else {
@@ -115,7 +188,7 @@ mod tests {
                 { "header": { "similarity": "96.4", "index_id": 29 }, "data": { "ext_urls": ["https://e621.net/post/show/1234"], "e621_id": 1234, "source": "https://example.com/art/9" } },
             ]
         });
-        let urls = candidates(body.to_string().as_bytes()).unwrap();
+        let urls = saucenao_candidates(body.to_string().as_bytes()).unwrap();
         assert_eq!(
             urls,
             vec![
@@ -131,18 +204,38 @@ mod tests {
 
     #[test]
     fn no_match_is_an_empty_list_and_a_refusal_says_why() {
-        assert!(candidates(br#"{"header":{"status":0},"results":[]}"#).unwrap().is_empty());
-        assert!(candidates(br#"{"header":{"status":0}}"#).unwrap().is_empty());
+        assert!(saucenao_candidates(br#"{"header":{"status":0},"results":[]}"#).unwrap().is_empty());
+        assert!(saucenao_candidates(br#"{"header":{"status":0}}"#).unwrap().is_empty());
         let anonymous = br#"{"header":{"status":-1,"message":"The anonymous account type does not permit API usage."}}"#;
-        assert!(candidates(anonymous).unwrap_err().contains("needs an API key"));
+        assert!(saucenao_candidates(anonymous).unwrap_err().contains("needs an API key"));
         let limit = br#"{"header":{"status":-2,"message":"<strong>Daily Search Limit Exceeded.</strong><br />Try later."}}"#;
-        assert_eq!(candidates(limit).unwrap_err(), "SauceNAO: Daily Search Limit Exceeded.Try later.");
-        assert!(candidates(b"<html>Just a moment...</html>").is_err());
+        assert_eq!(saucenao_candidates(limit).unwrap_err(), "SauceNAO: Daily Search Limit Exceeded.Try later.");
+        assert!(saucenao_candidates(b"<html>Just a moment...</html>").is_err());
+    }
+
+    #[test]
+    fn fuzzysearch_names_the_nearest_posts_and_e621_first() {
+        let body = serde_json::json!([
+            { "site": "Twitter", "site_id": 99, "site_id_str": "99", "distance": 0, "url": "https://pbs.twimg.com/media/a.jpg", "filename": "a.jpg", "tags": [] },
+            { "site": "FurAffinity", "site_info": { "file_id": 4 }, "site_id": 555, "site_id_str": "555", "distance": 2, "url": "u", "filename": "f", "tags": [] },
+            { "site": "e621", "site_info": { "sources": [] }, "site_id": 1234, "site_id_str": "1234", "distance": 2, "url": "u", "filename": "f", "tags": [] },
+            { "site": "e621", "site_info": { "sources": [] }, "site_id": 7, "site_id_str": "7", "distance": 9, "url": "u", "filename": "f", "tags": [] },
+            { "site": "Unknown", "site_id": 1, "site_id_str": "1", "distance": 0, "url": "u", "filename": "f", "tags": [] },
+        ]);
+        assert_eq!(
+            fuzzysearch_candidates(body.to_string().as_bytes()).unwrap(),
+            vec!["https://x.com/i/status/99", "https://e621.net/posts/1234", "https://www.furaffinity.net/view/555/"],
+            "nine bits apart is another picture"
+        );
+        assert!(fuzzysearch_candidates(b"[]").unwrap().is_empty());
+        assert!(fuzzysearch_candidates(b"\"unavailable\"").is_err());
+        let q = fuzzysearch_question("https://api.fuzzysearch.net/v1/url", "https://a.example/b.png?c=d&e").unwrap();
+        assert_eq!(q, "https://api.fuzzysearch.net/v1/url?url=https%3A%2F%2Fa.example%2Fb.png%3Fc%3Dd%26e");
     }
 
     #[test]
     fn the_question_carries_the_image_address_whole() {
-        let q = question("https://saucenao.com/search.php", "https://pbs.twimg.com/media/abc?format=jpg&name=orig").unwrap();
+        let q = saucenao_question("https://saucenao.com/search.php", "https://pbs.twimg.com/media/abc?format=jpg&name=orig").unwrap();
         assert!(q.ends_with("&url=https%3A%2F%2Fpbs.twimg.com%2Fmedia%2Fabc%3Fformat%3Djpg%26name%3Dorig"), "{q}");
     }
 }

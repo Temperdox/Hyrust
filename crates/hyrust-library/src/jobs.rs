@@ -88,8 +88,26 @@ impl Library {
     }
 
     /// The file known under an MD5, if any.
+    /// The file with this MD5 that the library holds or remembers
+    /// deleting (see `files_with_url`).
     pub fn file_by_md5(&self, md5: &hyrust_core::Md5) -> Result<Option<FileId>> {
-        Ok(self.store.read()?.file_id_by_md5(md5)?)
+        let read = self.store.read()?;
+        let Some(id) = read.file_id_by_md5(md5)? else { return Ok(None) };
+        Ok(self.kept(&read, id)?.then_some(id))
+    }
+
+    /// Whether the library holds a file or remembers deleting it: it is in
+    /// a file domain or the trash, or a deletion record names it. A file
+    /// removed "as if never imported" (`discard`) is neither; its record
+    /// stays only because file ids are never reused, and nothing that asks
+    /// "do we have this already?" may count it.
+    fn kept(&self, read: &hyrust_store::ReadTxn, file: FileId) -> Result<bool> {
+        for s in read.services()? {
+            if s.kind.is_file_domain() && (read.domain_membership(s.id, file)?.is_some() || read.deletion_record(s.id, file)?.is_some()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Replace a file's notes by name, keeping other notes.
@@ -252,8 +270,17 @@ impl Library {
     }
 
     /// Files already known under a URL, for "already in db" checks.
+    /// The files known under a url that the library holds or remembers
+    /// deleting: what a download checks before fetching it again.
     pub fn files_with_url(&self, url: &str) -> Result<Vec<FileId>> {
-        Ok(self.store.read()?.files_with_url(url)?)
+        let read = self.store.read()?;
+        let mut out = Vec::new();
+        for id in read.files_with_url(url)? {
+            if self.kept(&read, id)? {
+                out.push(id);
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -336,5 +363,43 @@ mod tests {
         assert_eq!(lib.files_with_url("https://x/post/1").unwrap(), vec![id]);
         assert!(lib.files_with_url("https://x/other").unwrap().is_empty());
         assert_eq!(lib.detail(id).unwrap().unwrap().urls.len(), 2);
+    }
+
+    #[test]
+    fn a_file_removed_as_if_never_imported_is_not_known_by_its_url_or_hash() {
+        let (_dir, lib) = lib();
+        let add = |bytes: &[u8], url: &str| {
+            let id = FileId::new(lib.import_bytes(bytes.to_vec(), None, &ImportOptions::default()).unwrap().id);
+            lib.add_file_urls(id, &[url.to_string()]).unwrap();
+            id
+        };
+        let md5 = |bytes: &[u8]| hyrust_media::hash_bytes(bytes).md5;
+        let (gone, deleted) = (add(b"gone", "https://x/gone"), add(b"deleted", "https://x/deleted"));
+        assert_eq!(lib.file_by_md5(&md5(b"gone")).unwrap(), Some(gone));
+
+        // Deleted the usual way: the library remembers, and a download of
+        // the url is still skipped.
+        lib.trash(&[deleted], None).unwrap();
+        assert_eq!(lib.files_with_url("https://x/deleted").unwrap(), vec![deleted]);
+        lib.purge(&[deleted]).unwrap();
+        assert_eq!(lib.files_with_url("https://x/deleted").unwrap(), vec![deleted]);
+        assert_eq!(lib.file_by_md5(&md5(b"deleted")).unwrap(), Some(deleted));
+
+        // Removed as if never imported: nothing knows it any more.
+        lib.discard(&[gone]).unwrap();
+        assert!(lib.files_with_url("https://x/gone").unwrap().is_empty());
+        assert_eq!(lib.file_by_md5(&md5(b"gone")).unwrap(), None);
+        assert!(lib.store.read().unwrap().file_urls(gone).unwrap().is_empty());
+        // One discarded before its urls were forgotten on the way out (an
+        // older build's): still not known.
+        let old = add(b"old", "https://x/old");
+        lib.discard(&[old]).unwrap();
+        lib.add_file_urls(old, &["https://x/old".to_string()]).unwrap();
+        assert!(lib.files_with_url("https://x/old").unwrap().is_empty());
+
+        // The same bytes come in again as a new import, and are known again.
+        let again = lib.import_bytes(b"gone".to_vec(), None, &ImportOptions::default()).unwrap();
+        lib.add_file_urls(FileId::new(again.id), &["https://x/gone".to_string()]).unwrap();
+        assert_eq!(lib.files_with_url("https://x/gone").unwrap().len(), 1);
     }
 }

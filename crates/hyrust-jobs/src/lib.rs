@@ -106,7 +106,8 @@ fn japan_problems(exit: Option<(&str, &str)>, solver: bool) -> Vec<String> {
 }
 
 mod original;
-pub use original::FOUND_BY;
+use original::Lookup;
+pub use original::{FOUND_BY, NO_ORIGINAL};
 
 /// Ends the note of a post page whose downloader was refused, when the
 /// files the browser showed are taken in its place.
@@ -723,30 +724,44 @@ impl Runner {
                 let it = item.clone();
                 blocking(move || lib.put_job_item(id, i, &it)).await?;
             }
-            // A browser's send that wants the original: SauceNAO is asked
-            // once, before anything is downloaded.
+            // A browser's send that wants the original: the lookup services
+            // are asked once, one after the other until one leads to a post
+            // that can be had, before anything is downloaded.
             let mut original: Option<ItemOutcome> = None;
             // Why what was sent is taken after all; told in the item's note.
             let mut unfound: Option<String> = None;
             if index == 0
                 && let Some(image) = params.find_original.take()
             {
-                match self.find_original(&image, params.seen_site.as_deref()).await {
-                    Ok(url) => {
-                        self.log(id, LogLevel::Info, format!("SauceNAO found the original: {url}")).await;
-                        match self.import_url(id, &url, &ctx, &mut gallery).await {
-                            Ok((status, note, Some(file))) => {
-                                let note = if note.is_empty() { String::new() } else { format!("{note}; ") };
-                                original = Some(Ok((status, format!("{note}{}: {url}", original::FOUND_BY), Some(file))));
-                            }
-                            Ok((_, note, None)) => unfound = Some(format!("SauceNAO's match {url} could not be taken ({note})")),
-                            Err(e) => unfound = Some(format!("SauceNAO's match {url} could not be taken ({e})")),
-                        }
-                    }
-                    Err(why) => unfound = Some(why),
+                let lookups = self.lookups();
+                let mut whys: Vec<String> = Vec::new();
+                if lookups.is_empty() {
+                    whys.push(
+                        "no image lookup is set up: add a FuzzySearch key (header x-api-key for api.fuzzysearch.net) or a SauceNAO key (query parameter api_key for saucenao.com) in settings"
+                            .into(),
+                    );
                 }
-                if let Some(why) = &unfound {
+                for by in lookups {
+                    match self.find_original(by, &image, params.seen_site.as_deref()).await {
+                        Ok(url) => {
+                            self.log(id, LogLevel::Info, format!("{} found the original: {url}", by.name())).await;
+                            match self.import_url(id, &url, &ctx, &mut gallery).await {
+                                Ok((status, note, Some(file))) => {
+                                    let note = if note.is_empty() { String::new() } else { format!("{note}; ") };
+                                    original = Some(Ok((status, format!("{note}{} {}: {url}", original::FOUND_BY, by.name()), Some(file))));
+                                    break;
+                                }
+                                Ok((_, note, None)) => whys.push(format!("{}'s match {url} could not be taken ({note})", by.name())),
+                                Err(e) => whys.push(format!("{}'s match {url} could not be taken ({e})", by.name())),
+                            }
+                        }
+                        Err(why) => whys.push(why),
+                    }
+                }
+                if original.is_none() {
+                    let why = whys.join("; ");
                     self.log(id, LogLevel::Warn, format!("{why}; taking what was sent")).await;
+                    unfound = Some(format!("{} {why}", original::NO_ORIGINAL));
                 }
                 // What was sent is taken as it is, and says where it is from.
                 if original.is_none()
@@ -1066,30 +1081,51 @@ impl Runner {
         ))
     }
 
-    /// Ask SauceNAO which post holds the image at `image`, and name the
-    /// first one Hyrust has a downloader for. `Err` says why there is
-    /// none, in words for the job's log.
-    async fn find_original(&self, image: &str, site: Option<&str>) -> std::result::Result<String, String> {
-        let question = original::question(&self.fetcher.config().saucenao_url, image)
-            .ok_or_else(|| "SauceNAO's address in the settings is not a web address".to_string())?;
-        // The error's own text is not passed on: its url holds the API key.
+    /// The lookup services whose key is in the network settings, in the
+    /// order they are asked.
+    fn lookups(&self) -> Vec<Lookup> {
+        let cfg = self.fetcher.config();
+        let mut out = Vec::new();
+        if self.fetcher.has_header(&cfg.fuzzysearch_url, "x-api-key") {
+            out.push(Lookup::FuzzySearch);
+        }
+        if self.fetcher.has_param(&cfg.saucenao_url, "api_key") {
+            out.push(Lookup::SauceNao);
+        }
+        out
+    }
+
+    /// Ask a lookup service which post holds the image at `image`, and
+    /// name the first one Hyrust has a downloader for. `Err` says why
+    /// there is none, in words for the job's log.
+    async fn find_original(&self, by: Lookup, image: &str, site: Option<&str>) -> std::result::Result<String, String> {
+        let name = by.name();
+        let cfg = self.fetcher.config();
+        let question = match by {
+            Lookup::FuzzySearch => original::fuzzysearch_question(&cfg.fuzzysearch_url, image),
+            Lookup::SauceNao => original::saucenao_question(&cfg.saucenao_url, image),
+        }
+        .ok_or_else(|| format!("{name}'s address in the settings is not a web address"))?;
+        // The error's own text is not passed on: its url may hold the API key.
         let answer = self.fetcher.get_for(None, &question, &[], &[]).await.map_err(|e| match e {
-            hyrust_net::NetError::Status { status: 429, .. } => "SauceNAO's search limit is used up for now".to_string(),
-            hyrust_net::NetError::Status { status: 403, .. } => {
-                "SauceNAO refused the search: check its API key in settings (url parameters: saucenao.com, api_key)".to_string()
-            }
-            hyrust_net::NetError::Status { status, .. } => format!("SauceNAO answered http {status}"),
+            hyrust_net::NetError::Status { status: 429, .. } => format!("{name}'s search limit is used up for now"),
+            hyrust_net::NetError::Status { status: 401 | 403, .. } => format!("{name} refused the search: check its API key in settings"),
+            hyrust_net::NetError::Status { status: 400, .. } => format!("{name} could not fetch the image itself"),
+            hyrust_net::NetError::Status { status, .. } => format!("{name} answered http {status}"),
             hyrust_net::NetError::Bandwidth { wait_secs, .. } => {
-                format!("SauceNAO has been asked as often as Hyrust allows; more in about {}", hyrust_net::human_wait(wait_secs))
+                format!("{name} has been asked as often as Hyrust allows; more in about {}", hyrust_net::human_wait(wait_secs))
             }
             hyrust_net::NetError::Challenge { .. } | hyrust_net::NetError::Solver(_) => {
-                "SauceNAO sits behind a challenge page: it needs FlareSolverr set up in settings".to_string()
+                format!("{name} sits behind a challenge page: it needs FlareSolverr set up in settings")
             }
-            _ => "SauceNAO could not be reached".to_string(),
+            _ => format!("{name} could not be reached"),
         })?;
-        let found = original::candidates(&answer.bytes)?;
+        let found = match by {
+            Lookup::FuzzySearch => original::fuzzysearch_candidates(&answer.bytes),
+            Lookup::SauceNao => original::saucenao_candidates(&answer.bytes),
+        }?;
         if found.is_empty() {
-            return Err("SauceNAO does not know the image".into());
+            return Err(format!("{name} does not know the image"));
         }
         let set = self.downloaders.read().expect("downloader lock poisoned");
         let usable: Vec<&String> = found
@@ -1104,7 +1140,7 @@ impl Runner {
             .find(|u| japan_only_site(u).is_none())
             .or(usable.first())
             .map(|u| u.to_string())
-            .ok_or_else(|| "SauceNAO knows the image, but only on sites Hyrust has no downloader for".to_string())
+            .ok_or_else(|| format!("{name} knows the image, but only on sites Hyrust has no downloader for"))
     }
 
     /// Before a pixiv or fanbox download: the connection must come out in
@@ -1876,6 +1912,111 @@ mod tests {
         assert!(runner.create_web(&none, &p).await.unwrap_err().to_string().contains("no images were found"));
     }
 
+    #[tokio::test]
+    async fn every_lookup_with_a_key_is_asked_in_turn_and_none_without() {
+        use hyrust_api_types::{DomainHeader, DomainParam, NetworkSettings, WebSendBody};
+        use std::sync::atomic::AtomicU32;
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let base = fake_booru().await;
+        let host = base.trim_start_matches("http://").to_string();
+        // FuzzySearch knows picture 51 as e621 post 2 and picture 52 only
+        // on a site with no downloader; SauceNAO knows 52 as e621 post 3.
+        static FUZZY: AtomicU32 = AtomicU32::new(0);
+        static SAUCE: AtomicU32 = AtomicU32::new(0);
+        let services = serve(
+            Router::new()
+                .route(
+                    "/v1/url",
+                    get(|headers: axum::http::HeaderMap, q: axum::extract::Query<HashMap<String, String>>| async move {
+                        FUZZY.fetch_add(1, Ordering::SeqCst);
+                        if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("fz") {
+                            return (axum::http::StatusCode::UNAUTHORIZED, axum::Json(serde_json::json!(null)));
+                        }
+                        let image = q.get("url").cloned().unwrap_or_default();
+                        let found = if image.ends_with("/data/51.png") {
+                            serde_json::json!([{ "site": "e621", "site_id": 2, "site_id_str": "2", "distance": 1 }])
+                        } else if image.ends_with("/data/52.png") {
+                            serde_json::json!([{ "site": "FurAffinity", "site_id": 8, "site_id_str": "8", "distance": 0 }])
+                        } else {
+                            serde_json::json!([])
+                        };
+                        (axum::http::StatusCode::OK, axum::Json(found))
+                    }),
+                )
+                .route(
+                    "/search.php",
+                    get(|q: axum::extract::Query<HashMap<String, String>>| async move {
+                        SAUCE.fetch_add(1, Ordering::SeqCst);
+                        let image = q.get("url").cloned().unwrap_or_default();
+                        axum::Json(if image.ends_with("/data/52.png") {
+                            serde_json::json!({ "header": { "status": 0 }, "results": [{ "header": { "similarity": "91" }, "data": { "e621_id": 3 } }] })
+                        } else {
+                            serde_json::json!({ "header": { "status": 0 }, "results": [] })
+                        })
+                    }),
+                ),
+        )
+        .await;
+        let fetcher = Arc::new(
+            Fetcher::new(NetConfig {
+                per_domain_min_delay_ms: 0,
+                retries: 0,
+                saucenao_url: format!("{services}/search.php"),
+                fuzzysearch_url: format!("{services}/v1/url"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let runner = Runner::with_downloaders(Arc::clone(&lib), Arc::clone(&fetcher), 1, local_set_for("e621.net", &host));
+        let _loop = runner.start();
+        let p = ImportJobParams::default();
+        let send = |n: u32| WebSendBody {
+            page: Some(format!("https://social.example/status/{n}")),
+            images: vec![format!("{base}/data/{n}.png")],
+            find_original: true,
+            ..Default::default()
+        };
+        let note = |job: u64| lib.job_item(job, 0).unwrap().unwrap().note;
+        let asked = || (FUZZY.load(Ordering::SeqCst), SAUCE.load(Ordering::SeqCst));
+
+        // No key at all: nothing is asked, and the note says what to set up.
+        let (job, _, _) = runner.create_web(&send(50), &p).await.unwrap();
+        assert_eq!(wait_final(&lib, job.id).await.files, 1);
+        assert!(note(job.id).contains(&format!("{NO_ORIGINAL} no image lookup is set up")), "{}", note(job.id));
+        assert_eq!(asked(), (0, 0));
+
+        let settings = NetworkSettings {
+            headers: vec![DomainHeader { domain: "127.0.0.1".into(), name: "x-api-key".into(), value: "fz".into() }],
+            params: vec![DomainParam { domain: "127.0.0.1".into(), name: "api_key".into(), value: "k".into() }],
+            ..Default::default()
+        };
+        fetcher.apply(&settings, &[]).unwrap();
+
+        // FuzzySearch finds it: SauceNAO is not asked.
+        let (job, _, _) = runner.create_web(&send(51), &p).await.unwrap();
+        assert_eq!(wait_final(&lib, job.id).await.files, 1);
+        assert!(note(job.id).ends_with(&format!("{FOUND_BY} FuzzySearch: https://e621.net/posts/2")), "{}", note(job.id));
+        assert_eq!(asked(), (1, 0));
+
+        // FuzzySearch's only match cannot be downloaded: SauceNAO's is taken.
+        let (job, _, _) = runner.create_web(&send(52), &p).await.unwrap();
+        assert_eq!(wait_final(&lib, job.id).await.files, 1);
+        assert!(note(job.id).ends_with(&format!("{FOUND_BY} SauceNAO: https://e621.net/posts/3")), "{}", note(job.id));
+        assert_eq!(asked(), (2, 1));
+
+        // Neither knows it: both reasons are told, and the image is tagged.
+        let (job, _, _) = runner.create_web(&send(53), &p).await.unwrap();
+        assert_eq!(wait_final(&lib, job.id).await.files, 1);
+        assert!(
+            note(job.id).ends_with(&format!("{NO_ORIGINAL} FuzzySearch does not know the image; SauceNAO does not know the image")),
+            "{}",
+            note(job.id)
+        );
+        assert_eq!(lib.search_bitmap(&["source:social.example".to_string()], None, None).unwrap().len(), 2);
+        assert_eq!(asked(), (3, 2));
+    }
+
     /// Which of the addresses `original::candidates` builds the built-in
     /// downloaders take as a post. Printed, not asserted: a user's own
     /// downloaders add to these.
@@ -1933,6 +2074,9 @@ mod tests {
             Fetcher::new(NetConfig { per_domain_min_delay_ms: 0, retries: 0, saucenao_url: format!("{sauce}/search.php"), ..Default::default() })
                 .unwrap(),
         );
+        // Its key is in the settings, so it is asked; FuzzySearch's is not.
+        let key = hyrust_api_types::DomainParam { domain: "127.0.0.1".into(), name: "api_key".into(), value: "k".into() };
+        fetcher.apply(&hyrust_api_types::NetworkSettings { params: vec![key], ..Default::default() }, &[]).unwrap();
         let runner = Runner::with_downloaders(Arc::clone(&lib), fetcher, 1, local_set(&host));
         let _loop = runner.start();
         let p = ImportJobParams::default();
@@ -1950,7 +2094,7 @@ mod tests {
         let done = wait_final(&lib, job.id).await;
         assert_eq!((done.state, done.total, done.files), (JobState::Done, 1, 1), "{done:?}");
         let item = lib.job_item(job.id, 0).unwrap().unwrap();
-        assert!(item.note.ends_with(&format!("{FOUND_BY}: https://fake.test/posts/2")), "{}", item.note);
+        assert!(item.note.ends_with(&format!("{FOUND_BY} SauceNAO: https://fake.test/posts/2")), "{}", item.note);
         let file = FileId::new(item.file_id.unwrap());
         assert!(tagged("hat").contains(file.raw()) && tagged("creator:painter").contains(file.raw()));
         let urls = lib.store.read().unwrap().file_urls(file).unwrap();
@@ -1967,6 +2111,7 @@ mod tests {
             let file = lib.job_item(job.id, 0).unwrap().unwrap().file_id.unwrap();
             assert!(tagged("source:social.example").contains(file), "picture {n}");
             let note = lib.job_item(job.id, 0).unwrap().unwrap().note;
+            assert!(note.contains(NO_ORIGINAL), "{note}");
             assert!(note.ends_with(if n == 32 { "SauceNAO does not know the image" } else { "(saucenao.com, api_key)" }), "{note}");
             assert!(!tagged("hat").contains(file));
             let urls = lib.store.read().unwrap().file_urls(FileId::new(file)).unwrap();
@@ -2554,9 +2699,14 @@ mod tests {
     /// The e6 family definitions for a fake domain, with the API forms and
     /// the gallery generator pointed at the local server.
     fn local_set(host: &str) -> DownloaderSet {
+        local_set_for("fake.test", host)
+    }
+
+    /// The e621 family's downloaders for `domain`, answered by the fake booru at `host`.
+    fn local_set_for(domain: &str, host: &str) -> DownloaderSet {
         use hyrust_downloader::strings::{Conversion, StringMatch, StringProcessor};
         use hyrust_downloader::url_class::{DomainMask, Parameter};
-        let mut set = hyrust_downloader::builtin::e6_family("fake.test");
+        let mut set = hyrust_downloader::builtin::e6_family(domain);
         let mut extra = Vec::new();
         for c in &mut set.url_classes {
             for conv in &mut c.api_lookup_converter.conversions {

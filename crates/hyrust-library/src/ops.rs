@@ -340,22 +340,24 @@ impl Library {
     }
 
     /// Remove files as if they had never been imported: out of every local
-    /// file domain, no deletion record left behind, bytes and thumbnail gone.
-    /// Unlike `purge` this works from any domain and the same bytes import
-    /// again later as a new file. Meant for cleaning up after a test run.
+    /// file domain, no deletion record left behind, the urls they were
+    /// seen at forgotten, bytes and thumbnail gone. Unlike `purge` this
+    /// works from any domain, and the same bytes or the same url import
+    /// again later as a new file.
     pub fn discard(&self, ids: &[FileId]) -> Result<PurgeReport> {
         let my_files = self.my_files()?.id;
         let trash = self.trash_service()?.id;
         let mut report = PurgeReport::default();
-        let victims = {
+        let (victims, urls) = {
             let read = self.store.read()?;
-            let mut v = Vec::new();
+            let (mut v, mut urls) = (Vec::new(), Vec::new());
             for id in ids {
                 if let Some(rec) = read.file(*id)? {
+                    urls.push(read.file_urls(rec.id)?);
                     v.push(rec);
                 }
             }
-            v
+            (v, urls)
         };
         if victims.is_empty() {
             return Ok(report);
@@ -368,6 +370,17 @@ impl Library {
             for v in &victims {
                 w.clear_deletion(domain, v.id)?;
             }
+        }
+        // A url still tied to the file would have a later download of it
+        // skipped as "already in db".
+        for (v, urls) in victims.iter().zip(&urls) {
+            let mut known = Vec::new();
+            for u in urls {
+                if let Some(id) = w.url_id(u)? {
+                    known.push(id);
+                }
+            }
+            w.remove_file_urls(v.id, &known)?;
         }
         let ids: Vec<FileId> = victims.iter().map(|v| v.id).collect();
         w.set_inbox(&ids, false)?;

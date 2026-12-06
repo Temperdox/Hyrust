@@ -54,7 +54,7 @@ chrome.permissions.onAdded.addListener(async () => {
 const MENUS = [
   // An image has several: the browser puts them in a "Hyrust companion" submenu.
   { id: "hyrust-image", title: "Send to Hyrust", contexts: ["image"] },
-  { id: "hyrust-image-original", title: "SauceNAO lookup, then send to Hyrust", contexts: ["image"] },
+  { id: "hyrust-image-original", title: "Look up image, then send to Hyrust", contexts: ["image"] },
   { id: "hyrust-image-tags", title: "Ask for tags, then send to Hyrust", contexts: ["image"] },
   { id: "hyrust-image-search", title: "SauceNAO reverse image search", contexts: ["image"] },
   { id: "hyrust-video", title: "Send video to Hyrust", contexts: ["video"] },
@@ -119,13 +119,13 @@ async function report(cfg, r) {
     const note = item?.note || j.error || "";
     // the site would not give Hyrust the post, so it took the file shown here
     const shown = note.includes("taking what the browser showed instead");
-    // SauceNAO was asked: either its match was taken, or the note says why not
-    const found = note.match(/the original, found by SauceNAO: (\S+)/);
-    const why = r.sought && !found ? note.match(/SauceNAO.*$/)?.[0] || "" : "";
+    // a lookup was asked for: either a match was taken, or the note says why not
+    const found = note.match(/the original, found by ([^:]+): (\S+)/);
+    const why = r.sought && !found ? note.match(/no original: (.*)$/)?.[1] || "" : "";
     const source = (j.params?.tags || []).find((t) => t.startsWith("source:"));
     const unfound = why ? ` No original: ${why}.` + (source ? ` Tagged ${source}.` : "") : "";
     if (j.files >= 1) {
-      if (found) return tell(true, `Added to Hyrust: the original from ${H.siteOf(found[1]) || "its own site"}, found by SauceNAO, with its tags.`, id);
+      if (found) return tell(true, `Added to Hyrust: the original from ${H.siteOf(found[2]) || "its own site"}, found by ${found[1]}, with its tags.`, id);
       if (shown) return tell(true, "Added to Hyrust as shown here: the site would not give Hyrust the post itself, so it has no post tags." + unfound, id);
       return tell(true, (r.mode === "post" ? "Added to Hyrust, with the post's tags." : why ? "Added to Hyrust as shown here." : "Added to Hyrust.") + unfound, id);
     }

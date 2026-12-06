@@ -128,7 +128,12 @@ pub fn builtin_limits() -> Vec<DomainLimit> {
         slow("e926.net", 1500, None),
         // A free SauceNAO account allows 4 searches in 30 s and 100 a day.
         slow("saucenao.com", 8000, Some((20, 60, 90))),
+        slow("fuzzysearch.net", 5000, Some((30, 200, 1000))),
     ]
+}
+
+fn url_host(url: &str) -> Option<String> {
+    url::Url::parse(url).ok()?.host_str().map(str::to_ascii_lowercase)
 }
 
 /// `url` with these query parameters added, each encoded.
@@ -196,6 +201,8 @@ pub struct NetConfig {
     /// SauceNAO's search address: asked which post holds an image when a
     /// browser's send wants the original looked for.
     pub saucenao_url: String,
+    /// FuzzySearch's search-by-url address, asked the same.
+    pub fuzzysearch_url: String,
     /// A site that answers 429 (too many requests) is left alone this long
     /// unless it names a time itself; each 429 in a row doubles it.
     pub rate_limit_cooldown_secs: u64,
@@ -232,6 +239,7 @@ impl Default for NetConfig {
             per_domain_requests_per_day: 2500,
             geo_lookup_url: "https://ipinfo.io/json".into(),
             saucenao_url: "https://saucenao.com/search.php".into(),
+            fuzzysearch_url: "https://api.fuzzysearch.net/v1/url".into(),
             rate_limit_cooldown_secs: 60,
             global_bytes_per_day: 16 * GIB,
             subscription_requests_per_day: 1000,
@@ -585,6 +593,19 @@ impl Fetcher {
             "network settings applied"
         );
         Ok(())
+    }
+
+    /// Whether the settings hold a query parameter of this name for the
+    /// url's host: an API key a service wants in the url.
+    pub fn has_param(&self, url: &str, name: &str) -> bool {
+        let Some(host) = url_host(url) else { return false };
+        self.routing().params.iter().any(|p| p.name.eq_ignore_ascii_case(name) && !p.value.trim().is_empty() && domain_matches(&p.domain, &host))
+    }
+
+    /// Whether the settings hold a header of this name for the url's host.
+    pub fn has_header(&self, url: &str, name: &str) -> bool {
+        let Some(host) = url_host(url) else { return false };
+        self.routing().headers.iter().any(|h| h.name.eq_ignore_ascii_case(name) && !h.value.trim().is_empty() && domain_matches(&h.domain, &host))
     }
 
     pub fn config(&self) -> &NetConfig {
