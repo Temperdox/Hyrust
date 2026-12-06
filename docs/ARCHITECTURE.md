@@ -204,6 +204,8 @@ moderator, admin and a single owner.
   account settings let decide accepts or denies it: a least role
   (moderator unless changed) and any accounts named beside it. Removing an
   account removes all of it and takes its votes out of the scores. The
+  app's accounts page lists the requests for those who decide them;
+  accepting can add the query to a subscription in the same step. The
   booru's listing applies the caller's blacklist on the server and can be
   narrowed to favourites, a collection or the feed of followed searches;
   none of it shows a file the content rules hide.

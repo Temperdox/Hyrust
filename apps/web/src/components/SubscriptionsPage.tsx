@@ -234,7 +234,7 @@ export default function SubscriptionsPage({
 }
 
 /// The body that reproduces a subscription as it is, queries included.
-function toBody(s: SubscriptionInfo): SubscriptionBody {
+export function toBody(s: SubscriptionInfo): SubscriptionBody {
   return {
     name: s.name,
     gug: s.gug,

@@ -22,6 +22,8 @@ import type { SearchRequest } from "./bindings/SearchRequest";
 import type { SearchResponse } from "./bindings/SearchResponse";
 import type { ServiceInfo } from "./bindings/ServiceInfo";
 import type { SimilarHit } from "./bindings/SimilarHit";
+import type { SubRequestDecision } from "./bindings/SubRequestDecision";
+import type { SubRequestInfo } from "./bindings/SubRequestInfo";
 import type { SubscriptionBody } from "./bindings/SubscriptionBody";
 import type { SubscriptionInfo } from "./bindings/SubscriptionInfo";
 import type { TagCount } from "./bindings/TagCount";
@@ -390,6 +392,17 @@ export class Client {
   }
   users() {
     return this.request<UserInfo[]>("GET", "/users");
+  }
+  /// Requests for a subscription made on the booru: everyone's (for those
+  /// who may decide them) or the caller's own.
+  subRequests(all: boolean) {
+    return this.request<SubRequestInfo[]>("GET", "/hybooru/api/requests", undefined, all ? { all: "true" } : undefined);
+  }
+  decideRequest(id: number, body: SubRequestDecision) {
+    return this.request<SubRequestInfo>("POST", `/hybooru/api/requests/${id}/decide`, body);
+  }
+  deleteRequest(id: number) {
+    return this.request<void>("DELETE", `/hybooru/api/requests/${id}`);
   }
   createUser(body: { name: string; password: string; role: Role }) {
     return this.request<UserInfo>("POST", "/users", body);

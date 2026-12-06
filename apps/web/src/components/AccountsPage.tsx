@@ -8,6 +8,7 @@ import type { UserInfo } from "../api/bindings/UserInfo";
 import type { UserSource } from "../api/bindings/UserSource";
 import { useClient } from "../api/context";
 import IdentityCard from "./IdentityCard";
+import RequestsCard from "./RequestsCard";
 
 /// Accounts: the people who sign in to the booru (and, staff, to this
 /// app). Guests are anyone not signed in. A moderator approves sign-ups;
@@ -80,7 +81,7 @@ export default function AccountsPage({ onStatus }: { onStatus: (s: string) => vo
           {me.data?.kind === "session" && <PasswordForm onDone={() => onStatus("password changed; your other sessions ended")} />}
         </section>
         {cfg.data && !cfg.data.has_owner && at(role, "admin") && <ClaimOwner onDone={refresh} />}
-        {settings.data && <SettingsCard value={settings.data} canEdit={at(role, "admin")} onSave={(s) => run(() => client.setAccountSettings(s), "account settings saved")} />}
+        {settings.data && <SettingsCard value={settings.data} users={users.data ?? []} canEdit={at(role, "admin")} onSave={(s) => run(() => client.setAccountSettings(s), "account settings saved")} />}
         {at(role, "admin") && <NewAccount myRole={role!} onCreate={(name, password, r) => run(() => client.createUser({ name, password, role: r }), `added ${name}`)} />}
         {error && <p className="error">{error}</p>}
       </aside>
@@ -116,6 +117,7 @@ export default function AccountsPage({ onStatus }: { onStatus: (s: string) => vo
             </ul>
           </section>
         )}
+        <RequestsCard onStatus={onStatus} />
         {at(role, "moderator") && (
           <section className="card keys-list">
             <div className="section-head">
@@ -227,7 +229,17 @@ function UserRow({
   );
 }
 
-function SettingsCard({ value, canEdit, onSave }: { value: AccountSettings; canEdit: boolean; onSave: (s: AccountSettings) => void }) {
+function SettingsCard({
+  value,
+  users,
+  canEdit,
+  onSave,
+}: {
+  value: AccountSettings;
+  users: UserInfo[];
+  canEdit: boolean;
+  onSave: (s: AccountSettings) => void;
+}) {
   const [draft, setDraft] = useState<AccountSettings | null>(null);
   const s = draft ?? value;
   const set = (patch: Partial<AccountSettings>) => setDraft({ ...s, ...patch });
@@ -266,6 +278,37 @@ function SettingsCard({ value, canEdit, onSave }: { value: AccountSettings; canE
         sign-ins last (days)
         <input type="number" min={1} max={3650} disabled={!canEdit} value={s.session_days} onChange={(e) => set({ session_days: Math.max(1, Number(e.target.value) || 1) })} />
       </label>
+      <h3>subscription requests</h3>
+      <label>
+        accepted or denied by
+        <Select disabled={!canEdit} value={s.request_role} onChange={(e) => set({ request_role: e.target.value as Role })}>
+          <option value="user">users and above</option>
+          <option value="moderator">moderators and above</option>
+          <option value="admin">admins and the owner</option>
+          <option value="owner">the owner only</option>
+        </Select>
+      </label>
+      {(() => {
+        // Accounts below that role can be let in one by one.
+        const below = users.filter((u) => u.status === "active" && RANK[u.role] >= RANK.user && RANK[u.role] < RANK[s.request_role]);
+        if (below.length === 0) return null;
+        return (
+          <div className="request-users">
+            <span className="muted small-note">and these accounts as well:</span>
+            {below.map((u) => (
+              <label className="inline" key={u.id}>
+                <input
+                  type="checkbox"
+                  disabled={!canEdit}
+                  checked={s.request_users.includes(u.id)}
+                  onChange={(e) => set({ request_users: e.target.checked ? [...s.request_users, u.id] : s.request_users.filter((x) => x !== u.id) })}
+                />
+                {u.name} <span className="muted small-note">({u.role})</span>
+              </label>
+            ))}
+          </div>
+        );
+      })()}
       {canEdit && (
         <button
           className="primary"

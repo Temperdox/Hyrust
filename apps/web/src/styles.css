@@ -5797,3 +5797,63 @@ button.stream-profile-name {
     row-gap: 6px;
   }
 }
+
+/* Requests for a subscription, on the accounts page. */
+.request-what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.request-what code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--card-hover);
+}
+
+.request-note {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.request-decide {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.request-decide input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.request-status {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--card-hover);
+}
+
+.request-status.denied {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.requests-decided {
+  margin-top: 10px;
+}
+
+.requests-decided summary {
+  margin: 0 14px;
+  cursor: pointer;
+  padding: 4px 2px;
+}
+
+.request-users {
+  display: grid;
+  gap: 4px;
+}
+

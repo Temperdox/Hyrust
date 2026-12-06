@@ -19,6 +19,7 @@ const KINDS = [
   "page_deleted",
   "job_changed",
   "subscription_changed",
+  "requests_changed",
   "network_changed",
   "notice",
   "notices_changed",
@@ -50,6 +51,8 @@ function staleKeys(ev: LibraryEvent): string[] {
       return ["jobs", "job-items", "job-log"];
     case "subscription_changed":
       return ["subscriptions"];
+    case "requests_changed":
+      return ["sub-requests"];
     case "notice":
     case "notices_changed":
       return ["notices"];
