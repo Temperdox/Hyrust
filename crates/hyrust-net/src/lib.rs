@@ -203,6 +203,9 @@ pub struct NetConfig {
     pub saucenao_url: String,
     /// FuzzySearch's search-by-url address, asked the same.
     pub fuzzysearch_url: String,
+    /// e621's own image search, asked the same and first. It needs no
+    /// key. Empty: not asked.
+    pub e621_iqdb_url: String,
     /// A site that answers 429 (too many requests) is left alone this long
     /// unless it names a time itself; each 429 in a row doubles it.
     pub rate_limit_cooldown_secs: u64,
@@ -240,6 +243,7 @@ impl Default for NetConfig {
             geo_lookup_url: "https://ipinfo.io/json".into(),
             saucenao_url: "https://saucenao.com/search.php".into(),
             fuzzysearch_url: "https://api.fuzzysearch.net/v1/url".into(),
+            e621_iqdb_url: "https://e621.net/iqdb_queries.json".into(),
             rate_limit_cooldown_secs: 60,
             global_bytes_per_day: 16 * GIB,
             subscription_requests_per_day: 1000,

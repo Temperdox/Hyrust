@@ -6,9 +6,14 @@
 //! the same picture; a post on a site Hyrust has a downloader for is then
 //! downloaded in place of the repost, with its tags.
 //!
-//! Two services are known, each used when its key is in the network
-//! settings, in this order:
+//! Three services are known, asked in this order; the first needs no
+//! key, the others are used when theirs is in the network settings:
 //!
+//! * **e621** (e621.net/iqdb_queries.json): its own image search, over
+//!   its own posts. It fetches the image itself, and only from sites on
+//!   its list of upload sources (pbs.twimg.com is one). Searches by
+//!   address are throttled hard, and a 429 would hold up every e621
+//!   download for a while, so Hyrust leaves ten seconds between them.
 //! * **FuzzySearch** (api.fuzzysearch.net): e621, FurAffinity, Weasyl and
 //!   Twitter, matched by perceptual hash. Its key is a header: domain
 //!   `api.fuzzysearch.net`, name `x-api-key`.
@@ -28,6 +33,7 @@ pub const NO_ORIGINAL: &str = "no original:";
 /// A lookup service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lookup {
+    E621,
     FuzzySearch,
     SauceNao,
 }
@@ -35,10 +41,62 @@ pub enum Lookup {
 impl Lookup {
     pub fn name(self) -> &'static str {
         match self {
+            Lookup::E621 => "e621",
             Lookup::FuzzySearch => "FuzzySearch",
             Lookup::SauceNao => "SauceNAO",
         }
     }
+}
+
+/// e621's question: which of its posts hold the image at `image`.
+pub fn e621_question(base: &str, image: &str) -> Option<String> {
+    hyrust_net::with_query(base, &[("url", image)])
+}
+
+/// The posts e621's answer names for pictures alike enough, best match
+/// first. Deleted posts are left out: their file cannot be had.
+pub fn e621_candidates(body: &[u8]) -> Result<Vec<String>, String> {
+    let v: Value = serde_json::from_slice(body).map_err(|_| "e621's answer could not be read".to_string())?;
+    let Some(results) = v.as_array() else {
+        let message = plain(v["message"].as_str().unwrap_or_default());
+        return Err(if message.is_empty() { "e621 could not search for it".into() } else { format!("e621: {message}") });
+    };
+    let mut scored: Vec<(f64, u64)> = Vec::new();
+    for r in results {
+        let (Some(score), Some(id)) = (number(&r["score"]), number(&r["post_id"]).map(|n| n as u64)) else { continue };
+        let post = if r["post"]["posts"].is_object() { &r["post"]["posts"] } else { &r["post"] };
+        if score < MIN_SIMILARITY || id == 0 || post["flags"]["deleted"].as_bool() == Some(true) {
+            continue;
+        }
+        scored.push((score, id));
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out: Vec<String> = Vec::new();
+    for (_, id) in scored {
+        let u = format!("https://e621.net/posts/{id}");
+        if !out.contains(&u) {
+            out.push(u);
+        }
+    }
+    Ok(out)
+}
+
+/// Waits until ten seconds have passed since the last search of the real
+/// e621 by address, one caller at a time.
+pub async fn e621_turn(url: &str) {
+    static LAST: tokio::sync::Mutex<Option<std::time::Instant>> = tokio::sync::Mutex::const_new(None);
+    let real = hyrust_net::host_of(url).is_some_and(|h| hyrust_net::domain_matches("e621.net", &h) || hyrust_net::domain_matches("e926.net", &h));
+    if !real {
+        return;
+    }
+    let mut last = LAST.lock().await;
+    if let Some(at) = *last {
+        let gap = std::time::Duration::from_secs(10);
+        if at.elapsed() < gap {
+            tokio::time::sleep(gap - at.elapsed()).await;
+        }
+    }
+    *last = Some(std::time::Instant::now());
 }
 
 /// FuzzySearch compares 64-bit picture hashes: this many bits apart at
@@ -211,6 +269,20 @@ mod tests {
         let limit = br#"{"header":{"status":-2,"message":"<strong>Daily Search Limit Exceeded.</strong><br />Try later."}}"#;
         assert_eq!(saucenao_candidates(limit).unwrap_err(), "SauceNAO: Daily Search Limit Exceeded.Try later.");
         assert!(saucenao_candidates(b"<html>Just a moment...</html>").is_err());
+    }
+
+    #[test]
+    fn e621_names_its_posts_alike_enough_and_not_deleted() {
+        let body = serde_json::json!([
+            { "hash": "ab", "post_id": 5, "score": 71.5, "post": { "id": 5, "flags": { "deleted": false } } },
+            { "hash": "ab", "post_id": 9, "score": 88.0, "post": { "id": 9, "flags": { "deleted": false } } },
+            { "hash": "ab", "post_id": 7, "score": 100.0, "post": { "id": 7, "flags": { "deleted": true } } },
+            { "hash": "ab", "post_id": 8, "score": 97.2, "post": { "posts": { "id": 8, "flags": { "deleted": false } } } },
+        ]);
+        assert_eq!(e621_candidates(body.to_string().as_bytes()).unwrap(), vec!["https://e621.net/posts/8", "https://e621.net/posts/9"]);
+        assert!(e621_candidates(b"[]").unwrap().is_empty());
+        let refused = br#"{"success":false,"message":"Not allowed to request content from this URL","code":null}"#;
+        assert_eq!(e621_candidates(refused).unwrap_err(), "e621: Not allowed to request content from this URL");
     }
 
     #[test]

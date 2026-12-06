@@ -737,7 +737,7 @@ impl Runner {
                 let mut whys: Vec<String> = Vec::new();
                 if lookups.is_empty() {
                     whys.push(
-                        "no image lookup is set up: add a FuzzySearch key (header x-api-key for api.fuzzysearch.net) or a SauceNAO key (query parameter api_key for saucenao.com) in settings"
+                        "no image lookup is on: add a FuzzySearch key (header x-api-key for api.fuzzysearch.net) or a SauceNAO key (query parameter api_key for saucenao.com) in settings"
                             .into(),
                     );
                 }
@@ -1086,6 +1086,9 @@ impl Runner {
     fn lookups(&self) -> Vec<Lookup> {
         let cfg = self.fetcher.config();
         let mut out = Vec::new();
+        if !cfg.e621_iqdb_url.trim().is_empty() {
+            out.push(Lookup::E621);
+        }
         if self.fetcher.has_header(&cfg.fuzzysearch_url, "x-api-key") {
             out.push(Lookup::FuzzySearch);
         }
@@ -1102,15 +1105,21 @@ impl Runner {
         let name = by.name();
         let cfg = self.fetcher.config();
         let question = match by {
+            Lookup::E621 => original::e621_question(&cfg.e621_iqdb_url, image),
             Lookup::FuzzySearch => original::fuzzysearch_question(&cfg.fuzzysearch_url, image),
             Lookup::SauceNao => original::saucenao_question(&cfg.saucenao_url, image),
         }
         .ok_or_else(|| format!("{name}'s address in the settings is not a web address"))?;
+        if by == Lookup::E621 {
+            original::e621_turn(&question).await;
+        }
         // The error's own text is not passed on: its url may hold the API key.
         let answer = self.fetcher.get_for(None, &question, &[], &[]).await.map_err(|e| match e {
             hyrust_net::NetError::Status { status: 429, .. } => format!("{name}'s search limit is used up for now"),
             hyrust_net::NetError::Status { status: 401 | 403, .. } => format!("{name} refused the search: check its API key in settings"),
-            hyrust_net::NetError::Status { status: 400, .. } => format!("{name} could not fetch the image itself"),
+            hyrust_net::NetError::Status { status: 400 | 422, .. } => {
+                format!("{name} could not fetch the image itself (it may not read from the site the image is on)")
+            }
             hyrust_net::NetError::Status { status, .. } => format!("{name} answered http {status}"),
             hyrust_net::NetError::Bandwidth { wait_secs, .. } => {
                 format!("{name} has been asked as often as Hyrust allows; more in about {}", hyrust_net::human_wait(wait_secs))
@@ -1121,6 +1130,7 @@ impl Runner {
             _ => format!("{name} could not be reached"),
         })?;
         let found = match by {
+            Lookup::E621 => original::e621_candidates(&answer.bytes),
             Lookup::FuzzySearch => original::fuzzysearch_candidates(&answer.bytes),
             Lookup::SauceNao => original::saucenao_candidates(&answer.bytes),
         }?;
@@ -1913,6 +1923,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn e621s_own_image_search_is_asked_first_and_needs_no_key() {
+        use hyrust_api_types::WebSendBody;
+        use std::sync::atomic::AtomicU32;
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let base = fake_booru().await;
+        let host = base.trim_start_matches("http://").to_string();
+        // e621 knows picture 61 as its post 2 (and as a deleted post, more
+        // alike still), and will not read picture 62's site.
+        static ASKED: AtomicU32 = AtomicU32::new(0);
+        let e621 = serve(Router::new().route(
+            "/iqdb_queries.json",
+            get(|q: axum::extract::Query<HashMap<String, String>>| async move {
+                ASKED.fetch_add(1, Ordering::SeqCst);
+                let image = q.get("url").cloned().unwrap_or_default();
+                if image.ends_with("/data/61.png") {
+                    let found = serde_json::json!([
+                        { "post_id": 3, "score": 99.0, "post": { "id": 3, "flags": { "deleted": true } } },
+                        { "post_id": 2, "score": 93.0, "post": { "id": 2, "flags": { "deleted": false } } },
+                    ]);
+                    (axum::http::StatusCode::OK, axum::Json(found))
+                } else {
+                    let refused = serde_json::json!({ "success": false, "message": "Not allowed to request content from this URL", "code": null });
+                    (axum::http::StatusCode::BAD_REQUEST, axum::Json(refused))
+                }
+            }),
+        ))
+        .await;
+        let fetcher = Arc::new(
+            Fetcher::new(NetConfig { per_domain_min_delay_ms: 0, retries: 0, e621_iqdb_url: format!("{e621}/iqdb_queries.json"), ..Default::default() })
+                .unwrap(),
+        );
+        let runner = Runner::with_downloaders(Arc::clone(&lib), fetcher, 1, local_set_for("e621.net", &host));
+        let _loop = runner.start();
+        let p = ImportJobParams::default();
+        let send = |n: u32| WebSendBody {
+            page: Some(format!("https://social.example/status/{n}")),
+            images: vec![format!("{base}/data/{n}.png")],
+            find_original: true,
+            ..Default::default()
+        };
+        let note = |job: u64| lib.job_item(job, 0).unwrap().unwrap().note;
+
+        let (job, _, _) = runner.create_web(&send(61), &p).await.unwrap();
+        assert_eq!(wait_final(&lib, job.id).await.files, 1);
+        assert!(note(job.id).ends_with(&format!("{FOUND_BY} e621: https://e621.net/posts/2")), "{}", note(job.id));
+        assert_eq!(lib.search_bitmap(&["hat".to_string()], None, None).unwrap().len(), 1);
+
+        let (job, _, _) = runner.create_web(&send(62), &p).await.unwrap();
+        assert_eq!(wait_final(&lib, job.id).await.files, 1);
+        assert!(note(job.id).contains(&format!("{NO_ORIGINAL} e621 could not fetch the image itself")), "{}", note(job.id));
+        assert_eq!(lib.search_bitmap(&["source:social.example".to_string()], None, None).unwrap().len(), 1);
+        assert_eq!(ASKED.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
     async fn every_lookup_with_a_key_is_asked_in_turn_and_none_without() {
         use hyrust_api_types::{DomainHeader, DomainParam, NetworkSettings, WebSendBody};
         use std::sync::atomic::AtomicU32;
@@ -1964,6 +2030,7 @@ mod tests {
                 retries: 0,
                 saucenao_url: format!("{services}/search.php"),
                 fuzzysearch_url: format!("{services}/v1/url"),
+                e621_iqdb_url: String::new(),
                 ..Default::default()
             })
             .unwrap(),
@@ -1983,7 +2050,7 @@ mod tests {
         // No key at all: nothing is asked, and the note says what to set up.
         let (job, _, _) = runner.create_web(&send(50), &p).await.unwrap();
         assert_eq!(wait_final(&lib, job.id).await.files, 1);
-        assert!(note(job.id).contains(&format!("{NO_ORIGINAL} no image lookup is set up")), "{}", note(job.id));
+        assert!(note(job.id).contains(&format!("{NO_ORIGINAL} no image lookup is on")), "{}", note(job.id));
         assert_eq!(asked(), (0, 0));
 
         let settings = NetworkSettings {
@@ -2071,8 +2138,14 @@ mod tests {
         ))
         .await;
         let fetcher = Arc::new(
-            Fetcher::new(NetConfig { per_domain_min_delay_ms: 0, retries: 0, saucenao_url: format!("{sauce}/search.php"), ..Default::default() })
-                .unwrap(),
+            Fetcher::new(NetConfig {
+                per_domain_min_delay_ms: 0,
+                retries: 0,
+                saucenao_url: format!("{sauce}/search.php"),
+                e621_iqdb_url: String::new(),
+                ..Default::default()
+            })
+            .unwrap(),
         );
         // Its key is in the settings, so it is asked; FuzzySearch's is not.
         let key = hyrust_api_types::DomainParam { domain: "127.0.0.1".into(), name: "api_key".into(), value: "k".into() };

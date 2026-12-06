@@ -85,13 +85,17 @@ question; the send still happens. Open the popup again to see the result.
   tagged `source:<site>` (`source:x.com`), and the notification says
   why no original was had. An image Hyrust already has asks nothing.
 
-  Each search is used once its key is in Hyrust's settings, in this
-  order, stopping at the first that leads to a post Hyrust can download:
+  The searches are asked in this order, stopping at the first that
+  leads to a post Hyrust can download. e621 needs no key; the other two
+  are used once their key is in Hyrust's settings:
 
-  1. [FuzzySearch](https://fuzzysearch.net) (e621, FurAffinity, Weasyl,
+  1. e621's own image search, over e621's posts. It only reads images
+     from sites on e621's list of upload sources (x.com's image host is
+     one). Hyrust leaves ten seconds between these searches.
+  2. [FuzzySearch](https://fuzzysearch.net) (e621, FurAffinity, Weasyl,
      Twitter): under headers, domain `api.fuzzysearch.net`, name
      `x-api-key`. Hyrust asks at most one every 5 seconds.
-  2. [SauceNAO](https://saucenao.com) (boorus, pixiv and more): under
+  3. [SauceNAO](https://saucenao.com) (boorus, pixiv and more): under
      query parameters, domain `saucenao.com`, name `api_key`. It sits
      behind a challenge page, so FlareSolverr must be set up. Hyrust
      asks at most one every 8 seconds and 90 a day.

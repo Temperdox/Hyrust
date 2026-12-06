@@ -195,8 +195,8 @@ stores per-domain login cookies (pasted, or sent by the companion browser
 extension for Firefox, Brave and Opera GX in `extension/`; each release
 has its zips; the extension also adds "Send to Hyrust" to the right-click
 menu of images, links and pages, and can have Hyrust look an image's
-original up first, which sends the image's address to FuzzySearch or
-SauceNAO, whichever has a key in the settings),
+original up first, which sends the image's address to e621's image
+search, and to FuzzySearch and SauceNAO if their keys are in the settings),
 per-domain headers and the FlareSolverr address.
 Changes apply at once, no restart.
 
