@@ -147,6 +147,30 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
   const isArchive = (p: Page) => p.kind === "search" && p.query.scope === "archive" && !isTrash(p);
   const isSearch = (p: Page) => p.kind === "search";
   const isFiles = (p: Page) => isSearch(p) && p.query.scope === "all" && !isTrash(p);
+  /// The picture of a page's kind: the one on the rail button that opens it.
+  const pageIcon = (p: Page) => {
+    if (isTrash(p)) return <TrashCanIcon />;
+    if (isInbox(p)) return <InboxTrayIcon />;
+    if (isArchive(p)) return <ArchiveBoxIcon />;
+    switch (p.kind) {
+      case "search":
+        return <GridIcon />;
+      case "downloader":
+        return <ImportIcon />;
+      case "subscriptions":
+        return <CalendarCheckIcon />;
+      case "duplicates":
+        return <DuplicatesIcon />;
+      case "stats":
+        return <BarChartIcon />;
+      case "keys":
+        return <RoundKeyIcon />;
+      case "accounts":
+        return <UsersIcon />;
+      case "settings":
+        return <CogIcon />;
+    }
+  };
   /// A job's files as a page: reuse the page already showing that job.
   const openJob = useCallback(
     (q: Partial<QueryState>, name?: string) => {
@@ -305,6 +329,7 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
                   if (e.button === 1) closePage(p.id);
                 }}
               >
+                <span className="tab-icon">{pageIcon(p)}</span>
                 <span className="tab-title">{pageTitle(p)}</span>
                 {p.kind === "search" && totals[p.id] !== undefined && <span className="tab-count">{totals[p.id]!.toLocaleString()}</span>}
                 {ws.pages.length > 1 && (

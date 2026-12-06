@@ -574,16 +574,39 @@ body,
   border-color: var(--line-strong);
 }
 
+/* the open page's tab is filled like the rail button of the open page */
 .tab.active {
-  color: var(--text);
-  background: var(--card);
-  border-color: var(--line-strong);
+  color: #fff;
+  background: var(--accent-grad);
+  border-color: transparent;
+  background-origin: border-box;
   box-shadow: var(--shadow);
 }
 
+.tab-icon {
+  flex: none;
+  display: grid;
+}
+
+.tab-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
 .tab.active .tab-count {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: rgba(255, 255, 255, 0.22);
+  border-color: transparent;
+  color: #fff;
+}
+
+.tab.active .close {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+/* on the gradient a red cross would not show: white on a darker circle */
+.tab.active .close:hover {
+  background: rgba(0, 0, 0, 0.28);
+  color: #fff;
 }
 
 .tab .close {
