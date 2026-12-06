@@ -659,8 +659,11 @@ body,
 
 .statusbar {
   display: grid;
-  /* the left text may be cut short; it never moves the middle */
-  grid-template-columns: minmax(0, 1fr) auto 1fr;
+  /* The right-hand group always has the room its content needs. The
+     downloads bar is in the middle while both sides have room; in a
+     narrower window it gives way: first the left text is cut short, then
+     the bar itself gets narrower. Nothing lies over anything else. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(max-content, 1fr);
   align-items: center;
   gap: 12px;
   padding: 6px 24px 10px;
@@ -679,6 +682,15 @@ body,
 
 .statusbar > .downloads {
   grid-column: 2;
+  min-width: 0;
+}
+
+.statusbar .downloads-pill {
+  max-width: 100%;
+}
+
+.statusbar-end > * {
+  flex: none;
 }
 
 .statusbar-end {
@@ -5218,7 +5230,6 @@ button.folder.wanted .folder-name {
   cursor: default;
   color: var(--muted);
   border-color: var(--line);
-  background: transparent;
 }
 
 .downloads-pill.idle:hover {
@@ -5734,4 +5745,48 @@ button.stream-profile-name {
    picture behind, the boxes in a page have no shadow. */
 .main:has(.backdrop) .page-host {
   --shadow: none;
+}
+
+/* ---- the status bar in a narrow window (after the rules it changes) ---- */
+
+/* narrow: no build id, no left text; the bar takes what the right group leaves */
+@media (max-width: 1250px) {
+  .statusbar {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+
+  .statusbar-text,
+  .statusbar .build {
+    display: none;
+  }
+
+  .statusbar > .downloads {
+    grid-column: 1;
+  }
+
+  .statusbar-end {
+    grid-column: 2;
+  }
+}
+
+/* narrower still: the bar on a line of its own, the rest wrapping under it */
+@media (max-width: 1000px) {
+  .statusbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .statusbar > .downloads,
+  .statusbar-end {
+    grid-column: 1;
+  }
+
+  .statusbar .downloads-pill {
+    width: 100%;
+  }
+
+  .statusbar-end {
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 6px;
+  }
 }
