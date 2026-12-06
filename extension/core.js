@@ -4,7 +4,7 @@
 // worker (importScripts), a Firefox background page and the popup.
 
 (function (root) {
-  const DEFAULTS = { server: "", key: "", domains: "pixiv.net\nfanbox.cc", every_hours: 0 };
+  const DEFAULTS = { server: "", key: "", domains: "pixiv.net\nfanbox.cc", every_hours: 0, send_tags: "" };
 
   async function settings() {
     return { ...DEFAULTS, ...(await chrome.storage.local.get(DEFAULTS)) };
@@ -148,10 +148,91 @@
     return { sent: cookies.length, stored: Array.isArray(stored) ? stored.length : cookies.length, empty, at };
   }
 
+  function tagList(text) {
+    return String(text || "")
+      .split(",")
+      .map((t) => t.trim())
+      .filter((t, i, a) => t && a.indexOf(t) === i);
+  }
+
+  // The best address of an image: sites that serve a small copy by default
+  // are asked for the original.
+  function bestImage(url) {
+    try {
+      const u = new URL(url);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+      if (u.hostname === "pbs.twimg.com" && u.pathname.startsWith("/media/")) {
+        const dot = u.pathname.lastIndexOf(".");
+        if (dot > 0 && !u.searchParams.get("format")) {
+          u.searchParams.set("format", u.pathname.slice(dot + 1));
+          u.pathname = u.pathname.slice(0, dot);
+        }
+        u.searchParams.set("name", "orig");
+      }
+      return u.href;
+    } catch {
+      return null;
+    }
+  }
+
+  // Runs in the page (it is injected, so it stands alone): the pictures
+  // and videos a person would call the page's content. Small ones (icons,
+  // avatars) are left out; a picture inside a link to an image file is
+  // taken from the link, which is the full-size one.
+  function collectImages() {
+    const out = [];
+    const add = (u) => {
+      try {
+        const url = new URL(u, document.baseURI);
+        if ((url.protocol === "http:" || url.protocol === "https:") && !out.includes(url.href)) out.push(url.href);
+      } catch {
+        // not an address
+      }
+    };
+    const file = /\.(png|jpe?g|gif|webp|avif|bmp|webm|mp4|mov)(\?|#|$)/i;
+    for (const img of document.images) {
+      if (img.naturalWidth < 200 || img.naturalHeight < 200) continue;
+      const link = img.closest("a[href]");
+      if (link && file.test(link.href)) {
+        add(link.href);
+        continue;
+      }
+      let best = img.currentSrc || img.src;
+      let width = 0;
+      for (const part of (img.getAttribute("srcset") || "").split(",")) {
+        const [u, d] = part.trim().split(/\s+/);
+        const w = d && d.endsWith("w") ? parseInt(d, 10) : 0;
+        if (u && w > width) {
+          width = w;
+          best = u;
+        }
+      }
+      if (best) add(best);
+    }
+    for (const v of document.querySelectorAll("video")) {
+      if (v.currentSrc || v.src) add(v.currentSrc || v.src);
+      for (const s of v.querySelectorAll("source[src]")) add(s.src);
+    }
+    return out.slice(0, 500);
+  }
+
+  // Send an image, a link or a page to Hyrust, which chooses how to fetch
+  // it. Returns a sentence saying what it did.
+  async function sendWeb(cfg, body) {
+    const problem = validate(cfg, false);
+    if (problem) throw new Error(problem + " (click the Hyrust companion icon)");
+    body.images = (body.images || []).map(bestImage).filter(Boolean);
+    body.tags = tagList(cfg.send_tags);
+    const r = await call(cfg, "/import/web", { method: "POST", body: JSON.stringify(body) });
+    if (r.mode === "post") return "Sent the post: Hyrust's downloader gets the original file with its tags.";
+    if (r.mode === "gallery") return "Sent the page: Hyrust's downloader goes through it.";
+    return r.count === 1 ? "Sent 1 file to Hyrust." : `Sent ${r.count} files to Hyrust.`;
+  }
+
   async function schedule(cfg) {
     await chrome.alarms.clear("hyrust-send");
     if (cfg.every_hours > 0) chrome.alarms.create("hyrust-send", { periodInMinutes: cfg.every_hours * 60 });
   }
 
-  root.Hyrust = { DEFAULTS, settings, domainList, siteOf, serverOrigin, neededOrigins, validate, collect, test, send, schedule };
+  root.Hyrust = { DEFAULTS, settings, domainList, siteOf, serverOrigin, neededOrigins, validate, collect, test, send, schedule, tagList, bestImage, collectImages, sendWeb };
 })(globalThis);

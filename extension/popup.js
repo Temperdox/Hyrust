@@ -8,7 +8,13 @@ function show(text, kind = "muted") {
 }
 
 function form() {
-  return { server: $("server").value.trim(), key: $("key").value.trim(), domains: $("domains").value, every_hours: Number($("every").value) };
+  return {
+    server: $("server").value.trim(),
+    key: $("key").value.trim(),
+    domains: $("domains").value,
+    every_hours: Number($("every").value),
+    send_tags: H.tagList($("send_tags").value).join(", "),
+  };
 }
 
 function busy(on) {
@@ -21,7 +27,12 @@ async function load() {
   $("key").value = cfg.key;
   $("domains").value = cfg.domains;
   $("every").value = String(cfg.every_hours);
-  const extra = await chrome.storage.local.get(["last_sent_ms", "last_count", "last_error"]);
+  $("send_tags").value = cfg.send_tags;
+  const extra = await chrome.storage.local.get(["last_sent_ms", "last_count", "last_error", "last_web"]);
+  if (extra.last_web) {
+    $("web").textContent = `last right-click send, ${new Date(extra.last_web.at).toLocaleTimeString()}: ${extra.last_web.text}`;
+    $("web").className = "status " + (extra.last_web.ok ? "muted" : "error");
+  }
   if (extra.last_error) show(`last attempt failed: ${extra.last_error}`, "error");
   else if (extra.last_sent_ms) show(`last sent ${new Date(extra.last_sent_ms).toLocaleString()}: ${extra.last_count} cookies`);
   else show("log in to the sites in this browser, then press send");

@@ -33,16 +33,17 @@ def manifest(target: str) -> dict:
                 "id": GECKO_ID,
                 # optional_host_permissions arrived in 128
                 "strict_min_version": "128.0",
-                # login cookies go to the address the user enters
-                "data_collection_permissions": {"required": ["authenticationInfo"]},
+                # login cookies, and the pages and images sent by right-click, go to the address the user enters
+                "data_collection_permissions": {"required": ["authenticationInfo", "websiteContent"]},
             }
         }
     return m
 
 
 def build(target: str, dist: Path) -> Path:
+    # written over in place: a browser may have this folder loaded
     out = dist / target
-    out.mkdir(parents=True)
+    out.mkdir(parents=True, exist_ok=True)
     for f in FILES:
         shutil.copyfile(HERE / f, out / f)
     m = manifest(target)
@@ -56,8 +57,6 @@ def build(target: str, dist: Path) -> Path:
 
 def main() -> int:
     dist = HERE / "dist"
-    if dist.exists():
-        shutil.rmtree(dist)
     for target in ("chromium", "firefox"):
         print(build(target, dist).relative_to(HERE.parent))
     return 0

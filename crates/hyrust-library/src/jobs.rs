@@ -25,6 +25,24 @@ impl Library {
         Ok(rec)
     }
 
+    /// Queue a job whose items carry payloads (JSON the runner reads back),
+    /// written together so the runner never sees the job without them.
+    pub fn create_job_with_payloads(
+        &self,
+        kind: JobKind,
+        name: &str,
+        params: &str,
+        items: &[(String, Option<String>)],
+    ) -> Result<JobRecord> {
+        let mut w = self.store.write()?;
+        let now = now_ms();
+        let id = w.create_job(kind, name, params, &[], now)?;
+        let rec = w.append_job_items(id, items, now)?.expect("job just written");
+        w.commit()?;
+        self.emit(Change::JobChanged { id });
+        Ok(rec)
+    }
+
     /// Every job, newest first.
     pub fn jobs(&self) -> Result<Vec<JobRecord>> {
         Ok(self.store.read()?.jobs()?)

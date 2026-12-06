@@ -656,6 +656,7 @@ daemon, through the same `Backend` trait as local mode.
 | POST `/files/purge` `{ids[], confirm: true}` | import and delete files | Delete trashed files from disk |
 | POST `/files/discard` `{ids[], confirm: true}` | import and delete files | Remove files as if never imported |
 | POST `/import/paths`; POST `/import/upload` | import and delete files | Import files the daemon can see; upload one file |
+| POST `/import/web` `{page?, link?, images[], whole_page?, title?, tags?}` | import and delete files | A browser's "send to Hyrust": a page or link a downloader knows is parsed (a listing only when the whole page was sent); otherwise the image urls are downloaded with the page as each file's source url and Referer |
 | GET `/tags/autocomplete?prefix=&service=&limit=` | search | Tags with counts |
 | GET, PUT `/tags/rules?service=` | search / manage database | A tag service's siblings and parents |
 | GET, POST `/access-keys`; DELETE `/access-keys/{key}` | manage database | Key administration |

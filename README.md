@@ -193,7 +193,8 @@ and the domains they serve, for example a "jp" route through a gluetun
 container for pixiv. Jobs and subscriptions can pick a route. The same page
 stores per-domain login cookies (pasted, or sent by the companion browser
 extension for Firefox, Brave and Opera GX in `extension/`; each release
-has its zips), per-domain headers and the FlareSolverr address.
+has its zips; the extension also adds "Send to Hyrust" to the right-click
+menu of images, links and pages), per-domain headers and the FlareSolverr address.
 Changes apply at once, no restart.
 
 Downloads are paced to be a polite guest, slower than Hydrus: one request

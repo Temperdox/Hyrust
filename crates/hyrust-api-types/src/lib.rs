@@ -1534,6 +1534,44 @@ pub struct CreateJobBody {
     pub params: ImportJobParams,
 }
 
+/// `POST /import/web`: what a browser sends for "send to Hyrust". The
+/// daemon chooses how to fetch it: a page it has a downloader for is
+/// parsed (original file, tags, sources); anything else is downloaded
+/// from the image urls, with the page recorded as each file's source.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct WebSendBody {
+    /// The page the browser was on.
+    #[serde(default)]
+    pub page: Option<String>,
+    /// One image: the link it sits in, if any (a thumbnail's post page).
+    #[serde(default)]
+    pub link: Option<String>,
+    /// Image (or video) urls: the one clicked, or those found on the page.
+    #[serde(default)]
+    pub images: Vec<String>,
+    /// The whole page was sent, not one image.
+    #[serde(default)]
+    pub whole_page: bool,
+    /// The page's title, for the job's name.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Tags for the files, on top of any a downloader parses.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct WebSendResponse {
+    pub job: JobInfo,
+    /// How it is fetched: `post` or `gallery` (a downloader parses the
+    /// page) or `images` (the urls sent are downloaded as they are).
+    pub mode: String,
+    /// How many items the job starts with.
+    pub count: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct DeletedResponse {

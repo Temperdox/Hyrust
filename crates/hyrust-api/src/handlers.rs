@@ -813,6 +813,18 @@ fn import_options(
     Ok(opts)
 }
 
+/// A browser's "send to Hyrust": one image, or a page and its images.
+pub async fn import_web(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<hyrust_api_types::WebSendBody>,
+) -> ApiResult<Json<hyrust_api_types::WebSendResponse>> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let params = ImportJobParams { tags: body.tags.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(), ..Default::default() };
+    let (rec, mode) = state.jobs.create_web(&body, &params).await?;
+    Ok(Json(hyrust_api_types::WebSendResponse { count: rec.total, job: job_info(&rec), mode: mode.to_string() }))
+}
+
 /// Import files from paths the daemon can see. Directories are recursed.
 pub async fn import_paths(
     State(state): State<SharedState>,

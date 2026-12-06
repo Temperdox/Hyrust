@@ -434,6 +434,79 @@ impl Runner {
         Ok(rec)
     }
 
+    /// A browser's "send to Hyrust". A page (or the link an image sits
+    /// in) that a downloader knows is handed to that downloader, which
+    /// gets the original file with its tags; a search or listing page is
+    /// only used that way when the whole page was sent. Otherwise the
+    /// image urls are downloaded as they are, each with the page as its
+    /// source url (and Referer), so "files from this site" still finds
+    /// them when the images live on another host.
+    pub async fn create_web(&self, send: &hyrust_api_types::WebSendBody, params: &ImportJobParams) -> Result<(JobRecord, &'static str)> {
+        let web = |u: &Option<String>| u.as_deref().map(str::trim).filter(|u| u.starts_with("http://") || u.starts_with("https://")).map(String::from);
+        let (page, link) = (web(&send.page), web(&send.link));
+        let mut images: Vec<String> = Vec::new();
+        for u in &send.images {
+            if let Some(u) = web(&Some(u.clone()))
+                && !images.contains(&u)
+            {
+                images.push(u);
+            }
+        }
+        // Some(true) a listing, Some(false) a post page, None unknown.
+        let kind_of = |url: &str| -> Option<bool> {
+            let set = self.downloaders.read().expect("downloader lock poisoned");
+            match set.plan(url) {
+                Ok(Plan::Parse { class, .. }) => Some(class.is_gallery()),
+                _ => None,
+            }
+        };
+        let parsed: Option<(String, &'static str)> = if send.whole_page {
+            page.as_ref().and_then(|p| kind_of(p).map(|g| (p.clone(), if g { "gallery" } else { "post" })))
+        } else {
+            [&link, &page].into_iter().flatten().find(|u| kind_of(u) == Some(false)).map(|u| (u.clone(), "post"))
+        };
+        let title = send.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| t.chars().take(80).collect::<String>());
+        let host = |u: &str| hyrust_net::host_of(u).unwrap_or_else(|| "the web".into());
+        if let Some((url, mode)) = parsed {
+            let name = title.unwrap_or_else(|| format!("page from {}", host(&url)));
+            return Ok((self.create(JobKind::ImportUrls, &name, params, vec![url]).await?, mode));
+        }
+        if images.is_empty() {
+            return Err(JobsError::Params(match &page {
+                Some(p) if send.whole_page => format!("Hyrust has no downloader for {} and no images were found on the page", host(p)),
+                _ => "nothing to download: the image has no web address (it may be drawn by the page itself)".into(),
+            }));
+        }
+        if images.len() > 500 {
+            return Err(JobsError::Params(format!("{} images is more than one send takes (500)", images.len())));
+        }
+        let name = match (&title, &page) {
+            (Some(t), _) => t.clone(),
+            (None, Some(p)) => format!("{} from {}", if images.len() == 1 { "image" } else { "images" }, host(p)),
+            (None, None) => format!("image from {}", host(&images[0])),
+        };
+        let items: Vec<(String, Option<String>)> = images
+            .iter()
+            .map(|u| {
+                let post = PostData {
+                    file_urls: vec![u.clone()],
+                    source_urls: page.iter().cloned().collect(),
+                    title: title.clone(),
+                    // the page is every image's source: dedupe by the image's own url
+                    shared_source: true,
+                    referer: page.clone(),
+                    ..Default::default()
+                };
+                (u.clone(), serde_json::to_string(&post).ok())
+            })
+            .collect();
+        let lib = Arc::clone(&self.lib);
+        let params = serde_json::to_string(params).map_err(|e| JobsError::Params(e.to_string()))?;
+        let rec = blocking(move || lib.create_job_with_payloads(JobKind::ImportUrls, &name, &params, &items)).await?;
+        self.wake.notify_one();
+        Ok((rec, "images"))
+    }
+
     pub async fn pause(&self, id: u64) -> Result<JobRecord> {
         let lib = Arc::clone(&self.lib);
         let job = blocking(move || lib.job(id)).await?;
@@ -1214,12 +1287,17 @@ impl Runner {
             }
         }
         // The file's own url class may ask for headers (pximg wants a Referer).
-        let headers: Vec<(String, String)> = {
+        let mut headers: Vec<(String, String)> = {
             let set = self.downloaders.read().expect("downloader lock poisoned");
             set.url_class_for(&file_url)
                 .map(|c| c.header_overrides.clone())
                 .unwrap_or_default()
         };
+        if let Some(page) = &post.referer
+            && !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("referer"))
+        {
+            headers.push(("Referer".into(), page.clone()));
+        }
         let fetched = self
             .fetcher
             .get_for(ctx.route.as_deref(), &file_url, &headers, &ctx.contexts)
@@ -1550,6 +1628,62 @@ mod tests {
                 ),
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn a_browser_send_uses_a_downloader_when_there_is_one_and_the_image_urls_otherwise() {
+        use hyrust_api_types::WebSendBody;
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let base = fake_booru().await;
+        let host = base.trim_start_matches("http://").to_string();
+        let runner = Runner::with_downloaders(Arc::clone(&lib), fetcher(), 1, local_set(&host));
+        let _loop = runner.start();
+        let p = ImportJobParams { tags: vec!["from the browser".into()], ..Default::default() };
+
+        // A page no downloader knows: its images, each with the page as source.
+        let page = "https://social.example/status/1".to_string();
+        let send = WebSendBody {
+            page: Some(page.clone()),
+            images: vec![format!("{base}/data/7.png"), format!("{base}/data/8.png"), format!("{base}/data/7.png"), "blob:nothing".into()],
+            whole_page: true,
+            title: Some("  a post with two pictures ".into()),
+            ..Default::default()
+        };
+        let (job, mode) = runner.create_web(&send, &p).await.unwrap();
+        assert_eq!((mode, job.total, job.name.as_str()), ("images", 2, "a post with two pictures"));
+        let done = wait_final(&lib, job.id).await;
+        assert_eq!((done.state, done.files), (JobState::Done, 2), "{done:?}");
+        let found = lib.search_bitmap(&[format!("system:job={}", job.id)], None, None).unwrap();
+        assert_eq!(found.len(), 2, "the second image is not taken for the first because they share a page");
+        for id in found.iter() {
+            let urls = lib.store.read().unwrap().file_urls(FileId::new(id)).unwrap();
+            assert!(urls.contains(&page), "{urls:?}");
+        }
+        // Sent again: both known by their own urls.
+        let (again, _) = runner.create_web(&send, &p).await.unwrap();
+        let again = wait_final(&lib, again.id).await;
+        assert_eq!((again.files, again.skipped), (0, 2), "{again:?}");
+
+        // One image inside a link to a post a downloader knows: the post.
+        let one = WebSendBody {
+            page: Some("https://fake.test/posts?tags=painter".into()),
+            link: Some("https://fake.test/posts/1".into()),
+            images: vec![format!("{base}/data/9.png")],
+            ..Default::default()
+        };
+        let (job, mode) = runner.create_web(&one, &p).await.unwrap();
+        assert_eq!(mode, "post");
+        assert_eq!(lib.job_item(job.id, 0).unwrap().unwrap().source, "https://fake.test/posts/1");
+        // One image on a listing, in no link: only that image, never the listing.
+        let (_, mode) = runner.create_web(&WebSendBody { link: None, ..one.clone() }, &p).await.unwrap();
+        assert_eq!(mode, "images");
+        // The listing itself, sent whole: the downloader walks it.
+        let (_, mode) = runner.create_web(&WebSendBody { link: None, images: Vec::new(), whole_page: true, ..one }, &p).await.unwrap();
+        assert_eq!(mode, "gallery");
+        // Nothing a download could start from.
+        let none = WebSendBody { page: Some(page), whole_page: true, ..Default::default() };
+        assert!(runner.create_web(&none, &p).await.unwrap_err().to_string().contains("no images were found"));
     }
 
     #[tokio::test]

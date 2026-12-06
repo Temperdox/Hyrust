@@ -129,7 +129,7 @@
       <img src="icon.png" alt="" />
       <h1>Hyrust companion</h1>
     </header>
-    <p class="muted">Sends this browser's login cookies for the sites below to your Hyrust, replacing what it had for them. Nothing goes anywhere else.</p>
+    <p class="muted">Sends what you right-click, and this browser's login cookies for the sites below, to your Hyrust. Nothing goes anywhere else.</p>
     <label>
       Hyrust address
       <input id="server" placeholder="http://127.0.0.1:8787" spellcheck="false" autocomplete="off" />
@@ -153,6 +153,10 @@ fanbox.cc</textarea>
         <option value="168">every week</option>
       </select>
     </label>
+    <label>
+      tags for what you send by right-click (comma separated, optional)
+      <input id="send_tags" placeholder="e.g. from the browser" spellcheck="false" autocomplete="off" />
+    </label>
     <div class="row">
       <button id="save" type="button">save</button>
       <button id="test" type="button">test</button>
@@ -160,6 +164,8 @@ fanbox.cc</textarea>
       <button id="send" type="button" class="primary">send cookies now</button>
     </div>
     <div id="status" class="status muted"></div>
+    <div id="web" class="status muted"></div>
+    <p class="muted">Right-click an image, a link or a page and choose "Send … to Hyrust". That needs a key that may also "import and delete files".</p>
     <script src="core.js"></script>
     <script src="popup.js"></script>
   </body>

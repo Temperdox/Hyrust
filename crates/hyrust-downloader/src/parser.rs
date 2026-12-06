@@ -829,6 +829,10 @@ pub struct PostData {
     /// whole post, so dedupe by the file url alone.
     #[serde(default)]
     pub shared_source: bool,
+    /// The page the file was seen on, sent as the Referer when the file's
+    /// own url class asks for none (a browser's "send to Hyrust").
+    #[serde(default)]
+    pub referer: Option<String>,
 }
 
 impl PostData {
@@ -851,6 +855,7 @@ impl PostData {
             notes: p.notes(),
             title: p.title(),
             shared_source: false,
+            referer: None,
         }
     }
 }

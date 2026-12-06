@@ -1,12 +1,15 @@
 # Hyrust companion extension
 
 A small browser extension for Firefox, Brave, Opera GX (and Chrome, Edge
-and other Chromium browsers) that sends the login cookies of chosen sites
-to your Hyrust. Sites such as pixiv and fanbox have no API keys: they only
-answer a logged-in browser, so Hyrust's downloader needs that browser's
-session cookie. Pasting it by hand works (settings page, "site cookies");
-the extension does it in one click and can repeat it on a schedule so the
-session never goes stale.
+and other Chromium browsers) that does two things:
+
+- **Right-click, "Send to Hyrust".** On an image or a video: that file. On
+  a page: the pictures on it. On a link: what it points to.
+- **Login cookies.** Sites such as pixiv and fanbox have no API keys: they
+  only answer a logged-in browser, so Hyrust's downloader needs that
+  browser's session cookie. Pasting it by hand works (settings page, "site
+  cookies"); the extension does it in one click and can repeat it on a
+  schedule so the session never goes stale.
 
 ## Get it
 
@@ -42,8 +45,9 @@ Needs Firefox 128 or later.
 
 ## Set it up
 
-1. In Hyrust, open the agents & keys page and create a key with the
-   "cookies, headers and network" permission (nothing else is needed).
+1. In Hyrust, open the agents & keys page and create a key with "import
+   and delete files" (for right-click sending) and "cookies, headers and
+   network" (for cookies). Either alone is enough for its half.
 2. Click the extension. Enter the Hyrust address (`http://127.0.0.1:8787`
    on the same computer, or `http://your-server:8787`) and the key, then
    "test": the browser asks once to let the extension talk to that
@@ -61,24 +65,57 @@ again by itself" repeats the send every 6 hours, day or week.
 On Firefox the popup closes while the browser asks its permission
 question; the send still happens. Open the popup again to see the result.
 
+## Sending by right-click
+
+- **Send image to Hyrust / Send video to Hyrust**: the file under the
+  pointer. Hyrust records the page as the file's source, so a rule or a
+  search by site finds it even when the image lives on another host
+  (x.com pictures are on pbs.twimg.com; they are asked for at original
+  size). If the image is a thumbnail linking to a post Hyrust has a
+  downloader for (e621, pixiv and so on), or the page itself is such a
+  post, the downloader is used instead: it gets the original file with
+  its tags.
+- **Send page to Hyrust**: if Hyrust has a downloader for the page (a
+  post, a search, an artist), it goes through it. Otherwise the extension
+  reads the page for its pictures and videos and sends those: only ones at
+  least 200 pixels each way (no icons or avatars), a picture inside a link
+  to an image file is taken from the link (the full-size one), up to 500.
+  It sees what is on the page now, so scroll first on pages that load as
+  you go.
+- **Send link to Hyrust**: the link's target, as a page Hyrust knows or as
+  a file.
+
+Hyrust downloads at its usual careful pace and skips what it already has.
+A notification says what was sent; the popup shows the last result. Tags
+entered in the popup ("tags for what you send") are added to every file
+sent this way. A picture the page draws itself (a `blob:` or `data:`
+address) has no address to download from and cannot be sent.
+
 ## What it sends
 
-For every listed site, every cookie the browser has for it (name, value,
-path, expiry, secure and httpOnly flags), as one
-`POST /api/v1/network/cookies` with `replace_domains: true`, to the Hyrust
-address you entered and nowhere else. Nothing runs on the pages you
-visit: the extension has no content scripts. The address and key are kept
+For cookies: for every listed site, every cookie the browser has for it
+(name, value, path, expiry, secure and httpOnly flags), as one
+`POST /api/v1/network/cookies` with `replace_domains: true`.
+
+For a right-click send: the page's address and title, the link's address
+if the image is in one, and the image addresses, as one
+`POST /api/v1/import/web`. Hyrust does the downloading.
+
+Both go to the Hyrust address you entered and nowhere else. Nothing runs
+on the pages you visit until you choose "Send page to Hyrust", which reads
+that one page for its image addresses. The address and key are kept
 in the browser's extension storage.
 
 ## Files
 
 - `manifest.json`: the Chromium manifest: permissions (`cookies`,
-  `storage`, `alarms`, `activeTab`) and optional host permissions, asked
+  `storage`, `alarms`, `activeTab`, `contextMenus`, `scripting`,
+  `notifications`) and optional host permissions, asked
   for when first needed for the listed sites and the Hyrust address.
 - `build.py`: packages both variants. Firefox's manifest differs in three
   things: a background page in place of a service worker, an add-on id,
   and the statement that login data is sent (to the address you enter).
 - `core.js`: settings, collecting cookies, the request.
-- `background.js`: sends on request, on schedule, and after a permission
-  the popup was waiting for.
+- `background.js`: the right-click menu; sends cookies on request, on
+  schedule, and after a permission the popup was waiting for.
 - `popup.html`, `popup.js`: the settings and the buttons.
