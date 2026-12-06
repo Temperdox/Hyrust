@@ -5504,6 +5504,11 @@ button.folder.wanted .folder-name {
 .settings-side::-webkit-scrollbar-thumb,
 .search-page > .sidebar::-webkit-scrollbar-thumb {
   border-left-width: 10px;
+  /* The bar that shows is the 6px inside the borders, and its corners are
+     these less the border beside them: 3px each way, so its ends are full
+     half circles. One radius for all would leave the left corners square,
+     the wide left border being more than any radius that fits. */
+  border-radius: 13px 5px 5px 13px / 5px;
 }
 
 /* browsers without those scrollbar parts: the space is the column's own */
