@@ -7,19 +7,37 @@
 //
 // A second list hides: a file matching it does not appear at all (no
 // cell, no picture), by the same rules and with its own switch.
+//
+// The lists live in profiles: each has a name, a blur list and a hide
+// list. Any number of profiles can be in use at once; what stream mode
+// blurs and hides is everything the profiles in use list, together.
 
 import { useMemo, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, type Client } from "../api/client";
 import { evaluate, needsAll, parse, tagsOf, variants } from "./tagQuery";
 
+export interface StreamProfile {
+  id: string;
+  name: string;
+  blur: string[];
+  hide: string[];
+}
+
 export interface StreamMode {
   enabled: boolean;
+  /// Every profile, in the order they were made. Never empty.
+  profiles: StreamProfile[];
+  /// The ids of the profiles in use.
+  active: string[];
+  /// The blur lists of the profiles in use, together. Worked out from
+  /// `profiles` and `active` whenever they change, never set directly.
   patterns: string[];
   /// Blur radius in pixels.
   strength: number;
   /// Files matching these are left out entirely.
   hideEnabled: boolean;
+  /// The hide lists of the profiles in use, together (worked out).
   hidePatterns: string[];
   /// Which switches the status pill turns back on (what was on when it
   /// last turned everything off).
@@ -29,6 +47,8 @@ export interface StreamMode {
 const KEY = "hyrust.stream-mode";
 const DEFAULT: StreamMode = {
   enabled: false,
+  profiles: [{ id: "default", name: "default", blur: ["*"], hide: [] }],
+  active: ["default"],
   patterns: ["*"],
   strength: 28,
   hideEnabled: false,
@@ -36,19 +56,38 @@ const DEFAULT: StreamMode = {
   resume: { enabled: true, hideEnabled: false },
 };
 
+const strings = (x: unknown): string[] | null => (Array.isArray(x) ? x.filter((p): p is string => typeof p === "string") : null);
+
+/// `patterns` and `hidePatterns` as the profiles in use make them.
+function withLists(s: StreamMode): StreamMode {
+  const active = s.active.filter((id) => s.profiles.some((p) => p.id === id));
+  const used = s.profiles.filter((p) => active.includes(p.id));
+  return { ...s, active, patterns: cleanPatterns(used.flatMap((p) => p.blur)), hidePatterns: cleanPatterns(used.flatMap((p) => p.hide)) };
+}
+
 function load(): StreamMode {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return DEFAULT;
     const v = JSON.parse(raw) as Partial<StreamMode>;
-    return {
+    // From before profiles: the two lists become the one profile, in use.
+    const profiles: StreamProfile[] = Array.isArray(v.profiles)
+      ? v.profiles
+          .filter((p) => p && typeof p.id === "string" && typeof p.name === "string")
+          .map((p) => ({ id: p.id, name: p.name, blur: strings(p.blur) ?? [], hide: strings(p.hide) ?? [] }))
+      : [];
+    const migrated = profiles.length === 0;
+    if (migrated) profiles.push({ id: "default", name: "default", blur: strings(v.patterns) ?? DEFAULT.patterns, hide: strings(v.hidePatterns) ?? [] });
+    return withLists({
       enabled: !!v.enabled,
-      patterns: Array.isArray(v.patterns) ? v.patterns.filter((p) => typeof p === "string") : DEFAULT.patterns,
+      profiles,
+      active: migrated ? ["default"] : (strings(v.active) ?? []),
+      patterns: [],
       strength: typeof v.strength === "number" ? Math.min(60, Math.max(4, v.strength)) : DEFAULT.strength,
       hideEnabled: !!v.hideEnabled,
-      hidePatterns: Array.isArray(v.hidePatterns) ? v.hidePatterns.filter((p) => typeof p === "string") : DEFAULT.hidePatterns,
+      hidePatterns: [],
       resume: v.resume && (v.resume.enabled || v.resume.hideEnabled) ? { enabled: !!v.resume.enabled, hideEnabled: !!v.resume.hideEnabled } : DEFAULT.resume,
-    };
+    });
   } catch {
     return DEFAULT;
   }
@@ -63,8 +102,8 @@ function apply() {
 }
 apply();
 
-export function setStreamMode(patch: Partial<StreamMode>) {
-  state = { ...state, ...patch };
+export function setStreamMode(patch: Partial<Omit<StreamMode, "patterns" | "hidePatterns">>) {
+  state = withLists({ ...state, ...patch });
   try {
     localStorage.setItem(KEY, JSON.stringify(state));
   } catch {
@@ -195,4 +234,28 @@ export function useBlurred(client: Client): (id: number) => boolean {
 export function useHidden(client: Client): (id: number) => boolean {
   const mode = useStreamMode();
   return useMatcher(client, mode.hideEnabled, mode.hidePatterns, "hide");
+}
+
+/// A new, empty profile that is not in use yet. Returns its id.
+export function addStreamProfile(): string {
+  const id = Math.random().toString(36).slice(2, 10);
+  const taken = new Set(state.profiles.map((p) => p.name));
+  let n = state.profiles.length + 1;
+  while (taken.has(`profile ${n}`)) n++;
+  setStreamMode({ profiles: [...state.profiles, { id, name: `profile ${n}`, blur: [], hide: [] }] });
+  return id;
+}
+
+export function saveStreamProfile(profile: StreamProfile) {
+  setStreamMode({ profiles: state.profiles.map((p) => (p.id === profile.id ? profile : p)) });
+}
+
+/// The last profile cannot be deleted: there is always one to edit.
+export function deleteStreamProfile(id: string) {
+  if (state.profiles.length <= 1) return;
+  setStreamMode({ profiles: state.profiles.filter((p) => p.id !== id), active: state.active.filter((a) => a !== id) });
+}
+
+export function setStreamProfileInUse(id: string, on: boolean) {
+  setStreamMode({ active: on ? [...new Set([...state.active, id])] : state.active.filter((a) => a !== id) });
 }

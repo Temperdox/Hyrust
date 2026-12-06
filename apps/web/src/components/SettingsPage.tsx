@@ -9,9 +9,20 @@ import type { RouteTest } from "../api/bindings/RouteTest";
 import type { SolverTest } from "../api/bindings/SolverTest";
 import { useClient } from "../api/context";
 import { BackdropCard } from "./Backdrop";
+import ConfirmDialog from "./ConfirmDialog";
+import { SECRET_FIELD } from "./secretField";
 import Slider from "./Slider";
 import TagPatternBox from "./TagPatternBox";
-import { cleanPatterns, setStreamMode, useStreamMode } from "../state/streamMode";
+import {
+  addStreamProfile,
+  cleanPatterns,
+  deleteStreamProfile,
+  saveStreamProfile,
+  setStreamMode,
+  setStreamProfileInUse,
+  useStreamMode,
+  type StreamProfile,
+} from "../state/streamMode";
 import { formatSize } from "./tags";
 import { LibraryCard } from "./LibrarySetup";
 
@@ -375,7 +386,7 @@ export default function SettingsPage({ active, onStatus }: { active: boolean; on
                 value={p.value}
                 placeholder="value"
                 spellCheck={false}
-                type="password"
+                {...SECRET_FIELD}
                 onChange={(e) => patch({ params: d.params.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)) })}
               />
               <button className="small danger" onClick={() => patch({ params: d.params.filter((_, j) => j !== i) })}>
@@ -726,11 +737,9 @@ function TestResult<T extends { ok: boolean; elapsed_ms: number; error: string |
 
 function StreamModeCard() {
   const mode = useStreamMode();
-  const [blurText, setBlurText] = useState(() => mode.patterns.join("\n"));
-  const [hideText, setHideText] = useState(() => mode.hidePatterns.join("\n"));
-  const blur = cleanPatterns(blurText.split("\n"));
-  const hide = cleanPatterns(hideText.split("\n"));
-  const dirty = blur.join("\n") !== cleanPatterns(mode.patterns).join("\n") || hide.join("\n") !== cleanPatterns(mode.hidePatterns).join("\n");
+  const [editingId, setEditingId] = useState(() => mode.active[0] ?? mode.profiles[0]!.id);
+  const editing = mode.profiles.find((p) => p.id === editingId) ?? mode.profiles[0]!;
+  const [deleting, setDeleting] = useState<StreamProfile | null>(null);
   return (
     <section className="card stream-card">
       <div className="card-head">
@@ -743,26 +752,97 @@ function StreamModeCard() {
         the top of a line <code>-tag</code> spares files with that tag. Wildcards work (<code>*</code> everything, <code>species:*</code> a namespace,{" "}
         <code>*dragon*</code> any tag with the word). Kept in this browser only.
       </p>
+      <div className="stream-switches">
+        <label className="inline stream-toggle">
+          <input type="checkbox" checked={mode.enabled} onChange={(e) => setStreamMode({ enabled: e.target.checked })} />
+          <b>blur</b>
+          <span className="muted">the picture shows blurred: grid, viewer, preview, duplicates</span>
+        </label>
+        <label className="inline stream-toggle">
+          <input type="checkbox" checked={mode.hideEnabled} onChange={(e) => setStreamMode({ hideEnabled: e.target.checked })} />
+          <b>hide</b>
+          <span className="muted">the file is left out entirely: no cell, no picture</span>
+        </label>
+        <label className="inline">
+          blur strength
+          <Slider label="blur strength" min={4} max={60} value={mode.strength} onChange={(v) => setStreamMode({ strength: v })} />
+          <span className="muted">{mode.strength}px</span>
+        </label>
+      </div>
+      <div className="stream-profiles-head">
+        <b>profiles</b>
+        <span className="muted">
+          Tick the ones to use: stream mode blurs and hides what any ticked profile lists. Click a name to edit it.
+        </span>
+      </div>
+      <div className="stream-profiles" role="list">
+        {mode.profiles.map((p) => (
+          <div key={p.id} role="listitem" className={"stream-profile" + (p.id === editing.id ? " editing" : "") + (mode.active.includes(p.id) ? " used" : "")}>
+            <input
+              type="checkbox"
+              checked={mode.active.includes(p.id)}
+              aria-label={`use the profile ${p.name}`}
+              title="use this profile"
+              onChange={(e) => setStreamProfileInUse(p.id, e.target.checked)}
+            />
+            <button type="button" className="stream-profile-name" onClick={() => setEditingId(p.id)} title="edit this profile">
+              {p.name}
+            </button>
+          </div>
+        ))}
+        <button type="button" className="small" onClick={() => setEditingId(addStreamProfile())}>
+          new profile
+        </button>
+      </div>
+      {mode.active.length === 0 && (
+        <p className="error small-note">No profile is ticked: stream mode blurs and hides nothing until one is.</p>
+      )}
+      <StreamProfileEditor key={editing.id} profile={editing} only={mode.profiles.length === 1} onDelete={() => setDeleting(editing)} />
+      {deleting && (
+        <ConfirmDialog
+          title={`Delete the profile "${deleting.name}"?`}
+          body="Its blur and hide lists are deleted with it. This cannot be undone."
+          confirmLabel="delete profile"
+          onCancel={() => setDeleting(null)}
+          onConfirm={() => {
+            deleteStreamProfile(deleting.id);
+            setDeleting(null);
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+/// One profile's name and its two lists. Nothing changes until saved.
+function StreamProfileEditor({ profile, only, onDelete }: { profile: StreamProfile; only: boolean; onDelete: () => void }) {
+  const saved = { name: profile.name, blur: cleanPatterns(profile.blur).join("\n"), hide: cleanPatterns(profile.hide).join("\n") };
+  const [name, setName] = useState(saved.name);
+  const [blurText, setBlurText] = useState(saved.blur);
+  const [hideText, setHideText] = useState(saved.hide);
+  const blur = cleanPatterns(blurText.split("\n"));
+  const hide = cleanPatterns(hideText.split("\n"));
+  const cleanName = name.trim();
+  const dirty = cleanName !== saved.name || blur.join("\n") !== saved.blur || hide.join("\n") !== saved.hide;
+  return (
+    <div className="stream-editor">
+      <div className="stream-editor-head">
+        <label className="inline">
+          profile name
+          <input value={name} maxLength={40} spellCheck={false} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <span className="spacer" />
+        <button className="small danger" disabled={only} title={only ? "the last profile stays: there is always one to edit" : undefined} onClick={onDelete}>
+          delete profile
+        </button>
+      </div>
       <div className="stream-lists">
         <div className="stream-list">
-          <label className="inline stream-toggle">
-            <input type="checkbox" checked={mode.enabled} onChange={(e) => setStreamMode({ enabled: e.target.checked })} />
-            <b>blur</b>
-            <span className="muted">the picture shows blurred: grid, viewer, preview, duplicates</span>
-          </label>
+          <b>blur these</b>
           <TagPatternBox value={blurText} placeholder="*" onChange={setBlurText} />
-          <label className="inline">
-            strength
-            <Slider label="blur strength" min={4} max={60} value={mode.strength} onChange={(v) => setStreamMode({ strength: v })} />
-            <span className="muted">{mode.strength}px</span>
-          </label>
         </div>
         <div className="stream-list">
-          <label className="inline stream-toggle">
-            <input type="checkbox" checked={mode.hideEnabled} onChange={(e) => setStreamMode({ hideEnabled: e.target.checked })} />
-            <b>hide</b>
-            <span className="muted">the file is left out entirely: no cell, no picture</span>
-          </label>
+          <b>hide these</b>
           <TagPatternBox value={hideText} placeholder="rating:explicit" onChange={setHideText} />
         </div>
       </div>
@@ -771,16 +851,17 @@ function StreamModeCard() {
         <button
           disabled={!dirty}
           onClick={() => {
-            setBlurText(cleanPatterns(mode.patterns).join("\n"));
-            setHideText(cleanPatterns(mode.hidePatterns).join("\n"));
+            setName(saved.name);
+            setBlurText(saved.blur);
+            setHideText(saved.hide);
           }}
         >
           revert
         </button>
-        <button className="primary" disabled={!dirty} onClick={() => setStreamMode({ patterns: blur, hidePatterns: hide })}>
-          save tags
+        <button className="primary" disabled={!dirty || cleanName === ""} onClick={() => saveStreamProfile({ id: profile.id, name: cleanName, blur, hide })}>
+          save profile
         </button>
       </div>
-    </section>
+    </div>
   );
 }

@@ -5647,3 +5647,83 @@ button.folder.wanted .folder-name {
 .main:has(.backdrop) .tab:not(.active) {
   background: var(--card);
 }
+
+/* a key that is not a login: shown as dots without being a password field */
+.secret-field:not(:placeholder-shown) {
+  -webkit-text-security: disc;
+}
+
+/* ---- stream mode: switches, then profiles, then the profile being edited ---- */
+
+.stream-switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+}
+
+.stream-profiles-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-top: 6px;
+}
+
+.stream-profiles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.stream-profile {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card-soft);
+}
+
+.stream-profile.used {
+  border-color: var(--accent);
+}
+
+.stream-profile.editing {
+  background: var(--accent-soft);
+}
+
+.stream-profile input[type="checkbox"] {
+  margin: 0;
+}
+
+button.stream-profile-name {
+  min-height: 0;
+  padding: 2px 8px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.stream-profile.editing .stream-profile-name {
+  color: var(--accent);
+}
+
+.stream-editor {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.stream-editor-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}

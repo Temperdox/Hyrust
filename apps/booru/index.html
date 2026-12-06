@@ -215,6 +215,22 @@
   .card .hint{color:var(--dim);font-size:11.5px;line-height:1.6;margin:0 0 14px}
   .card code{color:var(--accent)}
   .stream-cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  /* stream mode profiles: the switches, the profiles to tick, and the one being edited */
+  .st-switches{display:flex;flex-wrap:wrap;align-items:center;gap:6px 26px;margin-bottom:12px}
+  .st-switches .chk{margin-bottom:0} .st-switches .slider{margin-top:0;flex:1;min-width:220px}
+  .card .hint.st-phint{margin-bottom:8px} .st-phint b{color:var(--fg);margin-right:6px}
+  .st-profiles{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px}
+  .st-profile{display:inline-flex;align-items:center;gap:8px;padding:4px 6px 4px 9px;border:1px solid var(--box);border-radius:999px}
+  .st-profile .chk{margin:0} .st-profile.used{border-color:var(--accent)}
+  .st-profile button{background:none;border:none;padding:2px 6px;color:var(--fg);font-family:var(--mono);font-size:12px;font-weight:600;cursor:pointer}
+  .st-profile.editing{background:rgba(255,255,255,.07)} .st-profile.editing button{color:var(--accent)}
+  .card .hint.st-none{color:#ff8f8f}
+  .st-editor{border:1px solid var(--box);border-radius:9px;padding:12px}
+  .st-editor-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+  .st-editor-head label{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dim)}
+  .st-editor-head input{background:#05070d;color:var(--fg);border:1px solid var(--box);border-radius:7px;padding:6px 10px;font-family:var(--mono);font-size:12.5px;width:220px}
+  .st-editor-head input:focus{outline:none;border-color:var(--accent)}
+  .st-label{font-size:12px;font-weight:600;color:var(--fg);margin-bottom:6px}
   @media(max-width:720px){.stream-cols{grid-template-columns:1fr}}
   .chk{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--fg);cursor:pointer;margin-bottom:8px}
   .chk input{appearance:none;-webkit-appearance:none;margin:0;flex:none;width:16px;height:16px;border:1px solid var(--box);
@@ -348,18 +364,31 @@
       <p class="hint">Blur pictures, or leave posts out entirely, so the booru can be shown on a stream or a shared screen.
         One search per line; a post any line catches is blurred (or hidden). Build lines with the search builder below,
         or see the cheatsheet. Kept in this browser. The footer's <b>stream mode</b> button turns it all off and back on.</p>
-      <div class="stream-cols">
-        <div>
-          <label class="chk"><input type="checkbox" id="st-blur-on"> blur posts matching</label>
-          <textarea id="st-blur" spellcheck="false" placeholder="*"></textarea>
-          <div class="slider">blur strength <input type="range" id="st-strength" min="4" max="60"><b id="st-strength-v"></b></div>
-        </div>
-        <div>
-          <label class="chk"><input type="checkbox" id="st-hide-on"> hide posts matching</label>
-          <textarea id="st-hide" spellcheck="false" placeholder="one search per line"></textarea>
-        </div>
+      <div class="st-switches">
+        <label class="chk"><input type="checkbox" id="st-blur-on"> blur posts</label>
+        <label class="chk"><input type="checkbox" id="st-hide-on"> hide posts</label>
+        <div class="slider">blur strength <input type="range" id="st-strength" min="4" max="60"><b id="st-strength-v"></b></div>
       </div>
-      <div class="set-actions"><button class="b" id="st-save" onclick="saveStreamLists()">save tag lists</button><span class="note" id="st-note"></span></div>
+      <p class="hint st-phint"><b>profiles</b> Tick the ones to use: stream mode blurs and hides what any ticked profile lists. Click a name to edit it.</p>
+      <div class="st-profiles" id="st-profiles"></div>
+      <p class="hint st-none" id="st-none" hidden>No profile is ticked: stream mode blurs and hides nothing until one is.</p>
+      <div class="st-editor">
+        <div class="st-editor-head">
+          <label>profile name <input type="text" id="st-name" maxlength="40" spellcheck="false" autocomplete="off"></label>
+          <button class="b" id="st-del" onclick="deleteProfile()">delete profile</button>
+        </div>
+        <div class="stream-cols">
+          <div>
+            <div class="st-label">blur these</div>
+            <textarea id="st-blur" spellcheck="false" placeholder="*"></textarea>
+          </div>
+          <div>
+            <div class="st-label">hide these</div>
+            <textarea id="st-hide" spellcheck="false" placeholder="one search per line"></textarea>
+          </div>
+        </div>
+        <div class="set-actions"><button class="b" id="st-save" onclick="saveStreamLists()">save profile</button><span class="note" id="st-note"></span></div>
+      </div>
     </section>
     <section class="card">
       <h3>search builder</h3>
@@ -696,18 +725,32 @@ function postSearch(){closePost();closeViewer();$('#search').value=$('#psearch')
    The same rules as Hyrust's stream mode: two lists of e621-syntax searches, one blurs and one hides.
    Each tag a line mentions is one /api/ids search; the line is then worked out here, so an unknown tag
    finds nothing without spoiling the rest of the line. Until the matches are known everything counts
-   as caught, so nothing shows early. */
+   as caught, so nothing shows early.
+   The lists live in profiles ({id,name,blur,hide}); any number can be in use (`active`, their ids).
+   `patterns` and `hidePatterns` are the lists of the profiles in use, together: worked out by
+   withLists whenever anything changes, never set directly. */
 const SKEY='booru.stream-mode';
-const SDEF={enabled:false,patterns:['*'],strength:28,hideEnabled:false,hidePatterns:[],resume:{enabled:true,hideEnabled:false}};
-function loadStream(){try{const v=JSON.parse(localStorage.getItem(SKEY)||'null');if(!v)return{...SDEF};
-  const list=x=>Array.isArray(x)?x.filter(p=>typeof p==='string'):null;
-  return{enabled:!!v.enabled,patterns:list(v.patterns)??SDEF.patterns,strength:typeof v.strength==='number'?clamp(v.strength,4,60):SDEF.strength,
-    hideEnabled:!!v.hideEnabled,hidePatterns:list(v.hidePatterns)??[],
-    resume:v.resume&&(v.resume.enabled||v.resume.hideEnabled)?{enabled:!!v.resume.enabled,hideEnabled:!!v.resume.hideEnabled}:SDEF.resume};}
-  catch(e){return{...SDEF};}}
-let stream=loadStream();
+const SDEF={enabled:false,profiles:[{id:'default',name:'default',blur:['*'],hide:[]}],active:['default'],patterns:['*'],strength:28,
+  hideEnabled:false,hidePatterns:[],resume:{enabled:true,hideEnabled:false}};
 function cleanPatterns(ps){const out=[...new Set(ps.map(p=>p.trim().toLowerCase().split(/\s+/).filter(Boolean).join(' ')).filter(Boolean))];
   return out.includes('*')?['*']:out;}
+function withLists(s){const active=s.active.filter(id=>s.profiles.some(p=>p.id===id)),used=s.profiles.filter(p=>active.includes(p.id));
+  return{...s,active,patterns:cleanPatterns(used.flatMap(p=>p.blur)),hidePatterns:cleanPatterns(used.flatMap(p=>p.hide))};}
+function loadStream(){try{const v=JSON.parse(localStorage.getItem(SKEY)||'null');if(!v)return withLists({...SDEF});
+  const list=x=>Array.isArray(x)?x.filter(p=>typeof p==='string'):null;
+  /* from before profiles: the two lists become the one profile, in use */
+  const profiles=Array.isArray(v.profiles)?v.profiles.filter(p=>p&&typeof p.id==='string'&&typeof p.name==='string')
+    .map(p=>({id:p.id,name:p.name,blur:list(p.blur)??[],hide:list(p.hide)??[]})):[];
+  const migrated=profiles.length===0;
+  if(migrated)profiles.push({id:'default',name:'default',blur:list(v.patterns)??['*'],hide:list(v.hidePatterns)??[]});
+  return withLists({enabled:!!v.enabled,profiles,active:migrated?['default']:(list(v.active)??[]),patterns:[],
+    strength:typeof v.strength==='number'?clamp(v.strength,4,60):SDEF.strength,hideEnabled:!!v.hideEnabled,hidePatterns:[],
+    resume:v.resume&&(v.resume.enabled||v.resume.hideEnabled)?{enabled:!!v.resume.enabled,hideEnabled:!!v.resume.hideEnabled}:SDEF.resume});}
+  catch(e){return withLists({...SDEF});}}
+let stream=loadStream();
+/* the profile the settings page is editing */
+let stEditing=stream.active[0]??stream.profiles[0].id;
+function stProfile(){return stream.profiles.find(p=>p.id===stEditing)??stream.profiles[0];}
 /* e621 query lines (port of Hyrust's tagQuery.ts) */
 function qCount(s,c){let n=0;for(const ch of s)if(ch===c)n++;return n;}
 function qTokens(line){const out=[];for(const m of line.matchAll(/\S+/g)){let raw=m[0];
@@ -765,25 +808,49 @@ function renderStreamUi(){const on=stream.enabled||stream.hideEnabled,pill=$('#s
   pill.title=on?'click to turn stream mode off (settings has the tags)':'click to turn stream mode back on (settings has the tags)';
   document.documentElement.style.setProperty('--stream-blur',stream.strength+'px');
   $('#st-blur-on').checked=stream.enabled;$('#st-hide-on').checked=stream.hideEnabled;
-  $('#st-strength').value=stream.strength;$('#st-strength').style.setProperty('--p',(stream.strength-4)/56*100+'%');$('#st-strength-v').textContent=stream.strength+'px';}
-async function setStream(patch){const hideBefore=streamKey('hide');stream={...stream,...patch};
+  $('#st-strength').value=stream.strength;$('#st-strength').style.setProperty('--p',(stream.strength-4)/56*100+'%');$('#st-strength-v').textContent=stream.strength+'px';
+  renderProfiles();}
+function renderProfiles(){const cur=stProfile();
+  $('#st-profiles').innerHTML=stream.profiles.map(p=>{const used=stream.active.includes(p.id);
+    return `<span class="st-profile${used?' used':''}${p.id===cur.id?' editing':''}"><label class="chk" title="use this profile"><input type="checkbox" data-use="${esc(p.id)}"${used?' checked':''} aria-label="use the profile ${esc(p.name)}"></label><button type="button" data-edit="${esc(p.id)}" title="edit this profile">${esc(p.name)}</button></span>`;}).join('')
+    +'<button class="b" type="button" data-new="1">new profile</button>';
+  $('#st-none').hidden=stream.active.length>0;
+  $('#st-del').disabled=stream.profiles.length<=1;
+  $('#st-del').title=stream.profiles.length<=1?'the last profile stays: there is always one to edit':'';}
+/* put the profile being edited into the editor (dropping anything typed and not saved) */
+function fillEditor(){const p=stProfile();$('#st-name').value=p.name;$('#st-blur').value=cleanPatterns(p.blur).join('\n');$('#st-hide').value=cleanPatterns(p.hide).join('\n');
+  $('#st-save').disabled=true;$('#st-note').textContent='';}
+function editProfile(id){stEditing=id;renderProfiles();fillEditor();}
+function addProfile(){const id=Math.random().toString(36).slice(2,10),taken=new Set(stream.profiles.map(p=>p.name));
+  let n=stream.profiles.length+1;while(taken.has('profile '+n))n++;
+  setStream({profiles:[...stream.profiles,{id,name:'profile '+n,blur:[],hide:[]}]});editProfile(id);}
+function deleteProfile(){const p=stProfile();if(stream.profiles.length<=1)return;
+  if(!confirm(`Delete the profile "${p.name}"? Its blur and hide lists are deleted with it.`))return;
+  setStream({profiles:stream.profiles.filter(x=>x.id!==p.id),active:stream.active.filter(a=>a!==p.id)});
+  editProfile(stream.active[0]??stream.profiles[0].id);}
+$('#st-profiles').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.new)addProfile();else if(b.dataset.edit)editProfile(b.dataset.edit);});
+$('#st-profiles').addEventListener('change',e=>{const id=e.target.dataset.use;if(!id)return;
+  setStream({active:e.target.checked?[...new Set([...stream.active,id])]:stream.active.filter(a=>a!==id)});});
+async function setStream(patch){const hideBefore=streamKey('hide');stream=withLists({...stream,...patch});
   try{localStorage.setItem(SKEY,JSON.stringify(stream))}catch(e){}
   renderStreamUi();refreshMatcher('blur');applyBlur();SM.blur.ready.then(applyBlur);
   if(streamKey('hide')!==hideBefore){if(viewer.classList.contains('on'))closeViewer();doSearch();}}
 /* the footer button: everything off if anything is on, otherwise back to whatever was on before */
 function toggleStream(){if(stream.enabled||stream.hideEnabled)setStream({enabled:false,hideEnabled:false,resume:{enabled:stream.enabled,hideEnabled:stream.hideEnabled}});
   else setStream({...stream.resume});}
-function streamDirty(){return $('#st-blur').value!==stream.patterns.join('\n')||$('#st-hide').value!==stream.hidePatterns.join('\n');}
-function saveStreamLists(){const blur=cleanPatterns($('#st-blur').value.split('\n')),hide=cleanPatterns($('#st-hide').value.split('\n'));
-  setStream({patterns:blur,hidePatterns:hide});$('#st-blur').value=blur.join('\n');$('#st-hide').value=hide.join('\n');
-  $('#st-save').disabled=true;$('#st-note').textContent='saved';}
-function openSettings(){$('#st-blur').value=stream.patterns.join('\n');$('#st-hide').value=stream.hidePatterns.join('\n');
-  $('#st-save').disabled=true;$('#st-note').textContent='';renderStreamUi();$('#settings').classList.add('on');$('#s-mode').textContent='settings';bkOpen();}
+function streamDirty(){const p=stProfile();return $('#st-name').value.trim()!==p.name||$('#st-blur').value!==cleanPatterns(p.blur).join('\n')||$('#st-hide').value!==cleanPatterns(p.hide).join('\n');}
+/* saves the profile being edited: its name and its two lists */
+function saveStreamLists(){const cur=stProfile(),name=$('#st-name').value.trim()||cur.name;
+  const blur=cleanPatterns($('#st-blur').value.split('\n')),hide=cleanPatterns($('#st-hide').value.split('\n'));
+  setStream({profiles:stream.profiles.map(p=>p.id===cur.id?{id:p.id,name,blur,hide}:p)});fillEditor();$('#st-note').textContent='saved';}
+function openSettings(){if(!stream.profiles.some(p=>p.id===stEditing))stEditing=stream.active[0]??stream.profiles[0].id;
+  renderStreamUi();fillEditor();$('#settings').classList.add('on');$('#s-mode').textContent='settings';bkOpen();}
 function closeSettings(){$('#settings').classList.remove('on');$('#s-mode').textContent=viewer.classList.contains('on')?'image':'grid';}
 $('#st-blur-on').onchange=e=>setStream({enabled:e.target.checked});
 $('#st-hide-on').onchange=e=>setStream({hideEnabled:e.target.checked});
 $('#st-strength').oninput=e=>setStream({strength:+e.target.value});
-for(const t of [$('#st-blur'),$('#st-hide')])t.addEventListener('input',()=>{$('#st-save').disabled=!streamDirty();$('#st-note').textContent=streamDirty()?'unsaved changes':'';});
+for(const t of [$('#st-name'),$('#st-blur'),$('#st-hide')])t.addEventListener('input',()=>{$('#st-save').disabled=!streamDirty();$('#st-note').textContent=streamDirty()?'unsaved changes':'';});
 
 /* ---------- layout settings (kept in this browser) ---------- */
 const LKEY='booru.layout';

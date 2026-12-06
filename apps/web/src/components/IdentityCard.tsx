@@ -6,6 +6,7 @@ import type { IdentitySettings } from "../api/bindings/IdentitySettings";
 import type { Role } from "../api/bindings/Role";
 import type { RoleMap } from "../api/bindings/RoleMap";
 import { useClient } from "../api/context";
+import { SECRET_FIELD } from "./secretField";
 
 /// The owner's choice of where accounts may come from besides signing up
 /// here: a trusted reverse proxy's headers, an OpenID Connect provider,
@@ -84,11 +85,10 @@ export default function IdentityCard({ onStatus }: { onStatus: (s: string) => vo
         <label>
           client secret
           <input
-            type="password"
+            {...SECRET_FIELD}
             value={oidc.client_secret}
             onChange={(e) => set({ oidc: { ...oidc, client_secret: e.target.value } })}
             placeholder={oidc.has_secret ? "stored; type to replace" : ""}
-            autoComplete="off"
           />
         </label>
       </div>
