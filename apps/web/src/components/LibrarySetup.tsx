@@ -171,7 +171,6 @@ function ImportHydrus({ status, onBack, onError, onStarted }: StepProps) {
   const [folder, setFolder] = useState("");
   const [check, setCheck] = useState<HydrusCheck | null>(null);
   const [place, setPlace] = useState<"beside" | "computer">("beside");
-  const [understood, setUnderstood] = useState(false);
   const [starting, setStarting] = useState(false);
 
   useEffect(() => {
@@ -242,13 +241,10 @@ function ImportHydrus({ status, onBack, onError, onStarted }: StepProps) {
                   </span>
                 </label>
               </fieldset>
-              <label className="setup-understood">
-                <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
-                <span>
-                  I understand Hyrust and Hydrus will share the same files. After switching, manage files in Hyrust only: deleting a file in Hydrus would
-                  remove it from Hyrust too. Hydrus's database itself is only read, never changed.
-                </span>
-              </label>
+              <p className="setup-note">
+                After importing, Hyrust uses <code>{check.files_dir}</code> as its own files folder: keep it, even if you uninstall Hydrus. Hydrus's
+                database is only read and left as it was, so it stays a backup of your library as it is today.
+              </p>
             </>
           )}
         </div>
@@ -256,7 +252,7 @@ function ImportHydrus({ status, onBack, onError, onStarted }: StepProps) {
       <div className="dialog-actions">
         <button onClick={onBack}>back</button>
         <span className="spacer" />
-        <button className="primary" disabled={!check || !!check.problem || !understood || starting} onClick={start}>
+        <button className="primary" disabled={!check || !!check.problem || starting} onClick={start}>
           {starting ? "starting…" : "import"}
         </button>
       </div>

@@ -4917,8 +4917,7 @@ button.folder.wanted .folder-name {
   font-weight: 600;
 }
 
-.setup-place label,
-.setup-understood {
+.setup-place label {
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -4937,6 +4936,13 @@ button.folder.wanted .folder-name {
 .setup-place input[type="radio"] {
   accent-color: var(--accent);
   margin-top: 4px;
+}
+
+.setup-note {
+  padding: 9px 11px;
+  border-left: 3px solid var(--accent);
+  background: var(--card-soft);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
 }
 
 .setup-error {

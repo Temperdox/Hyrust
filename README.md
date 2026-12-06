@@ -76,9 +76,10 @@ then asks for keys and accounts (the first admin key is written to
    downloaders and subscriptions (paused) come along, and the counts are
    checked against Hydrus. Hyrust then restarts on the new library.
 
-Your files are not copied: Hyrust uses Hydrus's media folders where they
-are, and Hydrus's database is only read. From then on, manage files in
-Hyrust; both programs now share the same files. If the library is on a
+Your files are not copied: Hyrust uses Hydrus's media folder where it is,
+as its own files folder from then on, so keep that folder even if you
+uninstall Hydrus. Hydrus's database is only read and stays as it was, a
+backup of the library as it was on the day you switched. If the library is on a
 drive that is not plugged in when Hyrust starts, it says so and waits
 rather than starting an empty library. **Settings > library** shows where
 everything is, and imports or opens another library later.
