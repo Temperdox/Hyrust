@@ -5727,3 +5727,11 @@ button.stream-profile-name {
   flex-wrap: wrap;
   gap: 10px;
 }
+
+/* A page's columns scroll, so they cut their boxes' wide soft shadows off
+   at the column's edge. On the plain canvas that cannot be seen; over a
+   picture it shows as a dim square box around the column. So with a
+   picture behind, the boxes in a page have no shadow. */
+.main:has(.backdrop) .page-host {
+  --shadow: none;
+}
