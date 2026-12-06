@@ -580,7 +580,8 @@ body,
   background: var(--accent-grad);
   border-color: transparent;
   background-origin: border-box;
-  box-shadow: var(--shadow);
+  /* no shadow: the tab strip scrolls sideways, so it would cut a shadow
+     off square at its edge */
 }
 
 .tab-icon {
