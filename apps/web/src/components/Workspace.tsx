@@ -316,7 +316,10 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
                       closePage(p.id);
                     }}
                   >
-                    ×
+                    {/* drawn, not the × character: a glyph sits where its font puts it, never dead centre */}
+                    <svg viewBox="0 0 10 10" width="8" height="8" aria-hidden="true">
+                      <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" fill="none" />
+                    </svg>
                   </button>
                 )}
               </div>

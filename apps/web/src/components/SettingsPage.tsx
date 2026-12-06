@@ -95,6 +95,7 @@ export default function SettingsPage({ active, onStatus }: { active: boolean; on
 
   return (
     <div className="settings-page">
+      <div className="settings-main-col">
       <div className="settings-main">
         <LibraryCard />
         <StreamModeCard />
@@ -421,6 +422,7 @@ export default function SettingsPage({ active, onStatus }: { active: boolean; on
             </div>
           ))}
         </section>
+      </div>
 
         <div className="settings-save">
           <button className="primary" disabled={!dirty || save.isPending} onClick={() => save.mutate(d)}>

@@ -587,11 +587,32 @@ body,
 }
 
 .tab .close {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin-right: -4px;
+  padding: 0;
   background: none;
   border: none;
-  padding: 0 2px;
+  border-radius: 50%;
+  box-shadow: none;
   color: var(--muted);
   opacity: 0;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.tab .close svg {
+  display: block;
+}
+
+.tab .close:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .tab:hover .close,
@@ -2339,7 +2360,8 @@ body,
 .keys-page {
   height: 100%;
   display: grid;
-  grid-template-columns: 460px minmax(0, 1fr);
+  /* the left column is as wide as the title's box above it, as on every page */
+  grid-template-columns: 420px minmax(0, 1fr);
   gap: 16px;
   padding: 6px 24px 8px;
   min-height: 0;
@@ -3155,10 +3177,26 @@ button.link-text {
 .settings-page {
   height: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 400px;
+  /* the narrow column on the left, under the title's box, as on every page */
+  grid-template-columns: 420px minmax(0, 1fr);
   gap: 16px;
   padding: 6px 24px 8px;
   min-height: 0;
+}
+
+.settings-side {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+/* the wide column: what scrolls, and under it the save bar, which so is
+   always in reach and never lies over the settings */
+.settings-main-col {
+  grid-column: 2;
+  grid-row: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 
 .settings-main,
@@ -3269,10 +3307,7 @@ button.link-text {
   display: flex;
   align-items: center;
   gap: 10px;
-  position: sticky;
-  bottom: 0;
-  padding: 10px 0 4px;
-  background: var(--canvas);
+  padding: 4px 0 4px;
 }
 
 .kv {
