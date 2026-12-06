@@ -113,11 +113,17 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "add_tags",
-            description: "Add tags to files. Tags are \"namespace:subtag\" or plain. Defaults to the \"my tags\" service.",
+            description: "Add tags to files. Tags are \"namespace:subtag\" or plain. Defaults to the \"my tags\" service. Files a tagging rule keeps from this key are skipped and counted in the answer; see tagging_rules.",
             needs: P::EditFileTags,
             schema: ids_schema(
                 json!({ "tags": { "type": "array", "items": { "type": "string" } }, "service": { "type": "string" } }),
             ),
+        },
+        Tool {
+            name: "tagging_rules",
+            description: "The owner's rules about what this key must not tag: files from certain sites, or carrying certain tags. Read these before tagging; edits to such files are refused.",
+            needs: P::EditFileTags,
+            schema: json!({ "type": "object", "properties": {} }),
         },
         Tool {
             name: "remove_tags",
@@ -460,7 +466,23 @@ impl Server {
                     },
                 };
                 let r = self.client.edit_tags_many(&body)?;
-                vec![json!({ "type": "text", "text": format!("{} mapping change(s)", r.changes) })]
+                let mut said = format!("{} mapping change(s)", r.changes);
+                if r.skipped > 0 {
+                    said.push_str(&format!(
+                        "; {} file(s) skipped: the tagging rule(s) \"{}\" keep this key from tagging them. Do not retry them.",
+                        r.skipped,
+                        r.skipped_by.join("\", \"")
+                    ));
+                }
+                vec![json!({ "type": "text", "text": said })]
+            }
+            "tagging_rules" => {
+                let rules = self.client.my_tagging_rules()?.rules;
+                if rules.is_empty() {
+                    vec![json!({ "type": "text", "text": "no tagging rule applies to this key: it may tag any file it can see" })]
+                } else {
+                    text(json!(rules.iter().map(|r| json!({ "name": r.name, "do_not_tag_files_from_sites": r.sites, "do_not_tag_files_tagged": r.tags })).collect::<Vec<_>>()))
+                }
             }
             "notify" => {
                 let kind = match a.get("kind").and_then(Value::as_str).unwrap_or("info") {

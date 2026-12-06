@@ -450,6 +450,11 @@ impl Client {
         self.post_json("/files/tags", body)
     }
 
+    /// The tagging rules that hold this key.
+    pub fn my_tagging_rules(&self) -> Result<hyrust_api_types::TaggingRules> {
+        self.get_json("/tagging-rules/mine", &[])
+    }
+
     // Background jobs
 
     pub fn jobs(&self) -> Result<Vec<JobInfo>> {

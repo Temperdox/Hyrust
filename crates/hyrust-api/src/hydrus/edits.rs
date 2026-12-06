@@ -310,7 +310,10 @@ pub async fn add_tags(State(state): State<SharedState>, Extension(caller): Exten
     }
     let lib = Arc::clone(&state.library);
     let actor = caller.tag_actor(None);
+    let (role, prefix) = (caller.role, caller.key_prefix.clone());
     blocking(move || {
+        // Files a tagging rule keeps from this key are left alone.
+        let ids = lib.taggable(&ids, role, prefix.as_deref())?.allowed;
         for (service, edit) in &edits {
             lib.edit_tags_many_as(&ids, *service, edit, actor.as_deref())?;
         }

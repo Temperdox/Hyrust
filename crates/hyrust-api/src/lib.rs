@@ -320,6 +320,8 @@ pub fn router(state: SharedState) -> Router {
         .route("/access-keys/{key}", delete(handlers::access_keys_revoke))
         .route("/access-keys/{key}/role", put(handlers::access_keys_set_role))
         .route("/content-rules", get(handlers::content_rules_get).put(handlers::content_rules_put))
+        .route("/tagging-rules", get(handlers::tagging_rules_get).put(handlers::tagging_rules_put))
+        .route("/tagging-rules/mine", get(handlers::tagging_rules_mine))
         .route("/rebuild-index", post(handlers::rebuild_index))
         .nest("/hybooru", hybooru::router())
         .merge(accounts::router())

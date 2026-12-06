@@ -29,6 +29,7 @@ mod rules;
 mod search;
 mod subscriptions;
 pub mod tag_lines;
+pub mod tagging;
 pub mod visibility;
 mod write;
 

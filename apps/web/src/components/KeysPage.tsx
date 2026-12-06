@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AccessKeyInfo } from "../api/bindings/AccessKeyInfo";
 import type { ContentRule } from "../api/bindings/ContentRule";
+import type { TaggingRule } from "../api/bindings/TaggingRule";
 import type { Permission } from "../api/bindings/Permission";
 import type { Role } from "../api/bindings/Role";
 import type { RuleScope } from "../api/bindings/RuleScope";
@@ -28,7 +29,7 @@ const PERMISSIONS: { id: Permission; label: string; detail: string; mcp?: string
     id: "edit_file_tags",
     label: "edit tags",
     detail: "Add and remove tags on any tag service.",
-    mcp: "add_tags, remove_tags",
+    mcp: "add_tags, remove_tags, tagging_rules",
   },
   {
     id: "import_and_delete_files",
@@ -204,6 +205,7 @@ export default function KeysPage({ active, onStatus }: { active: boolean; onStat
           </ul>
         </section>
         <ContentRulesCard keys={keys.data ?? []} />
+        <TaggingRulesCard keys={keys.data ?? []} />
       </div>
     </div>
   );
@@ -393,6 +395,142 @@ function ContentRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
       {error && <p className="error">{error}</p>}
       <div className="row">
         <button className="small" onClick={() => setDraft([...list, { id: 0, name: "", tags: [], scope: { kind: "users" } }])}>
+          add rule
+        </button>
+        <span className="spacer" />
+        {dirty && (
+          <button className="small" onClick={() => setDraft(null)}>
+            discard changes
+          </button>
+        )}
+        <button className="primary" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
+          save rules
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/// Tagging rules: files some keys may see but not tag, by the site they
+/// came from or a tag they carry. Made for keys handed to an AI tagger; the
+/// daemon checks every tag edit, so the agent cannot get round them.
+function TaggingRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
+  const client = useClient();
+  const qc = useQueryClient();
+  const rules = useQuery({ queryKey: ["tagging-rules"], queryFn: () => client.taggingRules() });
+  const [draft, setDraft] = useState<TaggingRule[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const list = draft ?? rules.data?.rules ?? [];
+  const dirty = draft !== null;
+  const save = useMutation({
+    mutationFn: () => client.setTaggingRules({ rules: list }),
+    onSuccess: () => {
+      setDraft(null);
+      setError(null);
+      void qc.invalidateQueries({ queryKey: ["tagging-rules"] });
+    },
+    onError: (e) => setError((e as Error).message),
+  });
+  const update = (i: number, patch: Partial<TaggingRule>) => setDraft(list.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  return (
+    <section className="card content-rules tagging-rules">
+      <div className="section-head">
+        <h3>tagging rules</h3>
+        <span className="muted">{list.length}</span>
+      </div>
+      <p className="muted small-note">
+        Keep some keys from tagging certain files, for a key you hand to an AI tagger: files that came from a site (they arrived with that site's tags), or
+        files carrying a tag you choose. The key still sees the files; its tag edits to them are refused, through the native API, the Hydrus-compatible API
+        and MCP tools alike, and the agent is told which rule stopped it. A site covers its subdomains: e621.net also means static1.e621.net.
+      </p>
+      {list.length === 0 && <p className="muted keys-empty">no rules; a key that may edit tags may tag every file it sees</p>}
+      {list.map((r, i) => (
+        <div className="rule" key={r.id || `new-${i}`}>
+          <div className="rule-head">
+            <input value={r.name} placeholder="rule name, e.g. leave e621 files alone" onChange={(e) => update(i, { name: e.target.value })} />
+            <button className="small danger" onClick={() => setDraft(list.filter((_, j) => j !== i))}>
+              remove
+            </button>
+          </div>
+          <label>
+            do not tag files from these sites (comma separated)
+            <input
+              value={r.sites.join(", ")}
+              placeholder="e.g. e621.net, danbooru.donmai.us"
+              spellCheck={false}
+              onChange={(e) =>
+                update(i, {
+                  sites: e.target.value
+                    .split(",")
+                    .map((t) => t.trim())
+                    .filter((t, k, a) => t.length > 0 && a.indexOf(t) === k),
+                })
+              }
+              onBlur={() => update(i, { sites: r.sites.map((t) => t.trim()).filter(Boolean) })}
+            />
+          </label>
+          <label>
+            or files tagged (comma separated)
+            <input
+              value={r.tags.join(", ")}
+              placeholder="e.g. tagged by hand"
+              spellCheck={false}
+              onChange={(e) =>
+                update(i, {
+                  tags: e.target.value
+                    .split(",")
+                    .map((t) => t.trim())
+                    .filter((t, k, a) => t.length > 0 && a.indexOf(t) === k),
+                })
+              }
+              onBlur={() => update(i, { tags: r.tags.map((t) => t.trim()).filter(Boolean) })}
+            />
+          </label>
+          <label>
+            applies to
+            <select
+              value={r.scope.kind}
+              onChange={(e) => update(i, { scope: scopeOf(e.target.value as RuleScope["kind"], r.scope.kind === "keys" ? r.scope.prefixes : []) })}
+            >
+              {SCOPES.map((s) => (
+                <option key={s.kind} value={s.kind}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {r.scope.kind === "keys" && (
+            <div className="rule-keys">
+              {keys.length === 0 && <span className="muted small-note">no keys to pick from</span>}
+              {keys.map((k) => {
+                const on = r.scope.kind === "keys" && r.scope.prefixes.includes(k.key_prefix);
+                return (
+                  <label key={k.key_prefix} className={"chip" + (on ? " active" : "")}>
+                    <input
+                      type="checkbox"
+                      checked={on}
+                      onChange={() =>
+                        update(i, {
+                          scope: scopeOf(
+                            "keys",
+                            on
+                              ? (r.scope.kind === "keys" ? r.scope.prefixes : []).filter((p) => p !== k.key_prefix)
+                              : [...(r.scope.kind === "keys" ? r.scope.prefixes : []), k.key_prefix],
+                          ),
+                        })
+                      }
+                    />
+                    {k.name} <code className="mono">{k.key_prefix}</code>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ))}
+      {error && <p className="error">{error}</p>}
+      <div className="row">
+        <button className="small" onClick={() => setDraft([...list, { id: 0, name: "", sites: [], tags: [], scope: { kind: "keys", prefixes: [] } }])}>
           add rule
         </button>
         <span className="spacer" />

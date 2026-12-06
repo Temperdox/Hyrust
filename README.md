@@ -266,6 +266,14 @@ Every key and account has a role beside its permissions. On the agents
 from users and guests, from everyone but admins, or from specific keys. For those keys the files do not exist anywhere Hyrust serves them,
 including the Hydrus-compatible API and MCP tools.
 
+Tagging rules, on the same page, keep a key from tagging certain files
+while it still sees them: files from a site (`e621.net` covers its
+subdomains) or files carrying a tag you choose. They are meant for a key
+handed to an AI tagger, so it leaves alone what arrived already tagged.
+The daemon refuses those edits whichever API they come through, and the
+MCP server tells the agent which rule stopped it (`tagging_rules` lists
+them).
+
 ## Accounts and the booru
 
 `hyrustd` also serves a booru on port 8872 (`--booru-bind`, `--no-booru`):

@@ -47,6 +47,7 @@ import type { FileRelationships } from "./bindings/FileRelationships";
 import type { NoteInfo } from "./bindings/NoteInfo";
 import type { RatingValue } from "./bindings/RatingValue";
 import type { ContentRules } from "./bindings/ContentRules";
+import type { TaggingRules } from "./bindings/TaggingRules";
 import type { Role } from "./bindings/Role";
 import type { CreateKeyBody } from "./bindings/CreateKeyBody";
 import type { CookiesBody } from "./bindings/CookiesBody";
@@ -429,6 +430,12 @@ export class Client {
   }
   setContentRules(body: ContentRules) {
     return this.request<ContentRules>("PUT", "/content-rules", body);
+  }
+  taggingRules() {
+    return this.request<TaggingRules>("GET", "/tagging-rules");
+  }
+  setTaggingRules(body: TaggingRules) {
+    return this.request<TaggingRules>("PUT", "/tagging-rules", body);
   }
   createKey(body: CreateKeyBody) {
     return this.request<CreateKeyResponse>("POST", "/access-keys", body);

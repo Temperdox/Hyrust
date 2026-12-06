@@ -1,0 +1,192 @@
+//! Tagging rules: files some keys may see but not tag. A rule names where
+//! files came from (sites, matched against the urls recorded for a file)
+//! and/or tags they carry, and who it applies to. It is checked on every
+//! tag edit, whatever API the edit came through, so a key given to an AI
+//! tagger cannot tag what a rule keeps from it.
+
+use hyrust_api_types::{Change, RuleScope, TaggingRule, TaggingRules};
+use hyrust_core::{FileId, Role};
+
+use crate::{Library, LibraryError, Result};
+
+const SETTINGS_KEY: &str = "tagging_rules";
+
+/// A site as rules keep it: `https://www.E621.net/posts` is `e621.net`.
+pub fn normal_site(s: &str) -> String {
+    let host = host_of(s).unwrap_or_default();
+    host.strip_prefix("www.").unwrap_or(&host).to_string()
+}
+
+/// The host of a url (or of a bare `host/path`), lower case, without
+/// sign-in or port.
+pub fn host_of(url: &str) -> Option<String> {
+    let rest = url.trim();
+    let rest = rest.split_once("://").map_or(rest, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let host = host.split(':').next()?.trim_matches('.').to_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
+/// True when `host` is `site` or under it (`static1.e621.net` for `e621.net`).
+pub fn host_is(host: &str, site: &str) -> bool {
+    host == site || host.strip_suffix(site).is_some_and(|h| h.ends_with('.'))
+}
+
+fn covers(scope: &RuleScope, role: Role, key_prefix: Option<&str>) -> bool {
+    match scope {
+        RuleScope::Users => !role.is_staff(),
+        RuleScope::NonAdmins => !role.at_least(Role::Admin),
+        RuleScope::Guests => role == Role::Guest,
+        RuleScope::Keys { prefixes } => key_prefix.is_some_and(|p| prefixes.iter().any(|x| x.eq_ignore_ascii_case(p))),
+    }
+}
+
+/// What a caller may tag of the files it asked to.
+#[derive(Debug, Default)]
+pub struct Taggable {
+    pub allowed: Vec<FileId>,
+    /// How many files a rule kept out.
+    pub skipped: u64,
+    /// The names of the rules that did.
+    pub rules: Vec<String>,
+}
+
+impl Library {
+    pub fn tagging_rules(&self) -> Result<TaggingRules> {
+        match self.store.read()?.setting(SETTINGS_KEY)? {
+            Some(json) => serde_json::from_str(&json).map_err(|e| LibraryError::Invalid(format!("tagging rules are unreadable: {e}"))),
+            None => Ok(TaggingRules::default()),
+        }
+    }
+
+    /// Replace the rules. Sites are reduced to their host, tags trimmed,
+    /// and a rule that names neither is dropped.
+    pub fn set_tagging_rules(&self, mut rules: TaggingRules) -> Result<TaggingRules> {
+        let mut next_id = rules.rules.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        for r in &mut rules.rules {
+            r.name = r.name.trim().to_string();
+            r.sites = r.sites.iter().map(|s| normal_site(s)).filter(|s| !s.is_empty()).collect();
+            r.sites.sort();
+            r.sites.dedup();
+            r.tags = r.tags.iter().map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
+            r.tags.sort();
+            r.tags.dedup();
+            if let RuleScope::Keys { prefixes } = &mut r.scope {
+                prefixes.retain(|p| !p.trim().is_empty());
+            }
+            if r.id == 0 {
+                r.id = next_id;
+                next_id += 1;
+            }
+        }
+        rules.rules.retain(|r| !(r.sites.is_empty() && r.tags.is_empty()));
+        let json = serde_json::to_string(&rules).map_err(|e| LibraryError::Invalid(e.to_string()))?;
+        let mut w = self.store.write()?;
+        w.put_setting(SETTINGS_KEY, &json)?;
+        w.commit()?;
+        self.emit(Change::ContentRulesChanged);
+        Ok(rules)
+    }
+
+    /// The rules that apply to a caller.
+    pub fn tagging_rules_for(&self, role: Role, key_prefix: Option<&str>) -> Result<Vec<TaggingRule>> {
+        Ok(self.tagging_rules()?.rules.into_iter().filter(|r| covers(&r.scope, role, key_prefix)).collect())
+    }
+
+    /// Split the files a caller wants to tag into those it may and those a
+    /// rule keeps from it. Costs nothing when no rule applies to the caller.
+    pub fn taggable(&self, ids: &[FileId], role: Role, key_prefix: Option<&str>) -> Result<Taggable> {
+        let rules = self.tagging_rules_for(role, key_prefix)?;
+        if rules.is_empty() {
+            return Ok(Taggable { allowed: ids.to_vec(), ..Default::default() });
+        }
+        // Files carrying a rule's tags (as displayed), one set per rule.
+        let mut tagged = Vec::with_capacity(rules.len());
+        for r in &rules {
+            tagged.push(if r.tags.is_empty() { None } else { Some(self.hidden_files(&r.tags)?) });
+        }
+        let any_site = rules.iter().any(|r| !r.sites.is_empty());
+        let read = self.store.read()?;
+        let mut out = Taggable::default();
+        for id in ids {
+            let hosts: Vec<String> =
+                if any_site { read.file_urls(*id)?.iter().filter_map(|u| host_of(u)).collect() } else { Vec::new() };
+            let hit = rules.iter().zip(&tagged).find(|(r, bm)| {
+                bm.as_ref().is_some_and(|b| b.contains(id.raw())) || r.sites.iter().any(|s| hosts.iter().any(|h| host_is(h, s)))
+            });
+            match hit {
+                Some((r, _)) => {
+                    out.skipped += 1;
+                    if !out.rules.contains(&r.name) {
+                        out.rules.push(r.name.clone());
+                    }
+                }
+                None => out.allowed.push(*id),
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts_and_sites() {
+        assert_eq!(host_of("https://static1.e621.net/data/ab/cd.png?x=1").as_deref(), Some("static1.e621.net"));
+        assert_eq!(host_of("http://user:pw@Example.com:8080/a").as_deref(), Some("example.com"));
+        assert_eq!(normal_site(" https://www.E621.net/posts "), "e621.net");
+        assert_eq!(normal_site("e621.net"), "e621.net");
+        assert!(host_is("e621.net", "e621.net") && host_is("static1.e621.net", "e621.net"));
+        assert!(!host_is("note621.net", "e621.net") && !host_is("e621.net.evil.example", "e621.net"));
+    }
+
+    #[test]
+    fn a_rule_keeps_a_key_from_tagging_files_from_a_site_or_with_a_tag() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::init(dir.path()).unwrap();
+        let id = |b: &[u8]| FileId::new(lib.import_bytes(b.to_vec(), None, &Default::default()).unwrap().id);
+        let (from_site, tagged, free) = (id(b"one"), id(b"two"), id(b"three"));
+        lib.add_file_urls(from_site, &["https://static1.e621.net/data/one.png".into()]).unwrap();
+        lib.add_file_urls(free, &["https://example.com/three.png".into()]).unwrap();
+        let service = lib.tag_service_for_write(None).unwrap();
+        let edit = crate::TagEdit { add: vec![hyrust_core::Tag::parse("hand tagged").unwrap()], remove: Vec::new() };
+        lib.edit_tags_many_as(&[tagged], service, &edit, None).unwrap();
+        let all = [from_site, tagged, free];
+
+        // No rules: everything.
+        assert_eq!(lib.taggable(&all, Role::User, Some("abcd1234")).unwrap().allowed, all);
+        let saved = lib
+            .set_tagging_rules(TaggingRules {
+                rules: vec![
+                    TaggingRule {
+                        id: 0,
+                        name: "not e621".into(),
+                        sites: vec!["https://www.e621.net/".into()],
+                        tags: Vec::new(),
+                        scope: RuleScope::Keys { prefixes: vec!["abcd1234".into()] },
+                    },
+                    TaggingRule {
+                        id: 0,
+                        name: "done by hand".into(),
+                        sites: Vec::new(),
+                        tags: vec!["Hand Tagged".into()],
+                        scope: RuleScope::Keys { prefixes: vec!["abcd1234".into()] },
+                    },
+                    TaggingRule { id: 0, name: "empty".into(), sites: vec![" ".into()], tags: Vec::new(), scope: RuleScope::Users },
+                ],
+            })
+            .unwrap();
+        assert_eq!(saved.rules.len(), 2, "a rule naming nothing is dropped");
+        assert_eq!(saved.rules[0].sites, vec!["e621.net".to_string()]);
+
+        let t = lib.taggable(&all, Role::User, Some("abcd1234")).unwrap();
+        assert_eq!(t.allowed, vec![free]);
+        assert_eq!((t.skipped, t.rules.len()), (2, 2));
+        // Another key, and the owner, are not held by it.
+        assert_eq!(lib.taggable(&all, Role::User, Some("ffff0000")).unwrap().allowed, all);
+        assert_eq!(lib.taggable(&all, Role::Admin, None).unwrap().allowed, all);
+    }
+}

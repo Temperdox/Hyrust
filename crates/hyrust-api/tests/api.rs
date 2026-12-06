@@ -2285,3 +2285,38 @@ async fn without_sign_in_other_sites_pages_are_refused() {
     let (st, _, _) = call_with(&keyed, "GET", "/api/v1/setup", &[("origin", "https://evil.example".into()), ("Hyrust-Access-Key", keyed.key.clone())], None).await;
     assert_eq!(st, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn tagging_rules_keep_a_key_from_tagging_files_from_a_site() {
+    let fx = fixture(false);
+    let admin = Some(fx.key.as_str());
+    let lib = &fx.state.library;
+    let tagger = lib.create_access_key("tagger", &[Permission::SearchForAndFetchFiles, Permission::EditFileTags], hyrust_core::Role::User).unwrap();
+    let prefix = tagger[..8].to_string();
+    lib.add_file_urls(hyrust_core::FileId::new(1), &["https://static1.e621.net/data/one.png".into()]).unwrap();
+
+    // Only someone who manages the database sets rules; the tagger reads its own.
+    let rules = serde_json::json!({ "rules": [{ "id": 0, "name": "not e621", "sites": ["https://e621.net/posts"], "tags": [], "scope": { "kind": "keys", "prefixes": [prefix] } }] });
+    let (s, _, _) = call(&fx, "PUT", "/api/v1/tagging-rules", Some(&tagger), Some(rules.clone())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, v, _) = call(&fx, "PUT", "/api/v1/tagging-rules", admin, Some(rules)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["rules"][0]["sites"][0], "e621.net");
+    let (s, v, _) = call(&fx, "GET", "/api/v1/tagging-rules/mine", Some(&tagger), None).await;
+    assert_eq!((s, v["rules"].as_array().unwrap().len()), (StatusCode::OK, 1));
+    let (_, v, _) = call(&fx, "GET", "/api/v1/tagging-rules/mine", admin, None).await;
+    assert_eq!(v["rules"].as_array().unwrap().len(), 0);
+
+    // One file: refused. Many: the held one is skipped, the rest tagged.
+    let edit = serde_json::json!({ "add": ["by the tagger"] });
+    let (s, v, _) = call(&fx, "POST", "/api/v1/files/1/tags", Some(&tagger), Some(edit.clone())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    let (s, v, _) = call(&fx, "POST", "/api/v1/files/tags", Some(&tagger), Some(serde_json::json!({ "ids": [1, 2], "add": ["by the tagger"] }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((v["changes"].as_u64(), v["skipped"].as_u64(), v["skipped_by"][0].as_str()), (Some(1), Some(1), Some("not e621")));
+    let (_, v, _) = call(&fx, "POST", "/api/v1/search", admin, Some(serde_json::json!({ "terms": ["by the tagger"] }))).await;
+    assert_eq!(v["ids"], serde_json::json!([2]), "{v}");
+    // The owner still tags it.
+    let (s, v, _) = call(&fx, "POST", "/api/v1/files/1/tags", admin, Some(edit)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}

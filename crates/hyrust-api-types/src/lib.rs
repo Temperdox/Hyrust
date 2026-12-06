@@ -428,6 +428,13 @@ pub struct TagEditBody {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct TagEditResponse {
     pub changes: u64,
+    /// Files left alone because a tagging rule keeps this caller from
+    /// tagging them.
+    #[serde(default)]
+    pub skipped: u64,
+    /// The names of the rules that did.
+    #[serde(default)]
+    pub skipped_by: Vec<String>,
 }
 
 // File operations
@@ -1110,6 +1117,29 @@ pub struct SignupOutcome {
 pub struct ContentRules {
     #[serde(default)]
     pub rules: Vec<ContentRule>,
+}
+
+/// Files the keys in scope may see but not tag: those with a url at one of
+/// these sites (`e621.net` covers its subdomains), or carrying any of
+/// these tags as displayed. For keeping an AI tagger off files that came
+/// tagged, or that were tagged by hand.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TaggingRule {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub sites: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub scope: RuleScope,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TaggingRules {
+    #[serde(default)]
+    pub rules: Vec<TaggingRule>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

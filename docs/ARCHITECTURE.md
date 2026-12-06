@@ -194,6 +194,11 @@ signed in), user, moderator, admin and a single owner.
   non-admins, or particular keys). The hidden set is computed per request
   from cached tag bitmaps and subtracted from every search, listing, event
   and file route, so it can never go stale.
+- **Tagging rules** keep callers from tagging files they can still see, by
+  the site in a file's recorded urls or by tag, with the same scopes. They
+  are checked inside every tag edit (native API, Hydrus-compatible API, and
+  so MCP): one file is refused, a batch skips the held files and reports
+  how many. A caller no rule names pays nothing for the check.
 
 ## The booru
 

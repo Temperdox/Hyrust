@@ -578,12 +578,23 @@ pub async fn file_tags(
     };
     let lib = Arc::clone(&state.library);
     let actor = caller.tag_actor(body.source.as_deref());
-    let changes = blocking(move || {
+    let (role, prefix) = (caller.role, caller.key_prefix.clone());
+    let (changes, kept) = blocking(move || {
+        let kept = lib.taggable(&[file_id(id)], role, prefix.as_deref())?;
+        if kept.skipped > 0 {
+            return Ok((0, kept));
+        }
         let service = lib.tag_service_for_write(body.service.as_deref())?;
-        lib.edit_tags_many_as(&[file_id(id)], service, &edit, actor.as_deref())
+        Ok((lib.edit_tags_many_as(&[file_id(id)], service, &edit, actor.as_deref())?, kept))
     })
     .await?;
-    Ok(Json(TagEditResponse { changes }))
+    if kept.skipped > 0 {
+        return Err(ApiError::forbidden(format!(
+            "the tagging rule \"{}\" keeps this key from tagging file {id}",
+            kept.rules.join("\", \"")
+        )));
+    }
+    Ok(Json(TagEditResponse { changes, skipped: 0, skipped_by: Vec::new() }))
 }
 
 /// A file the caller may edit: it exists and no content rule hides it.
@@ -920,12 +931,16 @@ pub async fn files_tags(
     let lib = Arc::clone(&state.library);
     let ids: Vec<FileId> = body.ids.iter().map(|i| FileId::new(*i)).collect();
     let actor = caller.tag_actor(body.source.as_deref());
-    let changes = blocking(move || {
+    let (role, prefix) = (caller.role, caller.key_prefix.clone());
+    let (changes, kept) = blocking(move || {
+        // Files a tagging rule keeps from this caller are left alone; the
+        // rest are edited and the answer says how many were skipped.
+        let kept = lib.taggable(&ids, role, prefix.as_deref())?;
         let service = lib.tag_service_for_write(body.service.as_deref())?;
-        lib.edit_tags_many_as(&ids, service, &edit, actor.as_deref())
+        Ok((lib.edit_tags_many_as(&kept.allowed, service, &edit, actor.as_deref())?, kept))
     })
     .await?;
-    Ok(Json(TagEditResponse { changes }))
+    Ok(Json(TagEditResponse { changes, skipped: kept.skipped, skipped_by: kept.rules }))
 }
 
 /// Tags of a page or selection, with counts.
@@ -1063,6 +1078,36 @@ pub async fn content_rules_put(
     caller.require(Permission::ManageDatabase)?;
     let lib = Arc::clone(&state.library);
     Ok(Json(blocking(move || lib.set_content_rules(body)).await?))
+}
+
+pub async fn tagging_rules_get(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+) -> ApiResult<Json<hyrust_api_types::TaggingRules>> {
+    caller.require(Permission::ManageDatabase)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.tagging_rules()).await?))
+}
+
+pub async fn tagging_rules_put(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<hyrust_api_types::TaggingRules>,
+) -> ApiResult<Json<hyrust_api_types::TaggingRules>> {
+    caller.require(Permission::ManageDatabase)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.set_tagging_rules(body)).await?))
+}
+
+/// The tagging rules that hold the caller: what it must leave untagged.
+pub async fn tagging_rules_mine(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+) -> ApiResult<Json<hyrust_api_types::TaggingRules>> {
+    caller.require(Permission::EditFileTags)?;
+    let lib = Arc::clone(&state.library);
+    let (role, prefix) = (caller.role, caller.key_prefix.clone());
+    Ok(Json(hyrust_api_types::TaggingRules { rules: blocking(move || lib.tagging_rules_for(role, prefix.as_deref())).await? }))
 }
 
 pub async fn access_keys_revoke(
