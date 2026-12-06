@@ -9,7 +9,7 @@ function show(text, kind = "muted") {
 
 function form() {
   return {
-    server: $("server").value.trim(),
+    server: H.serverBase($("server").value) ?? $("server").value.trim(),
     key: $("key").value.trim(),
     domains: $("domains").value,
     every_hours: Number($("every").value),
@@ -53,6 +53,7 @@ async function load() {
 async function save(extra = {}) {
   const cfg = form();
   cfg.domains = H.domainList(cfg.domains).join("\n");
+  $("server").value = cfg.server;
   await chrome.storage.local.set({ ...cfg, ...extra });
   await chrome.runtime.sendMessage({ type: "schedule" });
   return cfg;

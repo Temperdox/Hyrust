@@ -44,6 +44,20 @@
     }
   }
 
+  // The address as the API wants it: an address copied from the web app
+  // ("https://host/#", "http://host:8787/index.html?x") is cut back to
+  // where Hyrust is, keeping a path it may be served under.
+  function serverBase(server) {
+    try {
+      const u = new URL(String(server).trim());
+      if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+      const path = u.pathname.replace(/\/(index\.html)?$/, "").replace(/\/api(\/v1)?$/, "");
+      return u.origin + path;
+    } catch {
+      return null;
+    }
+  }
+
   // What the browser must allow: the listed sites' cookies and the server.
   function neededOrigins(cfg, withSites = true) {
     const out = [];
@@ -99,7 +113,8 @@
   }
 
   async function call(cfg, path, init = {}) {
-    const base = cfg.server.replace(/\/+$/, "");
+    const base = serverBase(cfg.server);
+    if (!base) throw new Error("the Hyrust address is not a web address (http://your-server:8787)");
     let res;
     try {
       res = await fetch(`${base}/api/v1${path}`, {
@@ -234,5 +249,5 @@
     if (cfg.every_hours > 0) chrome.alarms.create("hyrust-send", { periodInMinutes: cfg.every_hours * 60 });
   }
 
-  root.Hyrust = { DEFAULTS, settings, domainList, siteOf, serverOrigin, neededOrigins, validate, collect, test, send, schedule, tagList, bestImage, collectImages, sendWeb };
+  root.Hyrust = { DEFAULTS, settings, domainList, siteOf, serverOrigin, neededOrigins, validate, collect, test, send, schedule, tagList, bestImage, collectImages, sendWeb, serverBase };
 })(globalThis);
