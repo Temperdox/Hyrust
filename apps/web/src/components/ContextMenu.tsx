@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export interface MenuItem {
   label: string;
@@ -42,11 +42,17 @@ export default function ContextMenu({
 
   const width = 260;
   const rows = sections.reduce((n, s) => n + s.items.length + (s.title ? 1 : 0), 0);
-  const left = Math.min(x, window.innerWidth - width - 8);
-  const top = Math.min(y, Math.max(8, window.innerHeight - rows * 27 - sections.length * 10 - 16));
+  const left = Math.max(8, Math.min(x, window.innerWidth - width - 8));
+  // A first guess from the row count, then the real height once drawn
+  // (before the browser paints), so the menu never runs off the window.
+  const [height, setHeight] = useState(rows * 27 + sections.length * 10 + 16);
+  useLayoutEffect(() => {
+    if (ref.current) setHeight(ref.current.offsetHeight);
+  }, [sections]);
+  const top = Math.max(8, Math.min(y, window.innerHeight - height - 8));
 
   return (
-    <div className="context-menu" ref={ref} style={{ left, top, width }}>
+    <div className="context-menu" ref={ref} style={{ left, top, width, maxHeight: "calc(100vh - 16px)", overflowY: "auto" }}>
       {sections.map((s, i) => (
         <div className="menu-section" key={i}>
           {s.title && <div className="menu-title">{s.title}</div>}

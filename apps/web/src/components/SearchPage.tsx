@@ -404,6 +404,7 @@ export default function SearchPage({
           onInclude={(t) => onQueryChange({ ...q, terms: q.terms.includes(t) ? q.terms : [...q.terms, t] })}
           onExclude={(t) => onQueryChange({ ...q, terms: q.terms.includes("-" + t) ? q.terms : [...q.terms, "-" + t] })}
           onOpenInNewPage={(t) => onOpenSearch({ ...q, terms: [t] }, t)}
+          onSearchOnly={(t) => onQueryChange({ ...q, terms: [t] })}
         />
         <PreviewPanel file={focusFile} onOpen={openViewer} />
       </aside>

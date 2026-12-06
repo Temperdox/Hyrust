@@ -2,6 +2,8 @@ import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useClient } from "../api/context";
+import ContextMenu, { type MenuSection } from "./ContextMenu";
+import { copyText } from "./clipboard";
 import Segmented from "./Segmented";
 import { compareTags, compareTagsDefault, namespaceClass } from "./tags";
 
@@ -15,6 +17,7 @@ export default function TagListPanel({
   onInclude,
   onExclude,
   onOpenInNewPage,
+  onSearchOnly,
 }: {
   ids: number[];
   scope: string;
@@ -22,10 +25,13 @@ export default function TagListPanel({
   onInclude: (tag: string) => void;
   onExclude: (tag: string) => void;
   onOpenInNewPage: (tag: string) => void;
+  /// Replace this page's search with the one term.
+  onSearchOnly: (tag: string) => void;
 }) {
   const client = useClient();
   const [filter, setFilter] = useState("");
   const [sort, setSort] = useState<TagSort>("default");
+  const [menu, setMenu] = useState<{ x: number; y: number; tag: string } | null>(null);
   const key = useMemo(() => ids.join(","), [ids]);
   const summary = useQuery({
     queryKey: ["tags-summary", key, tagDomain, "display"],
@@ -51,6 +57,49 @@ export default function TagListPanel({
     estimateSize: () => ROW,
     overscan: 10,
   });
+
+  function menuSections(tag: string): MenuSection[] {
+    const colon = tag.indexOf(":");
+    const namespace = colon > 0 ? tag.slice(0, colon) : null;
+    const bare = namespace ? tag.slice(colon + 1) : tag;
+    return [
+      {
+        title: tag,
+        items: [
+          { label: "add to this search", action: () => onInclude(tag) },
+          { label: "exclude from this search", action: () => onExclude(tag) },
+          { label: "search only this tag here", action: () => onSearchOnly(tag) },
+        ],
+      },
+      {
+        title: "open in a new page",
+        items: [
+          { label: "this tag", action: () => onOpenInNewPage(tag) },
+          ...(namespace
+            ? [
+                { label: `every "${namespace}:" tag`, action: () => onOpenInNewPage(`${namespace}:*`) },
+                { label: `"${bare}" in any namespace`, action: () => onOpenInNewPage(`*:${bare}`) },
+              ]
+            : []),
+        ],
+      },
+      {
+        title: "copy",
+        items: [
+          { label: "copy tag", action: () => copyText(tag) },
+          ...(namespace ? [{ label: "copy tag without its namespace", action: () => copyText(bare) }] : []),
+          {
+            label: `copy all ${rows.length.toLocaleString()} tags listed`,
+            action: () => copyText(rows.map((t) => t.tag).join("\n")),
+          },
+          {
+            label: "copy all listed, with counts",
+            action: () => copyText(rows.map((t) => `${t.tag} (${t.count})`).join("\n")),
+          },
+        ],
+      },
+    ];
+  }
 
   return (
     <div className="section taglist-panel">
@@ -84,12 +133,16 @@ export default function TagListPanel({
                   key={v.index}
                   className={"item " + namespaceClass(t.tag)}
                   style={{ position: "absolute", top: v.start, left: 0, right: 0, height: ROW }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setMenu({ x: e.clientX, y: e.clientY, tag: t.tag });
+                  }}
                 >
                   <button
                     className="tag"
                     onClick={() => onInclude(t.tag)}
                     onDoubleClick={() => onOpenInNewPage(t.tag)}
-                    title="click: add to search · double-click: open in new page"
+                    title="click: add to search · double-click: open in new page · right-click: more"
                   >
                     {t.tag} <span className="count">({t.count.toLocaleString()})</span>
                   </button>
@@ -105,6 +158,7 @@ export default function TagListPanel({
         {ids.length > 0 && summary.isLoading && <div className="item muted">loading…</div>}
         {ids.length > 0 && !summary.isLoading && rows.length === 0 && <div className="item muted">no tags</div>}
       </div>
+      {menu && <ContextMenu x={menu.x} y={menu.y} sections={menuSections(menu.tag)} onClose={() => setMenu(null)} />}
     </div>
   );
 }
