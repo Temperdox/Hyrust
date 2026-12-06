@@ -8,6 +8,7 @@ import type { NetworkSettings } from "../api/bindings/NetworkSettings";
 import type { RouteTest } from "../api/bindings/RouteTest";
 import type { SolverTest } from "../api/bindings/SolverTest";
 import { useClient } from "../api/context";
+import { BackdropCard } from "./Backdrop";
 import Slider from "./Slider";
 import TagPatternBox from "./TagPatternBox";
 import { cleanPatterns, setStreamMode, useStreamMode } from "../state/streamMode";
@@ -99,6 +100,7 @@ export default function SettingsPage({ active, onStatus }: { active: boolean; on
       <div className="settings-main">
         <LibraryCard />
         <StreamModeCard />
+        <BackdropCard />
         <section className="card">
           <div className="card-head">
             <h3>network routes</h3>

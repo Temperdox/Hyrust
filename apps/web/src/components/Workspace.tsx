@@ -3,6 +3,7 @@ import { useLibraryEvents } from "../api/events";
 import { usePageSync } from "../state/sync";
 import { useQuery } from "@tanstack/react-query";
 import { useClient } from "../api/context";
+import Backdrop from "./Backdrop";
 import {
   loadWorkspace,
   newDownloaderPage,
@@ -316,6 +317,7 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
         </button>
       </nav>
       <div className="main">
+        <Backdrop />
         <header className="topbar">
           <h1>{pageTitle(active)}</h1>
           <div className="tabs" role="tablist">

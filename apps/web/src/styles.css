@@ -5584,3 +5584,66 @@ button.folder.wanted .folder-name {
     padding-right: 8px;
   }
 }
+
+/* ---- background pictures (settings: opt in) ----
+
+   Behind everything in the main area; the cards are opaque, so it shows
+   in the canvas between and around them, dimmed so text on the canvas
+   stays readable. */
+
+.main {
+  position: relative;
+  /* its own layer, so the pictures sit behind its content and nothing else */
+  isolation: isolate;
+}
+
+.backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.backdrop img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 1.8s ease;
+}
+
+.backdrop img.on {
+  opacity: 1;
+}
+
+/* one stream mode forbids: gone at once, not at the pace of the show */
+.backdrop img.gone {
+  transition: opacity 0.2s linear;
+}
+
+.backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--canvas) 62%, transparent);
+}
+
+.backdrop-every {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.backdrop-every input[type="number"] {
+  width: 90px;
+}
+
+/* over a picture the other pages' tabs need a ground of their own to be read */
+.main:has(.backdrop) .tab:not(.active) {
+  background: var(--card);
+}
