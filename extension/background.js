@@ -52,7 +52,11 @@ chrome.permissions.onAdded.addListener(async () => {
 
 // The right-click menu.
 const MENUS = [
-  { id: "hyrust-image", title: "Send image to Hyrust", contexts: ["image"] },
+  // An image has several: the browser puts them in a "Hyrust companion" submenu.
+  { id: "hyrust-image", title: "Send to Hyrust", contexts: ["image"] },
+  { id: "hyrust-image-original", title: "SauceNAO lookup, then send to Hyrust", contexts: ["image"] },
+  { id: "hyrust-image-tags", title: "Ask for tags, then send to Hyrust", contexts: ["image"] },
+  { id: "hyrust-image-search", title: "SauceNAO reverse image search", contexts: ["image"] },
   { id: "hyrust-video", title: "Send video to Hyrust", contexts: ["video"] },
   { id: "hyrust-link", title: "Send link to Hyrust", contexts: ["link"] },
   { id: "hyrust-page", title: "Send page to Hyrust", contexts: ["page"] },
@@ -138,12 +142,46 @@ async function report(cfg, r) {
   return tell(j.failed === 0, parts.join(", ") + ".", id);
 }
 
+// Ask, in the page, which tags the image is to get: a list, or null when
+// the question was cancelled. The last answer is offered again.
+async function askTags(tab) {
+  const { last_asked_tags = "" } = await chrome.storage.local.get("last_asked_tags");
+  let got;
+  try {
+    got = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: (before) => prompt("Tags for this image in Hyrust, separated by commas:", before),
+      args: [last_asked_tags],
+    });
+  } catch {
+    throw new Error("this page does not let the extension ask for tags: use \"Send to Hyrust\" and tag it there");
+  }
+  const answer = got?.[0]?.result;
+  if (answer === null || answer === undefined) return null;
+  const tags = H.tagList(answer);
+  await chrome.storage.local.set({ last_asked_tags: tags.join(", ") });
+  return tags;
+}
+
 async function clicked(info, tab) {
   try {
     const cfg = await H.settings();
     let body;
-    if (info.menuItemId === "hyrust-image" || info.menuItemId === "hyrust-video") {
+    const extra = {};
+    if (info.menuItemId === "hyrust-image-search") {
+      // only a look: SauceNAO's own page, in a new tab beside this one
+      const image = H.bestImage(info.srcUrl || "");
+      if (!image) throw new Error("this one has no web address to search for (the page draws it itself)");
+      await chrome.tabs.create({ url: "https://saucenao.com/search.php?url=" + encodeURIComponent(image), index: tab ? tab.index + 1 : undefined });
+      return;
+    }
+    if (["hyrust-image", "hyrust-image-original", "hyrust-image-tags", "hyrust-video"].includes(info.menuItemId)) {
       if (!H.bestImage(info.srcUrl || "")) throw new Error("this one has no web address to download from (the page draws it itself)");
+      if (info.menuItemId === "hyrust-image-original") extra.findOriginal = true;
+      if (info.menuItemId === "hyrust-image-tags") {
+        extra.tags = await askTags(tab);
+        if (extra.tags === null) return; // cancelled
+      }
       body = { page: info.pageUrl || tab?.url || null, link: info.linkUrl || null, images: [info.srcUrl], title: tab?.title || null };
     } else if (info.menuItemId === "hyrust-link") {
       body = { page: info.linkUrl, images: [info.linkUrl], whole_page: true };
@@ -159,7 +197,7 @@ async function clicked(info, tab) {
     } else {
       return;
     }
-    await report(cfg, await H.sendWeb(cfg, body));
+    await report(cfg, await H.sendWeb(cfg, body, extra));
   } catch (e) {
     await tell(false, message(e));
   }

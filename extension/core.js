@@ -4,7 +4,7 @@
 // worker (importScripts), a Firefox background page and the popup.
 
 (function (root) {
-  const DEFAULTS = { server: "", key: "", domains: "pixiv.net\nfanbox.cc", every_hours: 0, send_tags: "", find_original: false };
+  const DEFAULTS = { server: "", key: "", domains: "pixiv.net\nfanbox.cc", every_hours: 0, send_tags: "" };
 
   async function settings() {
     return { ...DEFAULTS, ...(await chrome.storage.local.get(DEFAULTS)) };
@@ -233,13 +233,15 @@
 
   // Send an image, a link or a page to Hyrust, which chooses how to fetch
   // it. Returns its answer: { mode, count, known, job }.
-  async function sendWeb(cfg, body) {
+  // `extra`: `tags` on top of the settings' own, and `findOriginal` to
+  // have Hyrust ask SauceNAO for the image's original first.
+  async function sendWeb(cfg, body, extra = {}) {
     const problem = validate(cfg, false);
     if (problem) throw new Error(problem + " (click the Hyrust companion icon)");
     body.images = (body.images || []).map(bestImage).filter(Boolean);
-    body.tags = tagList(cfg.send_tags);
+    body.tags = [...new Set([...tagList(cfg.send_tags), ...(extra.tags || [])])];
     // one image: Hyrust asks SauceNAO where it comes from before taking it
-    const seek = Boolean(cfg.find_original) && !body.whole_page && body.images.length === 1;
+    const seek = Boolean(extra.findOriginal) && !body.whole_page && body.images.length === 1;
     if (seek) body.find_original = true;
     const r = await call(cfg, "/import/web", { method: "POST", body: JSON.stringify(body) });
     r.sought = seek;

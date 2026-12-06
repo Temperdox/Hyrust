@@ -68,18 +68,6 @@
       textarea {
         resize: vertical;
       }
-      label.check {
-        grid-template-columns: auto 1fr;
-        gap: 8px;
-        align-items: start;
-        font-weight: 400;
-        cursor: pointer;
-      }
-      label.check input {
-        margin: 2px 0 0;
-        padding: 0;
-        accent-color: var(--accent);
-      }
       .row {
         display: flex;
         gap: 8px;
@@ -168,10 +156,6 @@ fanbox.cc</textarea>
     <label>
       tags for what you send by right-click (comma separated, optional)
       <input id="send_tags" placeholder="e.g. from the browser" spellcheck="false" autocomplete="off" />
-    </label>
-    <label class="check">
-      <input id="find_original" type="checkbox" />
-      <span>look for an image's original with SauceNAO first: Hyrust takes that, with its tags. If none is found the image is taken as shown, tagged <code>source:&lt;site&gt;</code>.</span>
     </label>
     <div class="row">
       <button id="save" type="button">save</button>

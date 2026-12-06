@@ -67,7 +67,7 @@ question; the send still happens. Open the popup again to see the result.
 
 ## Sending by right-click
 
-- **Send image to Hyrust / Send video to Hyrust**: the file under the
+- **Send to Hyrust** (images) **/ Send video to Hyrust**: the file under the
   pointer. Hyrust records the page as the file's source, so a rule or a
   search by site finds it even when the image lives on another host
   (x.com pictures are on pbs.twimg.com; they are asked for at original
@@ -77,20 +77,25 @@ question; the send still happens. Open the popup again to see the result.
   its tags. When the site will not give Hyrust the post (x.com hides
   posts marked sensitive from anyone not signed in), the file shown in
   the browser is taken instead, with the post as its source.
-  With "look for an image's original with SauceNAO first" ticked in the
-  companion, Hyrust first asks [SauceNAO](https://saucenao.com) (a
-  reverse image search) which post the image comes from. If that is on a
-  site Hyrust has a downloader for (e621 and pixiv are built in), it
-  takes that post: the original file with its tags, not the repost.
-  Otherwise the image is taken as described above and tagged
-  `source:<site>` (`source:x.com`), and the notification says why no
-  original was had. This sends the image's address to saucenao.com, and
-  needs a free SauceNAO account: put its API key in Hyrust's settings
-  under query parameters (domain `saucenao.com`, name `api_key`), and
-  have FlareSolverr set up, as SauceNAO sits behind a challenge page. A
-  free account allows about 100 searches a day; Hyrust asks at most one
-  every 8 seconds and 90 a day. Sending a whole page, or an image Hyrust
-  already has, asks nothing.
+- **SauceNAO lookup, then send to Hyrust** (images): Hyrust first asks
+  [SauceNAO](https://saucenao.com) (a reverse image search) which post
+  the image comes from. If that is on a site Hyrust has a downloader for
+  (e621 and pixiv are built in), it takes that post: the original file
+  with its tags, not the repost. Otherwise the image is taken as "Send
+  to Hyrust" would and tagged `source:<site>` (`source:x.com`), and the
+  notification says why no original was had. This sends the image's
+  address to saucenao.com, and needs a SauceNAO account: put its API key
+  in Hyrust's settings under query parameters (domain `saucenao.com`,
+  name `api_key`), and have FlareSolverr set up, as SauceNAO sits behind
+  a challenge page. A free account allows about 100 searches a day;
+  Hyrust asks at most one every 8 seconds and 90 a day. An image Hyrust
+  already has asks nothing.
+- **Ask for tags, then send to Hyrust** (images): the page asks for
+  tags, separated by commas, and the image is sent with them (on top of
+  the tags set in the companion). The last answer is offered again.
+  Cancel sends nothing.
+- **SauceNAO reverse image search** (images): opens SauceNAO's own
+  results for the image in a new tab. Nothing is sent to Hyrust.
 - **Send page to Hyrust**: if Hyrust has a downloader for the page (a
   post, a search, an artist), it goes through it. Otherwise the extension
   reads the page for its pictures and videos and sends those: only ones at

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hyrust companion",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "description": "Right-click an image or a page to send it to your own Hyrust, and send it the login cookies of sites you choose (pixiv, fanbox).",
   "permissions": ["cookies", "storage", "alarms", "activeTab", "contextMenus", "scripting", "notifications"],
   "optional_host_permissions": ["<all_urls>"],
