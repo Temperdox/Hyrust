@@ -13,6 +13,7 @@ import {
   useNotices,
   usePermanentToasts,
   type Notice,
+  showSiteSetup,
 } from "../state/notifications";
 import { BellIcon } from "./Icons";
 import RichText from "./RichText";
@@ -63,7 +64,12 @@ function fromRemote(n: NoticeInfo, onOpenJob: (job: number, title: string) => vo
     ttl_ms: n.ttl_ms == null ? 15_000 : Number(n.ttl_ms) === 0 ? null : Number(n.ttl_ms),
     toast: false,
     read: n.read,
-    action: job == null ? undefined : { label: "open", run: () => onOpenJob(job, n.title) },
+    key: n.key ?? undefined,
+    action: n.key?.startsWith("site-setup:")
+      ? { label: "how to fix", run: () => showSiteSetup(`r${n.id}`) }
+      : job == null
+        ? undefined
+        : { label: "open", run: () => onOpenJob(job, n.title) },
   };
 }
 

@@ -30,6 +30,9 @@ export interface Notice {
   /// The job it reports on. Such a notice is in the panel and on the job's
   /// card in the footer's downloads, and has no toast unless the job failed.
   job?: number;
+  /// The daemon's key for it. `site-setup:<site>` is shown as a dialog
+  /// with instructions instead of a toast.
+  key?: string;
   at_ms?: number;
 }
 
@@ -74,7 +77,7 @@ export function setRemote(list: Notice[]) {
   const merged = list.map((n) => {
     const old = before.get(n.remote!);
     const live = n.ttl_ms === null || (n.at_ms ?? now) + (n.ttl_ms ?? 0) > now;
-    const quiet = n.job != null && n.kind !== "danger";
+    const quiet = (n.job != null && n.kind !== "danger") || !!n.key?.startsWith("site-setup:");
     const toast = !quiet && (old ? old.toast && !n.read : !n.read && live);
     return { ...n, toast };
   });
@@ -90,6 +93,26 @@ export function hideToast(id: string) {
   notices = notices.map((n) => (n.id === id && n.toast ? { ...n, toast: false, read: n.remote != null ? true : n.read } : n));
   emit();
   if (n?.remote != null && !n.read) remote?.markRead([n.remote], false);
+}
+
+/// Mark one notice read, here and for the daemon's on the daemon.
+export function markRead(id: string) {
+  const n = notices.find((n) => n.id === id);
+  if (!n || n.read) return;
+  notices = notices.map((x) => (x.id === id ? { ...x, read: true, toast: false } : x));
+  emit();
+  if (n.remote != null) remote?.markRead([n.remote], false);
+}
+
+// The site-setup notice whose dialog was asked for from the panel.
+let siteSetupShown: string | null = null;
+export function showSiteSetup(id: string | null) {
+  if (siteSetupShown === id) return;
+  siteSetupShown = id;
+  emit();
+}
+export function useSiteSetupShown(): string | null {
+  return useSyncExternalStore(subscribe, () => siteSetupShown);
 }
 
 /// Remove a notice everywhere.

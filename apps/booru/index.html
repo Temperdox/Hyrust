@@ -126,6 +126,8 @@
   .badge svg{width:12px;height:12px;color:var(--accent)}
   /* stream mode: blurred pictures (the badges stay readable) */
   .sblur>img,.sblur>video,img.sblur,video.sblur{filter:blur(var(--stream-blur,28px)) saturate(.6)}
+  .cell.fresh{animation:cellIn .45s ease} @keyframes cellIn{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:none}}
+  @media(prefers-reduced-motion:reduce){.cell.fresh{animation:none}}
   #sentinel{height:40px} .end{color:var(--dim);text-align:center;padding:20px;font-size:12px}
   .empty{color:var(--dim);text-align:center;padding:60px;font-style:italic}
 
@@ -1097,19 +1099,21 @@ for(const c of $$('.cs-row code'))c.innerHTML=qColor(c.textContent);
 /* ---------- live updates ----------
    The booru follows the library as it changes: /api/events says which posts this visitor may see were
    added, changed or deleted (or "resync" when something broader changed), and the page re-reads just
-   those, read-only. Stream mode is matched again before anything else, so a tag that should blur or hide
+   those, read-only. Added, trashed, restored and deleted files change the grid itself (liveGrid below). Stream mode is matched again before anything else, so a tag that should blur or hide
    a post does so at once; an open post's tags, the hover text and the sidebar's counts follow. Bursts
    (a bulk retag) are gathered for a moment and handled together. */
-const live={changed:new Set(),gone:new Set(),domain:new Set(),resync:false,side:false,t:null,es:null,retry:2000,seen:false,sideAt:0,sideT:null};
+const live={changed:new Set(),gone:new Set(),domain:new Set(),resync:false,side:false,grid:false,t:null,es:null,retry:2000,seen:false,sideAt:0,sideT:null,gridAt:0,gridT:null,gridBusy:false};
+const LIVE_PAGES=12;  /* how many loaded result pages are read again to follow adds and deletes */
 function liveConnect(){if(!window.EventSource)return;
   const es=new EventSource('/api/events');live.es=es;
   const take=(e,into,side)=>{try{const c=JSON.parse(e.data).change||{};
-      const set=c.field==='domain'?live.domain:into;for(const id of c.ids||[])set.add(id);}catch(_){}
+      const set=c.field==='domain'?live.domain:into;for(const id of c.ids||[])set.add(id);
+      if(c.field==='domain')live.grid=true;}catch(_){}
     if(side)live.side=true;liveSoon();};
   es.addEventListener('hello',()=>{live.retry=2000;if(live.seen){live.resync=true;liveSoon();}live.seen=true;});
   es.addEventListener('files_changed',e=>take(e,live.changed,true));
-  es.addEventListener('files_added',e=>take(e,live.changed,true));
-  es.addEventListener('files_purged',e=>take(e,live.gone,true));
+  es.addEventListener('files_added',e=>{live.grid=true;take(e,live.changed,true);});
+  es.addEventListener('files_purged',e=>{live.grid=true;take(e,live.gone,true);});
   es.addEventListener('resync',()=>{live.resync=true;liveSoon();});
   /* the browser reconnects by itself after a dropped connection; one it gave up on is retried here */
   es.onerror=()=>{if(es.readyState===EventSource.CLOSED){es.close();setTimeout(liveConnect,live.retry);live.retry=Math.min(live.retry*2,60000);}};}
@@ -1127,21 +1131,46 @@ function dropPosts(ids){if(!ids.size)return;const cur=state.posts[state.idx],n=s
   if(viewer.classList.contains('on')){if(!state.posts.length)closeViewer();else{if(i<0)showCurrent();buildStrip();markStrip();}}
   if(!state.posts.length)$('#empty').classList.remove('hidden');}
 async function liveApply(){live.t=null;
-  const changed=new Set(live.changed),gone=new Set(live.gone),domain=new Set(live.domain),all=live.resync,side=live.side||all;
-  live.changed.clear();live.gone.clear();live.domain.clear();live.resync=false;live.side=false;
+  const changed=new Set(live.changed),gone=new Set(live.gone),domain=new Set(live.domain),all=live.resync,side=live.side||all,grid=live.grid||all;
+  live.changed.clear();live.gone.clear();live.domain.clear();live.resync=false;live.side=false;live.grid=false;
   idCache.clear();
   if(all)tagCache.clear();else for(const id of [...changed,...gone,...domain])tagCache.delete(id);
   dropPosts(gone);
   /* moved to the trash or out of view: a shown post that no longer answers leaves the page */
-  const shown=new Set(state.posts.map(p=>p.id)),lost=new Set();
-  await Promise.all([...domain].filter(id=>shown.has(id)).slice(0,100).map(id=>
+  const shown=new Set(state.posts.map(p=>p.id)),lost=new Set(),ask=[...domain].filter(id=>shown.has(id)).slice(0,240);
+  for(let i=0;i<ask.length;i+=8)await Promise.all(ask.slice(i,i+8).map(id=>
     fetch(`/api/post/${id}`).then(r=>{if(r.status===404)lost.add(id);}).catch(()=>{})));
   dropPosts(lost);
   await Promise.all([streamRematch('blur'),streamRematch('hide')]);
   applyBlur();dropPosts(new Set(state.posts.filter(p=>isHidden(p.id)).map(p=>p.id)));
   if($('#post').classList.contains('on')&&state.postId!=null&&(all||changed.has(state.postId)||domain.has(state.postId))){
     const id=state.postId;try{const d=await api(`/api/post/${id}`);if(state.postId===id)renderPostInfo(d.post||d);}catch(e){}}
-  if(side)liveSide();}
+  if(grid)liveGrid();else if(side)liveSide();}
+/* The grid follows the search. After files are added, trashed, restored or deleted the loaded result pages
+   are read again, at most every few seconds while changes keep coming, and the page takes the difference:
+   new posts go in where the search puts them, posts that left go out. Nothing is redrawn that did not change. */
+function liveGrid(){clearTimeout(live.gridT);const wait=live.gridAt+3000-Date.now();
+  if(wait>0||state.loading||live.gridBusy){live.gridT=setTimeout(liveGrid,Math.max(wait,400));return;}
+  live.gridAt=Date.now();live.gridBusy=true;liveGridNow().catch(()=>{}).finally(()=>{live.gridBusy=false;});}
+async function liveGridNow(){const q=state.q,loaded=Math.max(1,state.page),pages=Math.min(loaded,LIVE_PAGES),fresh=[];let end=false;
+  for(let p=0;p<pages;p++){const d=await api(`/api/post?query=${encodeURIComponent(q)}&page=${p}`);if(state.q!==q)return;
+    const got=d.posts||[];fresh.push(...got);
+    if(p===0){state.total=d.total||0;$('#count').textContent=state.total.toLocaleString();$('#s-total').textContent=state.total.toLocaleString()+' posts';
+      if(d.tags)renderSideTags(d.tags);live.sideAt=Date.now();}
+    if(got.length<PAGESIZE){end=true;break;}}
+  await streamReady('hide');if(state.q!==q||state.loading)return;
+  const want=fresh.filter(p=>!isHidden(p.id)),wantIds=new Set(want.map(p=>p.id));
+  /* every loaded page was read again: a shown post the search no longer returns has left */
+  if(loaded<=LIVE_PAGES)dropPosts(new Set(state.posts.filter(p=>!wantIds.has(p.id)).map(p=>p.id)));
+  const have=new Set(state.posts.map(p=>p.id)),cur=state.posts[state.idx],grid=$('#grid');let added=0;
+  want.forEach((p,i)=>{if(have.has(p.id))return;
+    const at=state.posts[i],ref=at?$(`#grid .cell[data-id="${at.id}"]`):null;
+    appendCell(p);const cell=grid.lastElementChild;if(ref)grid.insertBefore(cell,ref);cell.classList.add('fresh');
+    state.posts.splice(Math.min(i,state.posts.length),0,p);have.add(p.id);added++;});
+  if(end&&loaded<=LIVE_PAGES)state.done=true;
+  if(added){$('#empty').classList.add('hidden');const i=state.posts.indexOf(cur);if(i>=0)state.idx=i;
+    if(viewer.classList.contains('on')){buildStrip();markStrip();}}
+  applyBlur();}
 /* the sidebar's tags and the totals, at most every few seconds while changes keep coming */
 function liveSide(){clearTimeout(live.sideT);const wait=live.sideAt+4000-Date.now();
   if(wait>0){live.sideT=setTimeout(liveSide,wait);return;}live.sideAt=Date.now();const q=state.q;

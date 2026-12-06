@@ -208,6 +208,14 @@ site that answers "too many requests" is left alone for a minute, doubling
 each time it repeats. All of it can be changed per site in settings. Usage over
 the last day shows under the rate limits on the settings page.
 
+pixiv and fanbox are only contacted when the connection comes out in Japan
+and a FlareSolverr is set up. Before such a download Hyrust looks up where
+it exits (ipinfo.io by default); if that is not Japan, or no FlareSolverr
+address is set, nothing is sent to the site, the subscription is paused,
+and the app opens a dialog with what to do: a VPN set to Japan, split
+tunnelling for Hyrust, or a proxy route, and how to run FlareSolverr on
+this computer or a server.
+
 Built-in downloaders: the e621 family (e621, e926, e6ai), pixiv (artist
 lookup by user id, tag search, artwork pages including multi-page manga;
 ugoira animations are skipped for now), FANBOX (creator lookup; posts

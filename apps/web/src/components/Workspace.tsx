@@ -30,6 +30,7 @@ import AccountsPage from "./AccountsPage";
 import SettingsPage from "./SettingsPage";
 import Downloads from "./JobToasts";
 import { SetupGate } from "./LibrarySetup";
+import SiteSetupDialog from "./SiteSetupDialog";
 import { DismissAllToasts, NotificationBell, NoticeSync, NoticeToasts } from "./Notifications";
 import Tooltips from "./Tooltips";
 import { toggleStreamMode, useStreamMode } from "../state/streamMode";
@@ -387,6 +388,10 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
         </div>
         {/* not in the toast layer: that one lets clicks through to the page */}
         <SetupGate />
+        <SiteSetupDialog
+          onOpenSettings={() => switchPage((p) => p.kind === "settings", newSettingsPage)}
+          onOpenSubscriptions={() => switchPage((p) => p.kind === "subscriptions", newSubscriptionsPage)}
+        />
         <footer className="statusbar">
           <span>{status}</span>
           <span className="spacer" />

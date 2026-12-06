@@ -181,6 +181,9 @@ pub struct NetConfig {
     pub per_domain_requests_per_5min: u32,
     pub per_domain_requests_per_hour: u32,
     pub per_domain_requests_per_day: u32,
+    /// Where to ask which country a connection comes out in: a url that
+    /// answers JSON with `ip`, `country` (ISO code) and `city`.
+    pub geo_lookup_url: String,
     /// A site that answers 429 (too many requests) is left alone this long
     /// unless it names a time itself; each 429 in a row doubles it.
     pub rate_limit_cooldown_secs: u64,
@@ -215,6 +218,7 @@ impl Default for NetConfig {
             per_domain_requests_per_5min: 100,
             per_domain_requests_per_hour: 500,
             per_domain_requests_per_day: 2500,
+            geo_lookup_url: "https://ipinfo.io/json".into(),
             rate_limit_cooldown_secs: 60,
             global_bytes_per_day: 16 * GIB,
             subscription_requests_per_day: 1000,
@@ -952,7 +956,7 @@ impl Fetcher {
 
     /// Where a route (None or "" = base) comes out, by a geolocation lookup.
     pub async fn whereami(&self, route: Option<&str>) -> Result<Exit> {
-        let url = "https://ipinfo.io/json";
+        let url = self.cfg.geo_lookup_url.as_str();
         let f = match route.map(str::trim).filter(|r| !r.is_empty()) {
             Some(r) => self.get_via(Some(r), url, &[]).await?,
             None => self.get_base(url).await?,
@@ -965,6 +969,25 @@ impl Fetcher {
             country: s("country"),
             city: s("city"),
         })
+    }
+
+    /// Whether a FlareSolverr is configured for challenge pages.
+    pub fn has_solver(&self) -> bool {
+        !self.routing().solver_url.is_empty()
+    }
+
+    /// Where a route (None or "" = base) comes out, remembered for a few
+    /// minutes so a run of jobs asks once.
+    pub async fn exit_of(&self, route: Option<&str>) -> Result<Exit> {
+        let key = format!("where:{}", route.map(str::trim).unwrap_or("").to_ascii_lowercase());
+        if let Some((at, exit)) = self.exits.lock().expect("exits lock poisoned").get(&key)
+            && at.elapsed() < EXIT_CHECK_TTL
+        {
+            return Ok(exit.clone());
+        }
+        let exit = self.whereami(route).await?;
+        self.exits.lock().expect("exits lock poisoned").insert(key, (Instant::now(), exit.clone()));
+        Ok(exit)
     }
 
     /// Confirm a route exits in the country its settings expect, if they

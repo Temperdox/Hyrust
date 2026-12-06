@@ -264,7 +264,14 @@ sliders are drawn by the stylesheet rather than the browser.
   bytes per day per subscription, kept across restarts. Built-in limits
   give e621's file host, pixiv and fanbox slower paces. A 429 starts a
   per-host cooldown (Retry-After, or a minute doubling per repeat) that
-  every request to the host sits out.
+  every request to the host sits out. A job whose first source is on
+  pixiv.net, pximg.net or fanbox.cc runs a preflight: the exit country of
+  the route it would use (`Fetcher::exit_of`, cached ten minutes, lookup
+  url in `[network] geo_lookup_url`) must be JP and a FlareSolverr url
+  must be set. Otherwise the job fails before any request, its
+  subscription is paused, and a notice keyed `site-setup:<site>` is
+  raised, which the web app shows as a dialog of instructions. A lookup
+  that fails does not stop the job.
 
 ## Duplicates
 

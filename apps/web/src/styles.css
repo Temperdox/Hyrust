@@ -5310,3 +5310,49 @@ button.folder.wanted .folder-name {
   color: var(--danger, #ff6b7a);
   overflow-wrap: anywhere;
 }
+
+/* the pixiv / fanbox setup instructions */
+.dialog.site-setup {
+  width: min(760px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+.site-setup .dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.site-setup-why {
+  margin: 10px 0 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--danger-soft, rgba(255, 107, 138, 0.14));
+  color: var(--text, inherit);
+  overflow-wrap: anywhere;
+}
+.site-setup-body {
+  overflow: auto;
+  padding-right: 6px;
+}
+.site-setup-body h4 {
+  margin: 16px 0 4px;
+}
+.site-setup-body ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+.site-setup-body li {
+  margin: 8px 0;
+  line-height: 1.5;
+}
+.site-setup-body pre {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, 0.16);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+  font-size: 12px;
+}

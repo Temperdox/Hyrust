@@ -74,6 +74,37 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// "pixiv" or "fanbox" for a url of theirs: the sites that need an exit in
+/// Japan and a challenge solver.
+fn japan_only_site(url: &str) -> Option<&'static str> {
+    let host = hyrust_net::host_of(url)?;
+    let under = |d: &str| host == d || host.ends_with(&format!(".{d}"));
+    if under("fanbox.cc") {
+        Some("fanbox")
+    } else if under("pixiv.net") || under("pximg.net") {
+        Some("pixiv")
+    } else {
+        None
+    }
+}
+
+/// What stands in the way of a pixiv or fanbox download, in plain words.
+/// `exit` is the country code and address the connection comes out at,
+/// when that could be found out.
+fn japan_problems(exit: Option<(&str, &str)>, solver: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some((country, ip)) = exit
+        && !country.eq_ignore_ascii_case("JP")
+    {
+        let place = if country.is_empty() { "an unknown country".to_string() } else { country.to_ascii_uppercase() };
+        out.push(format!("this connection comes out in {place} ({ip}), not Japan"));
+    }
+    if !solver {
+        out.push("FlareSolverr is not set up".to_string());
+    }
+    out
+}
+
 /// The context and wait when an item failed only for want of bandwidth.
 fn bandwidth_wait(e: &Boxed) -> Option<(String, u64)> {
     match e.downcast_ref::<hyrust_net::NetError>() {
@@ -496,19 +527,20 @@ impl Runner {
         // A route that must exit in a given country is checked first, so a
         // VPN that is down fails the job instead of downloading from home.
         {
+            let first = {
+                let lib = Arc::clone(&self.lib);
+                blocking(move || lib.job_item(id, 0)).await?.map(|it| it.source)
+            };
             let route = match params.route.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
                 Some(r) => Some(r.to_string()),
-                None => {
-                    let lib = Arc::clone(&self.lib);
-                    let first = blocking(move || lib.job_item(id, 0)).await?;
-                    first
-                        .and_then(|it| self.fetcher.route_for(None, &it.source).ok())
-                        .map(|c| c.route)
-                        .filter(|r| !r.is_empty())
-                }
+                None => first
+                    .as_deref()
+                    .and_then(|url| self.fetcher.route_for(None, url).ok())
+                    .map(|c| c.route)
+                    .filter(|r| !r.is_empty()),
             };
-            if let Some(route) = route {
-                match self.fetcher.verify_route(&route).await {
+            if let Some(route) = &route {
+                match self.fetcher.verify_route(route).await {
                     Ok(Some(exit)) => {
                         self.log(id, LogLevel::Info, format!("route {route} exits in {} ({})", exit.country, exit.city))
                             .await;
@@ -516,6 +548,11 @@ impl Runner {
                     Ok(None) => {}
                     Err(e) => return Err(JobsError::Params(e.to_string())),
                 }
+            }
+            // pixiv and fanbox only serve Japan properly and sit behind
+            // challenge pages: without both in place nothing is asked of them.
+            if let Some(site) = first.as_deref().and_then(japan_only_site) {
+                self.japan_preflight(id, &params, site, route.as_deref()).await?;
             }
         }
         let ctx = {
@@ -824,6 +861,58 @@ impl Runner {
         {
             tracing::warn!(subscription = sid, error = %e, "could not record subscription run");
         }
+    }
+
+    /// Before a pixiv or fanbox download: the connection must come out in
+    /// Japan and a FlareSolverr must be set up. When either is missing the
+    /// job fails without a request to the site, its subscription is paused
+    /// (so it does not fail again every check), and a notice the app shows
+    /// as a setup dialog says what is missing. A lookup that fails does
+    /// not stop the job: where it exits is then unknown, not wrong.
+    async fn japan_preflight(&self, id: u64, params: &ImportJobParams, site: &str, route: Option<&str>) -> Result<()> {
+        let exit = match self.fetcher.exit_of(route).await {
+            Ok(e) => Some(e),
+            Err(e) => {
+                self.log(id, LogLevel::Warn, format!("could not find out where this connection comes out ({e}); carrying on")).await;
+                None
+            }
+        };
+        let problems = japan_problems(exit.as_ref().map(|e| (e.country.as_str(), e.ip.as_str())), self.fetcher.has_solver());
+        if problems.is_empty() {
+            if let Some(e) = &exit {
+                self.log(id, LogLevel::Info, format!("{site}: exits in {} ({}), FlareSolverr is set", e.country, e.city)).await;
+            }
+            return Ok(());
+        }
+        let mut why = format!("{site} was not contacted: {}.", problems.join("; "));
+        let lib = Arc::clone(&self.lib);
+        let sub = params.subscription;
+        let paused = blocking(move || match sub {
+            Some(sid) => Ok(Some(lib.modify_subscription(sid, |s| s.paused = true)?.name)),
+            None => Ok(None),
+        })
+        .await?;
+        if let Some(name) = &paused {
+            why.push_str(&format!(" The subscription \"{name}\" is paused; resume it once this is fixed."));
+        }
+        self.log(id, LogLevel::Error, why.clone()).await;
+        let lib = Arc::clone(&self.lib);
+        let (title, body, key) = (format!("{site} needs a connection in Japan and FlareSolverr"), why.clone(), format!("site-setup:{site}"));
+        let _ = blocking(move || {
+            lib.add_notice(
+                hyrust_api_types::NoticeInfo {
+                    kind: hyrust_api_types::NoticeKind::Warn,
+                    title,
+                    body: Some(body),
+                    ttl_ms: Some(0),
+                    key: Some(key),
+                    ..Default::default()
+                },
+                None,
+            )
+        })
+        .await;
+        Err(JobsError::Params(why))
     }
 
     /// A subscription check that stopped for bandwidth: counted like a
@@ -1749,6 +1838,49 @@ mod tests {
     /// A check whose gallery page cannot be fetched is a failed check with
     /// the reason on the run, not "done, nothing new": the query keeps its
     /// provisional next check (a day) instead of waiting a month.
+    #[test]
+    fn pixiv_and_fanbox_are_the_sites_that_need_japan() {
+        assert_eq!(japan_only_site("https://api.fanbox.cc/post.listCreator?creatorId=x"), Some("fanbox"));
+        assert_eq!(japan_only_site("https://www.pixiv.net/ajax/illust/1"), Some("pixiv"));
+        assert_eq!(japan_only_site("https://i.pximg.net/img-original/a.png"), Some("pixiv"));
+        assert_eq!(japan_only_site("https://e621.net/posts.json"), None);
+        assert_eq!(japan_only_site("https://notpixiv.net/"), None);
+        assert!(japan_problems(Some(("JP", "1.1.1.1")), true).is_empty());
+        assert!(japan_problems(None, true).is_empty(), "an exit that could not be found out is not a wrong one");
+        assert_eq!(japan_problems(Some(("us", "1.2.3.4")), false).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn fanbox_outside_japan_pauses_the_subscription_and_says_what_to_set_up() {
+        use hyrust_api_types::SubscriptionBody;
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let geo = serve(Router::new().route("/geo", get(|| async { r#"{"ip":"203.0.113.9","country":"US","city":"Boston"}"# }))).await;
+        let f = Arc::new(
+            Fetcher::new(NetConfig { per_domain_min_delay_ms: 0, retries: 0, geo_lookup_url: format!("{geo}/geo"), ..Default::default() }).unwrap(),
+        );
+        let runner = Runner::with_downloaders(Arc::clone(&lib), f, 1, local_set("127.0.0.1:9"));
+        let sub = lib
+            .create_subscription(&SubscriptionBody {
+                name: "an artist".into(),
+                gug: "local tag search".into(),
+                queries: vec![hyrust_api_types::QueryBody { text: "painter".into(), ..Default::default() }],
+                ..Default::default()
+            })
+            .unwrap();
+        let params = ImportJobParams { subscription: Some(sub.id), query_index: Some(0), ..Default::default() };
+        let job = lib.create_job(JobKind::Subscription, "an artist: painter", &serde_json::to_string(&params).unwrap(), &[]).unwrap();
+        let err = runner.japan_preflight(job.id, &params, "fanbox", None).await.unwrap_err().to_string();
+        assert!(err.contains("comes out in US (203.0.113.9), not Japan") && err.contains("FlareSolverr is not set up"), "{err}");
+        assert!(lib.subscription(sub.id).unwrap().paused);
+        let notices = lib.notices().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].key.as_deref(), Some("site-setup:fanbox"));
+        // A second failure replaces the notice instead of stacking another.
+        let _ = runner.japan_preflight(job.id, &params, "fanbox", None).await;
+        assert_eq!(lib.notices().unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn a_check_that_cannot_start_says_why() {
         use hyrust_api_types::SubscriptionBody;
