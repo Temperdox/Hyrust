@@ -17,4 +17,9 @@ concurrency: number,
  * Bytes the domain may send in a rolling day; None for the general
  * setting.
  */
-bytes_per_day: number | null, };
+bytes_per_day: number | null, 
+/**
+ * Requests (pages and files alike) the domain may be sent in any five
+ * minutes, hour and day; None for the general setting, 0 for no cap.
+ */
+requests_per_5min?: number, requests_per_hour?: number, requests_per_day?: number, };

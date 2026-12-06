@@ -337,8 +337,21 @@ function stateOf(q: SubscriptionQuery, sub: SubscriptionInfo): RowState {
   return "ok";
 }
 
+/// What a running check is doing right now, from its job.
+function liveOf(job: JobInfo | undefined): string {
+  if (!job) return "starting";
+  if (job.state === "queued") return "waiting for a free download slot";
+  if (job.state === "paused") return "paused in downloads";
+  if (job.total === 0) return "reading the gallery";
+  const handled = job.done + job.skipped + job.failed;
+  const parts = [`${handled} of ${job.total} posts`];
+  if (job.files > 0) parts.push(`${job.files} new`);
+  if (job.failed > 0) parts.push(`${job.failed} failed`);
+  return parts.join(" · ");
+}
+
 /// One plain sentence about where a query stands.
-function describe(q: SubscriptionQuery, state: RowState) {
+function describe(q: SubscriptionQuery, state: RowState, job?: JobInfo, reason?: string | null) {
   // The four things Hydrus lists per query: last new file, last check,
   // next check, file velocity.
   const pace =
@@ -360,13 +373,23 @@ function describe(q: SubscriptionQuery, state: RowState) {
   const facts = [lastNew, lastCheck, next, pace].filter(Boolean).join(" · ");
   switch (state) {
     case "checking":
-      return <>checking now… · {facts}</>;
+      return (
+        <>
+          checking now… <b>{liveOf(job)}</b> · {facts}
+        </>
+      );
     case "dormant":
       return <>dormant: nothing new for three months. check now to start following it again. · {facts}</>;
     case "failed":
       return (
         <>
-          last check <b>{q.last_status}</b> {fmtAgo(q.last_check_ms)} · tries again {fmtIn(q.next_check_ms)} · {lastNew}
+          last check <b>{q.last_status}</b> {fmtAgo(q.last_check_ms)}
+          {reason ? (
+            <>
+              : <span className="q-reason">{reason}</span>
+            </>
+          ) : null}{" "}
+          · tries again {fmtIn(q.next_check_ms)} · {lastNew}
           {pace ? ` · ${pace}` : ""}
         </>
       );
@@ -584,6 +607,12 @@ function CollectionPanel({
     if (flash) root.current?.querySelector(".q-row.flash")?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [flash]);
   const checking = s.queries.some((q) => q.last_status === "running");
+  // The jobs behind running checks, for what each is doing right now.
+  const client = useClient();
+  const jobs = useQuery({ queryKey: ["jobs"], queryFn: () => client.jobs(), enabled: checking, staleTime: 5_000, refetchInterval: checking ? 5_000 : false });
+  const jobOf = (q: SubscriptionQuery) => (q.last_job_id == null ? undefined : jobs.data?.find((j) => Number(j.id) === Number(q.last_job_id)));
+  // Why a query's last check failed: the newest run of it that gave a reason.
+  const reasonOf = (q: SubscriptionQuery) => s.history.find((r) => r.query === q.text && r.finished_ms != null)?.error ?? null;
   const bodies = useMemo(() => s.queries.map(toQueryBody), [s.queries]);
   const label = (q: SubscriptionQuery) => `${s.name}: ${q.name || q.text}`;
   const setQueries = (queries: QueryBody[]) => onSave({ ...toBody(s), queries });
@@ -681,7 +710,7 @@ function CollectionPanel({
                       </span>
                     ))}
                   </div>
-                  <div className="q-status">{describe(q, state)}</div>
+                  <div className="q-status">{describe(q, state, jobOf(q), reasonOf(q))}</div>
                 </div>
                 <div className="q-actions">
                   <button

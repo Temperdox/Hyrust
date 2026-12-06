@@ -1099,6 +1099,22 @@ pub async fn tagging_rules_put(
     Ok(Json(blocking(move || lib.set_tagging_rules(body)).await?))
 }
 
+/// Take model-applied tags off the files from some sites or with some tags.
+pub async fn clear_ai_tags(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<hyrust_api_types::ClearAiTagsBody>,
+) -> ApiResult<Json<hyrust_api_types::ClearAiTagsResponse>> {
+    caller.require(Permission::ManageDatabase)?;
+    caller.require(Permission::EditFileTags)?;
+    let lib = Arc::clone(&state.library);
+    let out = blocking(move || lib.clear_ai_tags(&body.sites, &body.tags, body.dry_run)).await?;
+    if !body.dry_run {
+        tracing::info!(files = out.files, tags = out.tags, by = %caller.name, "AI tags cleared");
+    }
+    Ok(Json(out))
+}
+
 /// The tagging rules that hold the caller: what it must leave untagged.
 pub async fn tagging_rules_mine(
     State(state): State<SharedState>,
@@ -1864,6 +1880,9 @@ pub async fn network_get(
             min_delay_ms: cfg.per_domain_min_delay_ms,
             concurrency: cfg.per_domain_concurrency as u32,
             bytes_per_day: Some(cfg.per_domain_bytes_per_day),
+            requests_per_5min: Some(cfg.per_domain_requests_per_5min),
+            requests_per_hour: Some(cfg.per_domain_requests_per_hour),
+            requests_per_day: Some(cfg.per_domain_requests_per_day),
         },
         global_bytes_per_day: cfg.global_bytes_per_day,
         subscription_requests_per_day: cfg.subscription_requests_per_day,

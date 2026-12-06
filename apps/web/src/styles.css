@@ -5304,3 +5304,9 @@ button.folder.wanted .folder-name {
     animation: none;
   }
 }
+
+/* why a subscription's last check failed, in its status line */
+.q-status .q-reason {
+  color: var(--danger, #ff6b7a);
+  overflow-wrap: anywhere;
+}

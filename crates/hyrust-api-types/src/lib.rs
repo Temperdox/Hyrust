@@ -1135,6 +1135,30 @@ pub struct TaggingRule {
     pub scope: RuleScope,
 }
 
+/// `POST /tagging-rules/clear-ai-tags`: take the tags a model applied off
+/// the files from these sites or carrying these tags. Tags people or
+/// downloaders applied stay. With `dry_run` nothing changes and the answer
+/// is what would.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ClearAiTagsBody {
+    #[serde(default)]
+    pub sites: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ClearAiTagsResponse {
+    /// Files with at least one model-applied tag among those matched.
+    pub files: u32,
+    /// Model-applied tags on them: removed, or that would be.
+    pub tags: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct TaggingRules {
@@ -1846,6 +1870,17 @@ pub struct DomainLimit {
     /// setting.
     #[serde(default)]
     pub bytes_per_day: Option<u64>,
+    /// Requests (pages and files alike) the domain may be sent in any five
+    /// minutes, hour and day; None for the general setting, 0 for no cap.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub requests_per_5min: Option<u32>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub requests_per_hour: Option<u32>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub requests_per_day: Option<u32>,
 }
 
 /// What a bandwidth context has used over the last day.

@@ -258,10 +258,13 @@ sliders are drawn by the stylesheet rather than the browser.
   VPN container's proxy can carry chosen sites. Cookies (sent by the
   companion extension), per-domain headers and an optional FlareSolverr for
   Cloudflare challenges live in the network settings.
-- **Bandwidth rules** pace requests as Hydrus does: a gap and concurrency per
-  host (one request a second by default), bytes per day per domain and
-  overall, and requests and bytes per day per subscription, kept across
-  restarts.
+- **Bandwidth rules** pace requests: a gap and concurrency per host (1.5 s
+  and one at a time by default), requests per five minutes, hour and day
+  and bytes per day per domain, bytes per day overall, and requests and
+  bytes per day per subscription, kept across restarts. Built-in limits
+  give e621's file host, pixiv and fanbox slower paces. A 429 starts a
+  per-host cooldown (Retry-After, or a minute doubling per repeat) that
+  every request to the host sits out.
 
 ## Duplicates
 

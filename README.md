@@ -195,9 +195,17 @@ stores per-domain login cookies (pasted, or sent by the companion browser
 extension in `extension/`), per-domain headers and the FlareSolverr address.
 Changes apply at once, no restart.
 
-Downloads keep Hydrus's pace: one request a second per site, 8 GB a day
-per site, 16 GB a day in all, and each subscription gets 1,000 requests
-and 1 GB a day before it leaves the rest for its next check. Usage over
+Downloads are paced to be a polite guest, slower than Hydrus: one request
+at a time per site with 1.5 seconds between them, and no more than 100
+requests in five minutes, 500 an hour and 2,500 a day to one site (pages
+and files both count), 8 GB a day per site and 16 GB a day in all. A big
+search therefore arrives in batches: a download that reaches a cap pauses
+and carries on by itself, and a subscription leaves the rest for its next
+check (each also gets 1,000 requests and 1 GB a day). e621 and e926 get
+pages every 1.5 s and files every 3 s, inside their published limit;
+pixiv and fanbox get 3 to 4.5 s and smaller caps (60, 300 and 1,500). A
+site that answers "too many requests" is left alone for a minute, doubling
+each time it repeats. All of it can be changed per site in settings. Usage over
 the last day shows under the rate limits on the settings page.
 
 Built-in downloaders: the e621 family (e621, e926, e6ai), pixiv (artist
@@ -272,7 +280,9 @@ subdomains) or files carrying a tag you choose. They are meant for a key
 handed to an AI tagger, so it leaves alone what arrived already tagged.
 The daemon refuses those edits whichever API they come through, and the
 MCP server tells the agent which rule stopped it (`tagging_rules` lists
-them).
+them). Each rule has a button that removes the tags an AI key already
+applied to the files it names, after showing how many; tags that came
+with the files or that people added stay.
 
 ## Accounts and the booru
 

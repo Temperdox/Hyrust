@@ -268,6 +268,30 @@ impl Runner {
                 }
                 if let Err(e) = self.queue_subscription_check(&sub, i as u32).await {
                     tracing::warn!(subscription = sub.id, query = i, error = %e, "could not queue subscription check");
+                    // Say so where the person looks: on the query, and once
+                    // as a notice. It is tried again in an hour.
+                    let why = match &e {
+                        JobsError::Params(m) => format!("this check could not start: {m}"),
+                        other => format!("this check could not start: {other}"),
+                    };
+                    let lib = Arc::clone(&self.lib);
+                    let (sid, name) = (sub.id, sub.name.clone());
+                    let _ = blocking(move || {
+                        lib.subscription_check_not_started(sid, i as u32, &why)?;
+                        lib.add_notice(
+                            hyrust_api_types::NoticeInfo {
+                                kind: hyrust_api_types::NoticeKind::Warn,
+                                title: format!("{name}: a subscription check could not start"),
+                                body: Some(format!("{why}. Open subscriptions to change its downloader or query; it is tried again in an hour.")),
+                                ttl_ms: Some(0),
+                                key: Some(format!("subscription-start:{sid}:{i}")),
+                                ..Default::default()
+                            },
+                            None,
+                        )?;
+                        Ok(())
+                    })
+                    .await;
                 }
             }
         }
@@ -650,7 +674,11 @@ impl Runner {
                     self.log(
                         id,
                         LogLevel::Warn,
-                        format!("waiting about {} for bandwidth ({context})", hyrust_net::human_wait(wait_secs)),
+                        format!(
+                            "pausing about {} to stay within the pace set for {}; it carries on by itself",
+                            hyrust_net::human_wait(wait_secs),
+                            context.strip_prefix("domain:").unwrap_or(&context)
+                        ),
                     )
                     .await;
                     // Sit it out in short naps so pause and cancel still work.
@@ -1721,6 +1749,38 @@ mod tests {
     /// A check whose gallery page cannot be fetched is a failed check with
     /// the reason on the run, not "done, nothing new": the query keeps its
     /// provisional next check (a day) instead of waiting a month.
+    #[tokio::test]
+    async fn a_check_that_cannot_start_says_why() {
+        use hyrust_api_types::SubscriptionBody;
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let runner = Runner::with_downloaders(Arc::clone(&lib), fetcher(), 1, local_set("127.0.0.1:9"));
+        // A subscription whose downloader is not there, as one moved over
+        // from another program can be.
+        let sub = lib
+            .create_subscription(&SubscriptionBody {
+                name: "orphan".into(),
+                gug: "a downloader nobody has".into(),
+                queries: vec![hyrust_api_types::QueryBody { text: "painter".into(), ..Default::default() }],
+                check_period_secs: 0,
+                initial_file_limit: 0,
+                periodic_file_limit: 0,
+                paused: false,
+                ..Default::default()
+            })
+            .unwrap();
+        runner.check_subscriptions().await.unwrap();
+        let info = lib.subscription(sub.id).unwrap();
+        let q = &info.queries[0];
+        assert_eq!(q.last_status, "failed");
+        assert!(q.last_check_ms.is_some() && q.next_check_ms.unwrap() > now_ms() + 3_000_000, "tried again in an hour, not every pass");
+        assert!(info.history[0].error.as_deref().unwrap().contains("a downloader nobody has"), "{:?}", info.history[0]);
+        assert_eq!(lib.notices().unwrap().len(), 1);
+        // The next pass leaves it alone.
+        runner.check_subscriptions().await.unwrap();
+        assert_eq!(lib.subscription(sub.id).unwrap().history.len(), 1);
+    }
+
     #[tokio::test]
     async fn an_unreachable_gallery_page_is_a_failed_check() {
         use hyrust_api_types::SubscriptionBody;

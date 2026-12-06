@@ -343,6 +343,35 @@ impl Library {
         })
     }
 
+    /// A check that could not even be queued (its downloader is gone, its
+    /// query makes no url): recorded as a failed check with the reason, so
+    /// the page says why instead of sitting on "next check now", and tried
+    /// again in an hour.
+    pub fn subscription_check_not_started(&self, id: u64, query_index: u32, error: &str) -> Result<SubscriptionInfo> {
+        let now = now_ms();
+        self.modify_subscription(id, |s| {
+            let Some(q) = s.queries.get_mut(query_index as usize) else { return };
+            q.last_check_ms = Some(now);
+            q.next_check_ms = Some(now + 3600 * 1000);
+            q.last_status = "failed".into();
+            q.last_new_files = 0;
+            let text = q.text.clone();
+            s.history.insert(
+                0,
+                SubscriptionRun {
+                    started_ms: now,
+                    finished_ms: Some(now),
+                    query: text,
+                    job_id: 0,
+                    new_files: 0,
+                    status: "failed".into(),
+                    error: Some(error.to_string()),
+                },
+            );
+            s.history.truncate(200);
+        })
+    }
+
     /// A check that stopped early for bandwidth: what it got so far counts,
     /// and the query tries again once the wait is over (five minutes at
     /// least), without touching the velocity or the death clock.

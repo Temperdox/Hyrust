@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AccessKeyInfo } from "../api/bindings/AccessKeyInfo";
+import ConfirmDialog from "./ConfirmDialog";
 import type { ContentRule } from "../api/bindings/ContentRule";
 import type { TaggingRule } from "../api/bindings/TaggingRule";
 import type { Permission } from "../api/bindings/Permission";
@@ -431,6 +432,31 @@ function TaggingRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
     },
     onError: (e) => setError((e as Error).message),
   });
+  // Taking AI tags off the files a rule names: counted first, then asked.
+  const [clearing, setClearing] = useState<{ rule: TaggingRule; files: number; tags: number } | null>(null);
+  const [cleared, setCleared] = useState<string | null>(null);
+  const count = useMutation({
+    mutationFn: (rule: TaggingRule) => client.clearAiTags({ sites: rule.sites, tags: rule.tags, dry_run: true }).then((r) => ({ rule, ...r })),
+    onSuccess: (r) => {
+      setError(null);
+      setCleared(null);
+      if (r.tags === 0) setCleared(`no AI tags on the files "${r.rule.name || "this rule"}" names`);
+      else setClearing(r);
+    },
+    onError: (e) => setError((e as Error).message),
+  });
+  const clear = useMutation({
+    mutationFn: (rule: TaggingRule) => client.clearAiTags({ sites: rule.sites, tags: rule.tags, dry_run: false }),
+    onSuccess: (r) => {
+      setClearing(null);
+      setCleared(`removed ${r.tags.toLocaleString()} AI tags from ${r.files.toLocaleString()} files`);
+      void qc.invalidateQueries({ queryKey: ["search"] });
+    },
+    onError: (e) => {
+      setClearing(null);
+      setError((e as Error).message);
+    },
+  });
   const update = (i: number, patch: Partial<TaggingRule>) => setDraft(list.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   return (
     <section className="card content-rules tagging-rules">
@@ -526,9 +552,30 @@ function TaggingRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
               })}
             </div>
           )}
+          <div className="row rule-clear">
+            <button
+              className="small"
+              disabled={count.isPending || (r.sites.length === 0 && r.tags.length === 0)}
+              title="count the tags an AI key applied to the files this rule names, then ask before removing them"
+              onClick={() => count.mutate(r)}
+            >
+              remove AI tags already on these files…
+            </button>
+          </div>
         </div>
       ))}
       {error && <p className="error">{error}</p>}
+      {cleared && <p className="muted small-note">{cleared}</p>}
+      {clearing && (
+        <ConfirmDialog
+          title={`remove ${clearing.tags.toLocaleString()} AI tags from ${clearing.files.toLocaleString()} files?`}
+          body="Only tags an AI key applied are removed, and only from the files this rule names. Tags that came with the files, and tags people added, stay. There is no undo: the tagger would have to tag the files again."
+          confirmLabel="remove the AI tags"
+          pending={clear.isPending}
+          onConfirm={() => clear.mutate(clearing.rule)}
+          onCancel={() => setClearing(null)}
+        />
+      )}
       <div className="row">
         <button className="small" onClick={() => setDraft([...list, { id: 0, name: "", sites: [], tags: [], scope: { kind: "keys", prefixes: [] } }])}>
           add rule

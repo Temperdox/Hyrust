@@ -4,8 +4,8 @@
 //! tag edit, whatever API the edit came through, so a key given to an AI
 //! tagger cannot tag what a rule keeps from it.
 
-use hyrust_api_types::{Change, RuleScope, TaggingRule, TaggingRules};
-use hyrust_core::{FileId, Role};
+use hyrust_api_types::{Change, ChangedField, ClearAiTagsResponse, RuleScope, TaggingRule, TaggingRules};
+use hyrust_core::{FileId, MappingChange, MappingOp, Role, now_ms};
 
 use crate::{Library, LibraryError, Result};
 
@@ -129,9 +129,95 @@ impl Library {
     }
 }
 
+impl Library {
+    /// Take the tags a model applied (those recorded as applied by an AI
+    /// key) off every file from one of `sites` or carrying one of `tags`.
+    /// Tags applied by people, downloaders or a migration are not touched,
+    /// on those files or any other. With `dry_run`, only counts.
+    pub fn clear_ai_tags(&self, sites: &[String], tags: &[String], dry_run: bool) -> Result<ClearAiTagsResponse> {
+        let sites: Vec<String> = sites.iter().map(|s| normal_site(s)).filter(|s| !s.is_empty()).collect();
+        let tags: Vec<String> = tags.iter().map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
+        if sites.is_empty() && tags.is_empty() {
+            return Err(LibraryError::Invalid("name a site or a tag: which files should lose their AI tags?".into()));
+        }
+        let tagged = if tags.is_empty() { None } else { Some(self.hidden_files(&tags)?) };
+        let mut changes: Vec<MappingChange> = Vec::new();
+        let mut files: Vec<FileId> = Vec::new();
+        {
+            let read = self.store.read()?;
+            // By file, so each file's urls are read once.
+            let mut by_ai: Vec<_> = read.all_mapping_actors()?.into_iter().filter(|(_, _, _, who)| who.starts_with("ai:")).collect();
+            by_ai.sort_by_key(|(_, f, _, _)| f.raw());
+            let mut last: Option<(FileId, bool)> = None;
+            for (service, file, tag, _) in by_ai {
+                let matched = match last {
+                    Some((f, m)) if f == file => m,
+                    _ => {
+                        let m = tagged.as_ref().is_some_and(|b| b.contains(file.raw()))
+                            || (!sites.is_empty()
+                                && read.file_urls(file)?.iter().filter_map(|u| host_of(u)).any(|h| sites.iter().any(|s| host_is(&h, s))));
+                        last = Some((file, m));
+                        if m {
+                            files.push(file);
+                        }
+                        m
+                    }
+                };
+                if matched {
+                    changes.push(MappingChange { service, tag, file, op: MappingOp::Remove });
+                }
+            }
+        }
+        let out = ClearAiTagsResponse { files: files.len() as u32, tags: changes.len() as u32 };
+        if dry_run || changes.is_empty() {
+            return Ok(out);
+        }
+        let mut w = self.store.write()?;
+        w.apply_mappings(&changes, now_ms())?;
+        w.set_mapping_actors(&changes, None)?;
+        w.commit()?;
+        self.index.invalidate_bitmaps();
+        self.emit_files_changed(&files, ChangedField::Tags);
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_tags_come_off_files_from_a_site_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::init(dir.path()).unwrap();
+        let id = |b: &[u8]| FileId::new(lib.import_bytes(b.to_vec(), None, &Default::default()).unwrap().id);
+        let (from_site, elsewhere) = (id(b"one"), id(b"two"));
+        lib.add_file_urls(from_site, &["https://e621.net/posts/1".into()]).unwrap();
+        lib.add_file_urls(elsewhere, &["https://example.com/2".into()]).unwrap();
+        let service = lib.tag_service_for_write(None).unwrap();
+        let tag = |t: &str| hyrust_core::Tag::parse(t).unwrap();
+        let add = |t: &[&str], who: Option<&str>| {
+            let edit = crate::TagEdit { add: t.iter().map(|t| tag(t)).collect(), remove: Vec::new() };
+            lib.edit_tags_many_as(&[from_site, elsewhere], service, &edit, who).unwrap();
+        };
+        add(&["from the site", "by hand"], None);
+        add(&["guess one", "guess two"], Some("ai:tagger"));
+        let names = |f: FileId| {
+            let read = lib.store.read().unwrap();
+            let mut v: Vec<String> = read.file_tags(service, f).unwrap().into_iter().map(|t| read.tag(t).unwrap().unwrap().to_string()).collect();
+            v.sort();
+            v
+        };
+        assert!(lib.clear_ai_tags(&[], &[], true).is_err());
+        let would = lib.clear_ai_tags(&["e621.net".into()], &[], true).unwrap();
+        assert_eq!((would.files, would.tags), (1, 2));
+        assert_eq!(names(from_site).len(), 4, "a dry run changes nothing");
+        let did = lib.clear_ai_tags(&["https://www.e621.net/".into()], &[], false).unwrap();
+        assert_eq!((did.files, did.tags), (1, 2));
+        assert_eq!(names(from_site), vec!["by hand".to_string(), "from the site".to_string()]);
+        assert_eq!(names(elsewhere).len(), 4, "a file from elsewhere keeps its AI tags");
+        assert_eq!(lib.clear_ai_tags(&["e621.net".into()], &[], false).unwrap().tags, 0);
+    }
 
     #[test]
     fn hosts_and_sites() {

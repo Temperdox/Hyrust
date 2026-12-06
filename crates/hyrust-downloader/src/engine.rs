@@ -38,6 +38,14 @@ pub enum Plan<'a> {
     },
 }
 
+/// Names Hydrus downloaders go by for sites Hyrust has its own downloader
+/// for: (the Hydrus name, the built-in one).
+const HYDRUS_GUG_NAMES: &[(&str, &str)] = &[
+    ("fanbox.cc artist lookup", "fanbox creator lookup"),
+    ("fanbox artist lookup", "fanbox creator lookup"),
+    ("pixiv fanbox artist lookup", "fanbox creator lookup"),
+];
+
 impl DownloaderSet {
     /// Add objects from any Hydrus JSON: a single object, a serialisable
     /// list of objects, or a domain manager's info tuple. Returns how many
@@ -153,9 +161,10 @@ impl DownloaderSet {
     }
 
     pub fn gug_by_name(&self, name: &str) -> Option<&Gug> {
-        self.gugs
-            .iter()
-            .find(|g| g.name.eq_ignore_ascii_case(name) || g.key == name)
+        let find = |name: &str| self.gugs.iter().find(|g| g.name.eq_ignore_ascii_case(name) || g.key == name);
+        // A subscription moved over from Hydrus keeps the name its
+        // downloader had there; the built-in one takes its place.
+        find(name).or_else(|| HYDRUS_GUG_NAMES.iter().find(|(old, _)| old.eq_ignore_ascii_case(name)).and_then(|(_, ours)| find(ours)))
     }
 
     pub fn parser_by_key(&self, key: &str) -> Option<&PageParser> {

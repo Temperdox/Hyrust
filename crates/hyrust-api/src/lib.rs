@@ -322,6 +322,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/content-rules", get(handlers::content_rules_get).put(handlers::content_rules_put))
         .route("/tagging-rules", get(handlers::tagging_rules_get).put(handlers::tagging_rules_put))
         .route("/tagging-rules/mine", get(handlers::tagging_rules_mine))
+        .route("/tagging-rules/clear-ai-tags", post(handlers::clear_ai_tags))
         .route("/rebuild-index", post(handlers::rebuild_index))
         .nest("/hybooru", hybooru::router())
         .merge(accounts::router())

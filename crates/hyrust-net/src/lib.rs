@@ -99,22 +99,33 @@ pub enum NetError {
     },
 }
 
-/// Sites that deserve a gentle pace whatever the general settings say:
-/// one request at a time with a real pause between them.
+/// Sites with a pace of their own whatever the general settings say: one
+/// request at a time with a real pause between them. The first match
+/// wins, so a site's file host comes before the site.
+///
+/// e621 and e926 allow two requests a second at most and ask for no more
+/// than one sustained; pages go every 1.5 s and files every 3 s, under the
+/// general caps (100 requests in five minutes, 500 an hour, 2,500 a day).
+/// pixiv and fanbox publish no numbers and ban readily, so they get a
+/// slower pace and smaller caps.
 pub fn builtin_limits() -> Vec<DomainLimit> {
-    let slow = |domain: &str, ms: u64| DomainLimit {
+    let slow = |domain: &str, ms: u64, caps: Option<(u32, u32, u32)>| DomainLimit {
         domain: domain.into(),
         min_delay_ms: ms,
         concurrency: 1,
         bytes_per_day: None,
+        requests_per_5min: caps.map(|c| c.0),
+        requests_per_hour: caps.map(|c| c.1),
+        requests_per_day: caps.map(|c| c.2),
     };
+    let careful = Some((60, 300, 1500));
     vec![
-        slow("pixiv.net", 2500),
-        slow("pximg.net", 2000),
-        slow("fanbox.cc", 3500),
-        // e621 asks for one request a second (two is the hard limit).
-        slow("e621.net", 1000),
-        slow("e926.net", 1000),
+        slow("pximg.net", 4000, careful),
+        slow("pixiv.net", 3000, careful),
+        slow("fanbox.cc", 4500, careful),
+        slow("static1.e621.net", 3000, None),
+        slow("e621.net", 1500, None),
+        slow("e926.net", 1500, None),
     ]
 }
 
@@ -162,6 +173,17 @@ pub struct NetConfig {
     /// Bytes a domain (host and its parent domain) may send in a rolling
     /// day unless a limit says otherwise. Hydrus: 8 GB.
     pub per_domain_bytes_per_day: u64,
+    /// Requests a domain may be sent in any five minutes, hour and day
+    /// unless a limit says otherwise; 0 for no cap. Pages and files both
+    /// count. A download that reaches a cap waits and carries on, and a
+    /// subscription leaves the rest for its next check, so a large search
+    /// arrives in batches.
+    pub per_domain_requests_per_5min: u32,
+    pub per_domain_requests_per_hour: u32,
+    pub per_domain_requests_per_day: u32,
+    /// A site that answers 429 (too many requests) is left alone this long
+    /// unless it names a time itself; each 429 in a row doubles it.
+    pub rate_limit_cooldown_secs: u64,
     /// Bytes everything together may fetch in a rolling day. Hydrus: 16 GB.
     pub global_bytes_per_day: u64,
     /// What one subscription may use in a rolling day. Hydrus: 1000
@@ -182,14 +204,18 @@ impl Default for NetConfig {
         Self {
             user_agent: format!("Hyrust/{} (by temperdox)", env!("CARGO_PKG_VERSION")),
             per_domain_concurrency: 1,
-            // Hydrus's "don't ever hammer a domain": one request a second.
-            per_domain_min_delay_ms: 1000,
+            // Slower than Hydrus's one request a second.
+            per_domain_min_delay_ms: 1500,
             max_response_bytes: 2 * 1024 * 1024 * 1024,
             connect_timeout_secs: 20,
             read_timeout_secs: 60,
             retries: 3,
             retry_base_ms: 1000,
             per_domain_bytes_per_day: 8 * GIB,
+            per_domain_requests_per_5min: 100,
+            per_domain_requests_per_hour: 500,
+            per_domain_requests_per_day: 2500,
+            rate_limit_cooldown_secs: 60,
             global_bytes_per_day: 16 * GIB,
             subscription_requests_per_day: 1000,
             subscription_bytes_per_day: GIB,
@@ -202,7 +228,13 @@ impl Default for NetConfig {
 struct DomainState {
     slots: Arc<Semaphore>,
     last_start: Mutex<Option<Instant>>,
+    /// Set by a 429: no request to the host before this, and how many 429s
+    /// came in a row.
+    cooldown: std::sync::Mutex<(Option<Instant>, u32)>,
 }
+
+/// The longest a 429 keeps a host quiet.
+const COOLDOWN_MAX: Duration = Duration::from_secs(30 * 60);
 
 /// The clients in use: one per route plus the base client (direct, or the
 /// `hyrust.toml` proxy). Rebuilt whole on `apply`, so a change to routes or
@@ -351,8 +383,19 @@ impl Fetcher {
         if context == "global" {
             vec![Rule::per_day(None, Some(self.cfg.global_bytes_per_day))]
         } else if let Some(host) = context.strip_prefix("domain:") {
-            let bytes = self.limit_for(host).bytes_per_day.unwrap_or(self.cfg.per_domain_bytes_per_day);
-            vec![Rule::per_day(None, Some(bytes))]
+            let l = self.limit_for(host);
+            let bytes = l.bytes_per_day.unwrap_or(self.cfg.per_domain_bytes_per_day);
+            let mut rules = vec![Rule::per_day(None, Some(bytes))];
+            for (window_secs, cap) in [
+                (300, l.requests_per_5min.unwrap_or(self.cfg.per_domain_requests_per_5min)),
+                (3600, l.requests_per_hour.unwrap_or(self.cfg.per_domain_requests_per_hour)),
+                (86_400, l.requests_per_day.unwrap_or(self.cfg.per_domain_requests_per_day)),
+            ] {
+                if cap > 0 {
+                    rules.push(Rule { window_secs, max_requests: Some(u64::from(cap)), max_bytes: None });
+                }
+            }
+            rules
         } else if context.starts_with("subscription:") {
             vec![Rule::per_day(Some(self.cfg.subscription_requests_per_day), Some(self.cfg.subscription_bytes_per_day))]
         } else {
@@ -601,6 +644,9 @@ impl Fetcher {
                 min_delay_ms: self.cfg.per_domain_min_delay_ms,
                 concurrency: self.cfg.per_domain_concurrency as u32,
                 bytes_per_day: None,
+                requests_per_5min: None,
+                requests_per_hour: None,
+                requests_per_day: None,
             })
     }
 
@@ -611,6 +657,7 @@ impl Fetcher {
             Arc::new(DomainState {
                 slots: Arc::new(Semaphore::new(limit.concurrency.max(1) as usize)),
                 last_start: Mutex::new(None),
+                cooldown: std::sync::Mutex::new((None, 0)),
             })
         }));
         (state, Duration::from_millis(limit.min_delay_ms))
@@ -625,6 +672,14 @@ impl Fetcher {
             .await
             .expect("semaphore never closed");
         let mut last = d.last_start.lock().await;
+        // A 429 from the host: leave it alone until its cooldown is over.
+        let quiet = d.cooldown.lock().expect("cooldown lock poisoned").0;
+        if let Some(until) = quiet
+            && let Some(left) = until.checked_duration_since(Instant::now())
+        {
+            tracing::info!(host, wait_secs = left.as_secs(), "host asked us to slow down; waiting");
+            tokio::time::sleep(left).await;
+        }
         if let Some(t) = *last {
             let since = t.elapsed();
             if since < gap {
@@ -720,6 +775,7 @@ impl Fetcher {
             }
             drop(permit);
             self.record_bandwidth(contexts, outcome.as_ref().map(|f| f.bytes.len() as u64).unwrap_or(0));
+            let limited = self.note_rate_limit(host, &outcome).await;
             match outcome {
                 Ok(f) => return Ok(f),
                 Err(NetError::Challenge { status, .. }) if !solved_here => {
@@ -732,12 +788,38 @@ impl Fetcher {
                     return Err(NetError::Challenge { url, status, solved: true });
                 }
                 Err(e) if attempt <= self.cfg.retries && is_transient(&e) => {
-                    let wait = retry_wait(&e, attempt, self.cfg.retry_base_ms);
+                    // After a 429 the host's cooldown is the wait: the next
+                    // try (and everyone else's) sits it out in `polite`.
+                    let wait = if limited { Duration::ZERO } else { retry_wait(&e, attempt, self.cfg.retry_base_ms) };
                     tracing::warn!(url, attempt, route, wait_ms = wait.as_millis() as u64, error = %e, "retrying");
                     tokio::time::sleep(wait).await;
                 }
                 Err(e) => return Err(e),
             }
+        }
+    }
+
+    /// Keep a host's cooldown: a 429 starts or doubles it (the site's own
+    /// Retry-After wins when it sends one), anything else that is an
+    /// answer ends the run of 429s. True when the outcome was a 429.
+    async fn note_rate_limit(&self, host: &str, outcome: &Result<Fetched>) -> bool {
+        let (d, _) = self.domain(host).await;
+        let mut c = d.cooldown.lock().expect("cooldown lock poisoned");
+        match outcome {
+            Err(e @ NetError::Status { status: 429, .. }) => {
+                let asked = retry_after_of(e);
+                let own = Duration::from_secs(self.cfg.rate_limit_cooldown_secs.saturating_mul(1u64 << c.1.min(6)));
+                let wait = asked.map_or(own, |a| a.max(Duration::from_secs(1))).min(COOLDOWN_MAX);
+                c.0 = Some(Instant::now() + wait);
+                c.1 += 1;
+                tracing::warn!(host, wait_secs = wait.as_secs(), in_a_row = c.1, "429 too many requests: backing off");
+                true
+            }
+            Ok(_) | Err(NetError::Status { .. }) => {
+                c.1 = 0;
+                false
+            }
+            Err(_) => false,
         }
     }
 
@@ -1095,15 +1177,13 @@ fn is_transient(e: &NetError) -> bool {
     }
 }
 
-fn retry_wait(e: &NetError, attempt: u32, base_ms: u64) -> Duration {
-    if let NetError::Status { status, url } = e
-        && *status == 429
-        && let Some(secs) = url
-            .rsplit_once("retry after ")
-            .and_then(|(_, s)| s.trim_end_matches("s)").parse::<u64>().ok())
-    {
-        return Duration::from_secs(secs.min(120));
-    }
+/// The Retry-After a 429 carried, if it did.
+fn retry_after_of(e: &NetError) -> Option<Duration> {
+    let NetError::Status { status: 429, url } = e else { return None };
+    url.rsplit_once("retry after ").and_then(|(_, s)| s.trim_end_matches("s)").parse::<u64>().ok()).map(Duration::from_secs)
+}
+
+fn retry_wait(_e: &NetError, attempt: u32, base_ms: u64) -> Duration {
     Duration::from_millis(base_ms * 2u64.pow(attempt.min(5)))
 }
 
@@ -1438,18 +1518,69 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        assert_eq!(f.limit_for("www.pixiv.net").min_delay_ms, 2500);
+        assert_eq!(f.limit_for("www.pixiv.net").min_delay_ms, 3000);
         assert_eq!(f.limit_for("i.pximg.net").concurrency, 1);
-        assert_eq!(f.limit_for("api.fanbox.cc").min_delay_ms, 3500);
+        assert_eq!(f.limit_for("api.fanbox.cc").min_delay_ms, 4500);
+        // A site's file host has a pace of its own, slower than its pages.
+        assert_eq!((f.limit_for("e621.net").min_delay_ms, f.limit_for("static1.e621.net").min_delay_ms), (1500, 3000));
         let other = f.limit_for("example.org");
         assert_eq!((other.min_delay_ms, other.concurrency), (123, 4));
         let settings = NetworkSettings {
-            limits: vec![DomainLimit { domain: "pixiv.net".into(), min_delay_ms: 9000, concurrency: 1, bytes_per_day: None }],
+            limits: vec![DomainLimit { domain: "pixiv.net".into(), min_delay_ms: 9000, concurrency: 1, bytes_per_day: None, ..Default::default() }],
             ..Default::default()
         };
         f.apply(&settings, &[]).unwrap();
         assert_eq!(f.limit_for("www.pixiv.net").min_delay_ms, 9000);
-        assert_eq!(f.limit_for("i.pximg.net").min_delay_ms, 2000);
+        assert_eq!(f.limit_for("i.pximg.net").min_delay_ms, 4000);
+    }
+
+    #[tokio::test]
+    async fn a_domain_is_sent_only_so_many_requests_in_five_minutes() {
+        let base = serve(Router::new().route("/x", get(|| async { "x" }))).await;
+        let f = Fetcher::new(NetConfig {
+            per_domain_min_delay_ms: 0,
+            per_domain_requests_per_5min: 2,
+            bandwidth_wait_max_secs: 0,
+            ..Default::default()
+        })
+        .unwrap();
+        let url = format!("{base}/x");
+        f.get(&url).await.unwrap();
+        f.get(&url).await.unwrap();
+        let err = f.get(&url).await.unwrap_err();
+        assert!(matches!(&err, NetError::Bandwidth { context, wait_secs, .. } if context == "domain:127.0.0.1" && *wait_secs <= 360), "{err}");
+        // The built-in sites that ban readily get smaller caps than the rest.
+        let caps = |host: &str| f.rules_for(&format!("domain:{host}")).iter().filter_map(|r| r.max_requests).collect::<Vec<_>>();
+        assert_eq!(caps("api.fanbox.cc"), vec![60, 300, 1500]);
+        assert_eq!(caps("example.org"), vec![2, 500, 2500]);
+    }
+
+    #[tokio::test]
+    async fn a_429_quiets_the_host_before_the_retry() {
+        static HITS: AtomicU32 = AtomicU32::new(0);
+        let base = serve(Router::new().route(
+            "/busy",
+            get(|| async {
+                if HITS.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (StatusCode::TOO_MANY_REQUESTS, "slow down")
+                } else {
+                    (StatusCode::OK, "ok")
+                }
+            }),
+        ))
+        .await;
+        let f = Fetcher::new(NetConfig {
+            per_domain_min_delay_ms: 0,
+            retries: 2,
+            retry_base_ms: 1,
+            rate_limit_cooldown_secs: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let started = Instant::now();
+        assert_eq!(f.get_text(&format!("{base}/busy")).await.unwrap(), "ok");
+        assert!(started.elapsed() >= Duration::from_millis(950), "waited only {:?}", started.elapsed());
+        assert_eq!(HITS.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

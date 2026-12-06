@@ -839,6 +839,18 @@ impl ReadTxn {
         Ok(out)
     }
 
+    /// Every mapping with a note of who applied it: (service, file, tag, who).
+    pub fn all_mapping_actors(&self) -> Result<Vec<(ServiceId, FileId, TagId, String)>> {
+        let t = self.txn.open_table(tables::MAPPING_ACTORS)?;
+        let mut out = Vec::new();
+        for entry in t.iter()? {
+            let (k, v) = entry?;
+            let (s, f, tag) = k.value();
+            out.push((ServiceId::new(s), FileId::new(f), TagId::new(tag), v.value().to_string()));
+        }
+        Ok(out)
+    }
+
     pub fn duplicate_group_count(&self) -> Result<u64> {
         Ok(self.txn.open_table(tables::DUP_GROUPS)?.len()?)
     }
