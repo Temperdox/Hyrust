@@ -17,6 +17,13 @@
 //!   (`{"change":{"ids":[…],"field":"tags"}}`) and `files_purged` for the
 //!   posts this caller may see, and `resync` when anything broader changed,
 //!   so a front end can re-read what it shows the moment it changes
+//!   Posts carry `up` and `down`, the votes accounts gave them. For a
+//!   signed-in account the listing leaves out what its blacklist catches
+//!   (`blacklist=false` shows it), and can be narrowed to its favourites
+//!   (`favourites=true`), to the new posts of the searches it follows
+//!   (`feed=true`) or to a collection (`collection=<id>`; without a query,
+//!   in the collection's own order). The rest of what accounts keep is in
+//!   `crate::social`.
 //! * `GET /files/f<sha256>.<ext>` the file (byte ranges, so videos seek)
 //! * `GET /files/t<sha256>.thumbnail` its thumbnail
 //!
@@ -56,6 +63,7 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/api/ids", get(ids))
         .route("/api/events", get(events))
         .route("/files/{name}", get(file))
+        .merge(crate::social::router())
 }
 
 /// Hybooru's tag spelling: underscores for spaces.
@@ -99,7 +107,7 @@ pub fn translate(query: &str) -> (Vec<String>, SortField, bool) {
 }
 
 /// The post fields Hybooru lists in search results.
-fn post_json(s: &hyrust_api_types::FileSummary) -> Value {
+pub(crate) fn post_json(s: &hyrust_api_types::FileSummary) -> Value {
     json!({
         "id": s.id,
         "hash": s.sha256,
@@ -126,6 +134,39 @@ pub struct PostsQuery {
     query: String,
     #[serde(default)]
     page: usize,
+    /// "false" shows what the caller's blacklist catches.
+    #[serde(default)]
+    blacklist: String,
+    #[serde(default)]
+    favourites: String,
+    #[serde(default)]
+    feed: String,
+    #[serde(default)]
+    collection: Option<u64>,
+}
+
+fn on(flag: &str) -> bool {
+    matches!(flag.trim(), "1" | "true" | "yes" | "on")
+}
+
+fn off(flag: &str) -> bool {
+    matches!(flag.trim(), "0" | "false" | "no" | "off")
+}
+
+/// Posts as a listing gives them: the summary and the votes.
+fn posts_json(lib: &hyrust_library::Library, ids: &[u32]) -> hyrust_library::Result<Vec<Value>> {
+    let summaries = lib.summaries(ids)?;
+    let scores = lib.scores(&summaries.iter().map(|s| s.id).collect::<Vec<u32>>())?;
+    Ok(summaries
+        .iter()
+        .zip(scores)
+        .map(|(s, (up, down))| {
+            let mut p = post_json(s);
+            p["up"] = json!(up);
+            p["down"] = json!(down);
+            p
+        })
+        .collect())
 }
 
 async fn posts(
@@ -154,9 +195,62 @@ async fn posts(
     };
     let lib = Arc::clone(&state.library);
     let first = q.page == 0;
+    let user = caller.user_id;
+    let (favourites, feed) = (on(&q.favourites), on(&q.feed));
+    if (favourites || feed) && user.is_none() {
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "sign in with an account for this"));
+    }
+    let (show_blacklisted, collection, page, plain) = (off(&q.blacklist), q.collection, q.page, q.query.trim().is_empty());
     let (total, posts, tags) = blocking(move || {
-        let res = lib.search_filtered(&req, hidden.as_deref())?;
-        let summaries = lib.summaries(&res.ids)?;
+        // What this listing leaves out: what the content rules hide, what
+        // the account's blacklist catches, and everything outside the set
+        // asked for (favourites, the feed, a collection).
+        let mut hide = hidden.as_deref().cloned().unwrap_or_default();
+        let mut only: Option<roaring::RoaringBitmap> = None;
+        let mut ordered: Option<Vec<u32>> = None;
+        if let Some(u) = user {
+            let profile = lib.profile(u)?;
+            if !show_blacklisted && !profile.blacklist.is_empty() {
+                hide |= lib.match_lines(&profile.blacklist)?;
+            }
+            if favourites {
+                only = Some(lib.favourites(u)?);
+            }
+            if feed {
+                let follows = lib.match_lines(&profile.follows)?;
+                only = Some(match only {
+                    Some(o) => o & follows,
+                    None => follows,
+                });
+            }
+        }
+        if let Some(id) = collection {
+            let Some(c) = lib.collection(user, id)? else {
+                return Err(hyrust_library::LibraryError::Invalid(format!("no collection {id}")));
+            };
+            let set: roaring::RoaringBitmap = c.files.iter().copied().collect();
+            only = Some(match only {
+                Some(o) => o & set,
+                None => set,
+            });
+            if plain && !favourites && !feed {
+                ordered = Some(c.files);
+            }
+        }
+        if let Some(only) = &only {
+            let mut outside = crate::social::visible(&lib, None)?;
+            outside -= only;
+            hide |= outside;
+        }
+        if let Some(files) = ordered {
+            // A collection, in the order its files were added.
+            let mine = crate::social::visible(&lib, Some(&hide))?;
+            let files: Vec<u32> = files.into_iter().filter(|f| mine.contains(*f)).collect();
+            let ids: Vec<u32> = files.iter().copied().skip(page.saturating_mul(PAGE_SIZE)).take(PAGE_SIZE).collect();
+            return Ok((files.len() as u64, posts_json(&lib, &ids)?, Vec::new()));
+        }
+        let hidden = hidden.as_deref();
+        let res = lib.search_filtered(&req, (!hide.is_empty()).then_some(&hide))?;
         // The page's most common tags, each with how many visible files in
         // the library carry it.
         let mut tags = Vec::new();
@@ -165,13 +259,13 @@ async fn posts(
             for e in lib.tag_summary(None, &ids, SIDEBAR_TAGS, true)? {
                 let t = e.tag.to_string();
                 let mut files = lib.search_bitmap(std::slice::from_ref(&t), None, None).unwrap_or_default();
-                if let Some(h) = hidden.as_deref() {
+                if let Some(h) = hidden {
                     files -= h;
                 }
                 tags.push(json!([out_tag(&t), files.len()]));
             }
         }
-        Ok((res.total, summaries.iter().map(post_json).collect::<Vec<_>>(), tags))
+        Ok((res.total as u64, posts_json(&lib, &res.ids)?, tags))
     })
     .await?;
     let mut out = json!({ "posts": posts, "total": total, "pageSize": PAGE_SIZE });
@@ -224,6 +318,9 @@ async fn post(
         p["tags"] = json!(tags);
         p["sources"] = json!(d.urls);
         p["rating"] = rating.unwrap_or(Value::Null);
+        let (up, down) = lib.score(id)?;
+        p["up"] = json!(up);
+        p["down"] = json!(down);
         Ok(Some(p))
     })
     .await?;

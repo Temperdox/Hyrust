@@ -2330,3 +2330,118 @@ async fn tagging_rules_keep_a_key_from_tagging_files_from_a_site() {
     let (s, v, _) = call(&fx, "POST", "/api/v1/files/1/tags", admin, Some(edit)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
 }
+
+#[tokio::test]
+async fn accounts_keep_favourites_votes_collections_and_requests_on_the_booru() {
+    use serde_json::{Value, json};
+    let fx = fixture(false);
+    let lib = &fx.state.library;
+    let owner = owner_actor();
+    lib.create_user(&owner, "ann", "password1", hyrust_core::Role::User).unwrap();
+    let bob = lib.create_user(&owner, "bob", "password1", hyrust_core::Role::User).unwrap();
+    lib.create_user(&owner, "mod", "password1", hyrust_core::Role::Moderator).unwrap();
+    // signing up without a code waits for approval: unverified
+    lib.sign_up("newbie", "password1", None).unwrap();
+    async fn sign_in(fx: &Fixture, name: &str) -> [(&'static str, String); 1] {
+        let (status, h, _) = booru_call(fx, "POST", "/auth/login", &[], Some(json!({"name": name, "password": "password1"}))).await;
+        assert_eq!(status, StatusCode::OK);
+        [("cookie", h.get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string())]
+    }
+    async fn go(fx: &Fixture, method: &str, path: &str, who: &[(&str, String)], body: Option<Value>) -> (StatusCode, Value) {
+        let (status, _, bytes) = booru_call(fx, method, path, who, body).await;
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+    let (ann, as_bob, as_mod, newbie) = (sign_in(&fx, "ann").await, sign_in(&fx, "bob").await, sign_in(&fx, "mod").await, sign_in(&fx, "newbie").await);
+    let guest: [(&str, String); 0] = [];
+
+    // who am I: a guest is nobody, an account gets its profile and marks
+    assert_eq!(go(&fx, "GET", "/api/me", &guest, None).await.1["user"], Value::Null);
+    let (status, me) = go(&fx, "GET", "/api/me", &ann, None).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    assert_eq!((me["user"]["name"].clone(), me["approved"].clone(), me["may_decide_requests"].clone()), (json!("ann"), json!(true), json!(false)));
+    assert_eq!(go(&fx, "GET", "/api/me", &as_mod, None).await.1["may_decide_requests"], true);
+
+    // the tagged post is 1 (species:cat, red), the bare one 2
+    let (_, cat) = go(&fx, "GET", "/api/ids?query=species:cat", &ann, None).await;
+    let cat = cat["ids"][0].as_u64().unwrap();
+    let (_, all) = go(&fx, "GET", "/api/post", &ann, None).await;
+    let other = all["posts"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap()).find(|i| *i != cat).unwrap();
+
+    // favourites: mine alone, and only posts that exist
+    assert_eq!(go(&fx, "PUT", &format!("/api/post/{cat}/favourite"), &guest, None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(go(&fx, "PUT", "/api/post/9999/favourite", &ann, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(go(&fx, "PUT", &format!("/api/post/{cat}/favourite"), &ann, None).await.0, StatusCode::OK);
+    assert_eq!(go(&fx, "GET", "/api/me", &ann, None).await.1["favourites"], json!([cat]));
+    let (_, favs) = go(&fx, "GET", "/api/post?favourites=true", &ann, None).await;
+    assert_eq!((favs["total"].clone(), favs["posts"][0]["id"].clone()), (json!(1), json!(cat)));
+    assert_eq!(go(&fx, "GET", "/api/post?favourites=true", &as_bob, None).await.1["total"], 0);
+    assert_eq!(go(&fx, "GET", "/api/post?favourites=true", &guest, None).await.0, StatusCode::UNAUTHORIZED);
+
+    // votes: approved accounts only, one each, counted on the post
+    assert_eq!(go(&fx, "PUT", &format!("/api/post/{cat}/vote"), &newbie, Some(json!({"vote": 1}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(go(&fx, "PUT", &format!("/api/post/{cat}/vote"), &ann, Some(json!({"vote": 1}))).await.1, json!({"up": 1, "down": 0, "vote": 1}));
+    assert_eq!(go(&fx, "PUT", &format!("/api/post/{cat}/vote"), &as_bob, Some(json!({"vote": -1}))).await.1["down"], 1);
+    let (_, one) = go(&fx, "GET", &format!("/api/post/{cat}"), &guest, None).await;
+    assert_eq!((one["up"].clone(), one["down"].clone()), (json!(1), json!(1)));
+    let listed = go(&fx, "GET", "/api/post?query=species:cat", &guest, None).await.1;
+    assert_eq!(listed["posts"][0]["up"], 1);
+
+    // a blacklist takes posts out of one's own listings; follows make a feed
+    let (status, p) = go(&fx, "PATCH", "/api/me/profile", &ann, Some(json!({"blacklist": ["red"], "follows": ["species:cat"], "bio": "hi"}))).await;
+    assert_eq!(status, StatusCode::OK, "{p}");
+    assert_eq!(go(&fx, "GET", "/api/post", &ann, None).await.1["total"], 1);
+    assert_eq!(go(&fx, "GET", "/api/post?blacklist=false", &ann, None).await.1["total"], 2);
+    assert_eq!(go(&fx, "GET", "/api/post", &as_bob, None).await.1["total"], 2, "ann's blacklist is ann's");
+    assert_eq!(go(&fx, "GET", "/api/post?feed=true&blacklist=false", &ann, None).await.1["posts"][0]["id"], cat);
+    assert_eq!(go(&fx, "GET", "/api/post?feed=true", &as_bob, None).await.1["total"], 0, "bob follows nothing");
+
+    // an avatar is a picture, shown as what its bytes are
+    let put = |body: Vec<u8>| {
+        let req = Request::builder().method("PUT").uri("/api/me/avatar").header("cookie", ann[0].1.clone()).body(Body::from(body)).unwrap();
+        hyrust_api::booru::router(Arc::clone(&fx.state), None).oneshot(req)
+    };
+    assert_eq!(put(b"<script>alert(1)</script>".to_vec()).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(put(png(8, 8, 1)).await.unwrap().status(), StatusCode::OK);
+    let ann_id = me["user"]["id"].as_u64().unwrap();
+    let (status, h, _) = booru_call(&fx, "GET", &format!("/api/users/{ann_id}/avatar"), &guest, None).await;
+    assert_eq!((status, h.get(header::CONTENT_TYPE).unwrap().to_str().unwrap()), (StatusCode::OK, "image/png"));
+    assert_eq!(h.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
+
+    // collections: private until shown; the unverified cannot publish
+    let (status, c) = go(&fx, "POST", "/api/collections", &ann, Some(json!({"name": "cats"}))).await;
+    assert_eq!(status, StatusCode::OK, "{c}");
+    let cid = c["id"].as_u64().unwrap();
+    let (_, c) = go(&fx, "POST", &format!("/api/collections/{cid}/files"), &ann, Some(json!({"add": [other, cat, 9999]}))).await;
+    assert_eq!(c["files"], json!([other, cat]), "only posts that exist, in the order added");
+    assert_eq!(go(&fx, "GET", &format!("/api/collections/{cid}"), &as_bob, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(go(&fx, "GET", &format!("/api/post?collection={cid}"), &as_bob, None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(go(&fx, "POST", &format!("/api/collections/{cid}/files"), &as_bob, Some(json!({"add": [cat]}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(go(&fx, "POST", "/api/collections", &newbie, Some(json!({"name": "x", "public": true}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(go(&fx, "POST", "/api/collections", &newbie, Some(json!({"name": "x"}))).await.0, StatusCode::OK);
+    go(&fx, "PATCH", &format!("/api/collections/{cid}"), &ann, Some(json!({"public": true}))).await;
+    let (_, listed) = go(&fx, "GET", &format!("/api/post?collection={cid}"), &guest, None).await;
+    assert_eq!(listed["posts"].as_array().unwrap().iter().map(|p| p["id"].clone()).collect::<Vec<_>>(), vec![json!(other), json!(cat)]);
+    assert_eq!(go(&fx, "GET", &format!("/api/post?collection={cid}&query=species:cat"), &guest, None).await.1["total"], 1);
+    let (_, page) = go(&fx, "GET", &format!("/api/users/{ann_id}"), &as_bob, None).await;
+    assert_eq!((page["name"].clone(), page["bio"].clone(), page["collections"][0]["count"].clone(), page["is_me"].clone()), (json!("ann"), json!("hi"), json!(2), json!(false)));
+    assert_eq!(page["collections"][0]["cover"]["id"], other);
+
+    // requests: asked by the approved, decided by those the settings name
+    assert_eq!(go(&fx, "POST", "/api/requests", &newbie, Some(json!({"site": "e621", "query": "x"}))).await.0, StatusCode::FORBIDDEN);
+    let (status, r) = go(&fx, "POST", "/api/requests", &ann, Some(json!({"site": "e621", "query": "some_artist", "note": "please"}))).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let rid = r["id"].as_u64().unwrap();
+    assert_eq!(go(&fx, "GET", "/api/requests", &ann, None).await.1.as_array().unwrap().len(), 1);
+    assert_eq!(go(&fx, "GET", "/api/requests?all=true", &as_bob, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(go(&fx, "POST", &format!("/api/requests/{rid}/decide"), &as_bob, Some(json!({"accept": true}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(go(&fx, "GET", "/api/requests?all=true", &as_mod, None).await.1[0]["user_name"], "ann");
+    let (status, done) = go(&fx, "POST", &format!("/api/requests/{rid}/decide"), &as_mod, Some(json!({"accept": false, "reply": "not that one"}))).await;
+    assert_eq!((status, done["status"].clone(), done["decided_by"].clone()), (StatusCode::OK, json!("denied"), json!("mod")));
+    // the same routes answer under the main API, where the app decides them
+    let (status, all, _) = call(&fx, "GET", "/api/v1/hybooru/api/requests?all=true", Some(fx.key.as_str()), None).await;
+    assert_eq!((status, all[0]["status"].clone()), (StatusCode::OK, json!("denied")));
+
+    // removing an account takes what it kept
+    lib.delete_user(&owner, bob.id).unwrap();
+    assert_eq!(go(&fx, "GET", &format!("/api/post/{cat}"), &guest, None).await.1["down"], 0);
+}

@@ -36,7 +36,7 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 
 /// Bumped whenever the table layout changes. Opening an older store creates
 /// any missing tables and rebuilds the derived ones.
-pub const SCHEMA_VERSION: u64 = 18;
+pub const SCHEMA_VERSION: u64 = 19;
 
 /// Names of the services every new store starts with.
 pub mod defaults {
@@ -176,7 +176,8 @@ impl Store {
     /// since 8). 9 added the pages table; 10 changed the page record (pages
     /// are recreated by the interface from its own copy), so 9 -> 10 drops it.
     /// 11 added the settings table. 18 added the account tables (users,
-    /// user_names, sessions, invites).
+    /// user_names, sessions, invites). 19 added what accounts keep
+    /// (user_data, post_scores, collections, sub_requests).
     fn upgrade(&self, from: u64) -> Result<()> {
         {
             let txn = self.db.begin_write()?;

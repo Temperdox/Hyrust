@@ -91,6 +91,16 @@ pub const SESSIONS: TableDefinition<[u8; 32], &[u8]> = TableDefinition::new("ses
 pub const INVITES: TableDefinition<&str, &[u8]> = TableDefinition::new("invites");
 /// Small JSON settings documents by name ("network", "cookies").
 pub const SETTINGS: TableDefinition<&str, &str> = TableDefinition::new("settings");
+/// What an account keeps for itself, by (account, kind): its profile, its
+/// avatar, its favourites and its votes. The library gives the kinds
+/// their meaning; here they are bytes.
+pub const USER_DATA: TableDefinition<(u32, &str), &[u8]> = TableDefinition::new("user_data");
+/// A file's votes over all accounts: (up, down).
+pub const POST_SCORES: TableDefinition<u32, (u32, u32)> = TableDefinition::new("post_scores");
+/// Accounts' collections of files, as JSON.
+pub const COLLECTIONS: TableDefinition<u64, &[u8]> = TableDefinition::new("collections");
+/// Accounts' requests for a subscription, as JSON.
+pub const SUB_REQUESTS: TableDefinition<u64, &[u8]> = TableDefinition::new("sub_requests");
 /// (tag service, bad tag) -> good tag: a sibling rule the service holds.
 pub const TAG_SIBLINGS: TableDefinition<(u16, u32), u32> = TableDefinition::new("tag_siblings");
 /// (tag service, child tag) -> postcard(Vec<u32>) parent tags the service holds.
@@ -130,6 +140,8 @@ pub const META_NEXT_DOWNLOADER_IMPORT_ID: &str = "next_downloader_import_id";
 pub const META_NEXT_SUBSCRIPTION_ID: &str = "next_subscription_id";
 pub const META_NEXT_NOTICE_ID: &str = "next_notice_id";
 pub const META_NEXT_USER_ID: &str = "next_user_id";
+pub const META_NEXT_COLLECTION_ID: &str = "next_collection_id";
+pub const META_NEXT_SUB_REQUEST_ID: &str = "next_sub_request_id";
 
 pub const INBOX_KEY: &str = "inbox";
 pub const FLAG_HAS_AUDIO: &str = "has_audio";
@@ -179,6 +191,10 @@ pub fn create_all(txn: &WriteTransaction) -> Result<()> {
     txn.open_table(USER_NAMES)?;
     txn.open_table(SESSIONS)?;
     txn.open_table(INVITES)?;
+    txn.open_table(USER_DATA)?;
+    txn.open_table(POST_SCORES)?;
+    txn.open_table(COLLECTIONS)?;
+    txn.open_table(SUB_REQUESTS)?;
     create_derived(txn)
 }
 

@@ -800,6 +800,50 @@ impl ReadTxn {
         }
     }
 
+    /// What an account keeps under `kind`.
+    pub fn user_data(&self, user: u32, kind: &str) -> Result<Option<Vec<u8>>> {
+        let t = self.txn.open_table(tables::USER_DATA)?;
+        Ok(t.get((user, kind))?.map(|g| g.value().to_vec()))
+    }
+
+    /// A file's votes: (up, down).
+    pub fn post_score(&self, file: u32) -> Result<(u32, u32)> {
+        let t = self.txn.open_table(tables::POST_SCORES)?;
+        Ok(t.get(file)?.map(|g| g.value()).unwrap_or((0, 0)))
+    }
+
+    pub fn collection(&self, id: u64) -> Result<Option<Vec<u8>>> {
+        let t = self.txn.open_table(tables::COLLECTIONS)?;
+        Ok(t.get(id)?.map(|g| g.value().to_vec()))
+    }
+
+    /// Every collection, oldest first.
+    pub fn collections(&self) -> Result<Vec<(u64, Vec<u8>)>> {
+        let t = self.txn.open_table(tables::COLLECTIONS)?;
+        let mut out = Vec::new();
+        for entry in t.iter()? {
+            let (k, v) = entry?;
+            out.push((k.value(), v.value().to_vec()));
+        }
+        Ok(out)
+    }
+
+    pub fn sub_request(&self, id: u64) -> Result<Option<Vec<u8>>> {
+        let t = self.txn.open_table(tables::SUB_REQUESTS)?;
+        Ok(t.get(id)?.map(|g| g.value().to_vec()))
+    }
+
+    /// Every subscription request, oldest first.
+    pub fn sub_requests(&self) -> Result<Vec<(u64, Vec<u8>)>> {
+        let t = self.txn.open_table(tables::SUB_REQUESTS)?;
+        let mut out = Vec::new();
+        for entry in t.iter()? {
+            let (k, v) = entry?;
+            out.push((k.value(), v.value().to_vec()));
+        }
+        Ok(out)
+    }
+
     /// A settings document by name, as JSON.
     pub fn setting(&self, name: &str) -> Result<Option<String>> {
         let t = self.txn.open_table(tables::SETTINGS)?;

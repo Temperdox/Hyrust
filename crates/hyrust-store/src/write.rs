@@ -673,6 +673,111 @@ impl WriteTxn {
         Ok(true)
     }
 
+    // What accounts keep
+
+    pub fn user_data(&self, user: u32, kind: &str) -> Result<Option<Vec<u8>>> {
+        let t = self.txn.open_table(tables::USER_DATA)?;
+        Ok(t.get((user, kind))?.map(|g| g.value().to_vec()))
+    }
+
+    /// Store what an account keeps under `kind`; `None` removes it.
+    pub fn put_user_data(&mut self, user: u32, kind: &str, bytes: Option<&[u8]>) -> Result<()> {
+        let mut t = self.txn.open_table(tables::USER_DATA)?;
+        match bytes {
+            Some(b) => t.insert((user, kind), b)?,
+            None => t.remove((user, kind))?,
+        };
+        Ok(())
+    }
+
+    /// Remove everything an account keeps, returning it by kind.
+    pub fn take_user_data(&mut self, user: u32) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut t = self.txn.open_table(tables::USER_DATA)?;
+        let mut out = Vec::new();
+        for entry in t.range((user, "")..(user + 1, ""))? {
+            let (k, v) = entry?;
+            out.push((k.value().1.to_string(), v.value().to_vec()));
+        }
+        for (kind, _) in &out {
+            t.remove((user, kind.as_str()))?;
+        }
+        Ok(out)
+    }
+
+    pub fn post_score(&self, file: u32) -> Result<(u32, u32)> {
+        let t = self.txn.open_table(tables::POST_SCORES)?;
+        Ok(t.get(file)?.map(|g| g.value()).unwrap_or((0, 0)))
+    }
+
+    /// Set a file's votes; (0, 0) removes the row.
+    pub fn put_post_score(&mut self, file: u32, score: (u32, u32)) -> Result<()> {
+        let mut t = self.txn.open_table(tables::POST_SCORES)?;
+        if score == (0, 0) {
+            t.remove(file)?;
+        } else {
+            t.insert(file, score)?;
+        }
+        Ok(())
+    }
+
+    pub fn allocate_collection_id(&mut self) -> Result<u64> {
+        self.allocate(tables::META_NEXT_COLLECTION_ID, 1)
+    }
+
+    pub fn collection(&self, id: u64) -> Result<Option<Vec<u8>>> {
+        let t = self.txn.open_table(tables::COLLECTIONS)?;
+        Ok(t.get(id)?.map(|g| g.value().to_vec()))
+    }
+
+    pub fn collections(&self) -> Result<Vec<(u64, Vec<u8>)>> {
+        let t = self.txn.open_table(tables::COLLECTIONS)?;
+        let mut out = Vec::new();
+        for entry in t.iter()? {
+            let (k, v) = entry?;
+            out.push((k.value(), v.value().to_vec()));
+        }
+        Ok(out)
+    }
+
+    /// Store a collection; `None` removes it.
+    pub fn put_collection(&mut self, id: u64, bytes: Option<&[u8]>) -> Result<()> {
+        let mut t = self.txn.open_table(tables::COLLECTIONS)?;
+        match bytes {
+            Some(b) => t.insert(id, b)?,
+            None => t.remove(id)?,
+        };
+        Ok(())
+    }
+
+    pub fn allocate_sub_request_id(&mut self) -> Result<u64> {
+        self.allocate(tables::META_NEXT_SUB_REQUEST_ID, 1)
+    }
+
+    pub fn sub_request(&self, id: u64) -> Result<Option<Vec<u8>>> {
+        let t = self.txn.open_table(tables::SUB_REQUESTS)?;
+        Ok(t.get(id)?.map(|g| g.value().to_vec()))
+    }
+
+    pub fn sub_requests(&self) -> Result<Vec<(u64, Vec<u8>)>> {
+        let t = self.txn.open_table(tables::SUB_REQUESTS)?;
+        let mut out = Vec::new();
+        for entry in t.iter()? {
+            let (k, v) = entry?;
+            out.push((k.value(), v.value().to_vec()));
+        }
+        Ok(out)
+    }
+
+    /// Store a subscription request; `None` removes it.
+    pub fn put_sub_request(&mut self, id: u64, bytes: Option<&[u8]>) -> Result<()> {
+        let mut t = self.txn.open_table(tables::SUB_REQUESTS)?;
+        match bytes {
+            Some(b) => t.insert(id, b)?,
+            None => t.remove(id)?,
+        };
+        Ok(())
+    }
+
     pub fn session(&self, token_hash: &[u8; 32]) -> Result<Option<SessionRecord>> {
         let t = self.txn.open_table(tables::SESSIONS)?;
         t.get(token_hash)?.map(|g| decode_json(g.value())).transpose()

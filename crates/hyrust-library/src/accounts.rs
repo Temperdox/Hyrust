@@ -199,6 +199,12 @@ impl Library {
             return Err(forbidden("only admins and the owner change account settings"));
         }
         s.session_days = s.session_days.clamp(1, 3650);
+        // Deciding requests is never for guests or the unverified.
+        if !s.request_role.at_least(Role::User) {
+            s.request_role = Role::User;
+        }
+        s.request_users.sort_unstable();
+        s.request_users.dedup();
         let json = serde_json::to_string(&s).map_err(|e| invalid(e.to_string()))?;
         let mut w = self.store.write()?;
         w.put_setting(SETTINGS_KEY, &json)?;
@@ -505,6 +511,7 @@ impl Library {
         }
         let mut w = self.store.write()?;
         w.delete_user(id)?;
+        crate::social::forget_user(&mut w, id)?;
         w.commit()?;
         self.emit(Change::AccountsChanged);
         Ok(())
@@ -537,6 +544,7 @@ impl Library {
         }
         let mut w = self.store.write()?;
         w.delete_user(id)?;
+        crate::social::forget_user(&mut w, id)?;
         w.commit()?;
         self.emit(Change::AccountsChanged);
         Ok(())

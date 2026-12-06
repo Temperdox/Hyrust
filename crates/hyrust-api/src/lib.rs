@@ -17,6 +17,7 @@ pub mod hybooru;
 pub mod hydrus;
 pub mod metrics;
 pub mod setup;
+pub mod social;
 pub mod tls;
 pub mod visibility;
 

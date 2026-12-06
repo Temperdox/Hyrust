@@ -193,6 +193,20 @@ moderator, admin and a single owner.
   code with PKCE; groups map to roles), trusted proxy headers from listed
   addresses, and a sync endpoint another service can push accounts to. No
   outside source can make an owner.
+- **What accounts keep** (for the booru): a profile (a few words, an avatar
+  told by its bytes to be a PNG, JPEG, WebP or GIF of at most 512 KB, a
+  tag blacklist and followed searches), favourites and up/down votes
+  (bitmaps per account; a post's score is kept beside them and changed in
+  the same transaction), collections (ordered lists of files, private until
+  made public) and requests for a subscription. Any signed-in account keeps
+  a profile, favourites and private collections; votes, public collections
+  and requests need a user or above. A request waits until someone the
+  account settings let decide accepts or denies it: a least role
+  (moderator unless changed) and any accounts named beside it. Removing an
+  account removes all of it and takes its votes out of the scores. The
+  booru's listing applies the caller's blacklist on the server and can be
+  narrowed to favourites, a collection or the feed of followed searches;
+  none of it shows a file the content rules hide.
 - **Content rules** hide files from callers by tag and scope (guests, users,
   non-admins, or particular keys). The hidden set is computed per request
   from cached tag bitmaps and subtracted from every search, listing, event

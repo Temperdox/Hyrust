@@ -902,12 +902,135 @@ pub struct AccountSettings {
     pub signup_invites: bool,
     /// How long a sign-in lasts.
     pub session_days: u32,
+    /// The least role that may accept or deny requests for a subscription.
+    pub request_role: Role,
+    /// Accounts that may as well, whatever their role (ids).
+    pub request_users: Vec<u32>,
 }
 
 impl Default for AccountSettings {
     fn default() -> Self {
-        Self { guest_browse: true, signup_open: false, signup_approval: true, signup_invites: true, session_days: 30 }
+        Self {
+            guest_browse: true,
+            signup_open: false,
+            signup_approval: true,
+            signup_invites: true,
+            session_days: 30,
+            request_role: Role::Moderator,
+            request_users: Vec::new(),
+        }
     }
+}
+
+/// What an account keeps about itself and its view of the booru.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct UserProfile {
+    /// A few words about oneself, shown on the user page.
+    pub bio: String,
+    /// Searches (one per line, the booru's syntax) whose posts this
+    /// account does not want to see.
+    pub blacklist: Vec<String>,
+    /// Searches this account follows: new posts they catch make its feed.
+    pub follows: Vec<String>,
+    /// When the feed was last looked at.
+    pub follows_seen_ms: u64,
+    pub has_avatar: bool,
+}
+
+/// A change to a profile: what is left out stays.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct ProfilePatch {
+    pub bio: Option<String>,
+    pub blacklist: Option<Vec<String>>,
+    pub follows: Option<Vec<String>>,
+    pub follows_seen_ms: Option<u64>,
+}
+
+/// An account's named list of files, in the order they were added.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct CollectionInfo {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    pub owner: u32,
+    pub owner_name: String,
+    pub name: String,
+    pub description: String,
+    /// Others may see it (only the files they may see themselves).
+    pub public: bool,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub created_ms: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub updated_ms: u64,
+    pub files: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct CollectionBody {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub public: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum SubRequestStatus {
+    #[default]
+    Pending,
+    Accepted,
+    Denied,
+}
+
+/// Someone's request that the library subscribe to something.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SubRequestInfo {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    pub user: u32,
+    pub user_name: String,
+    /// The site, as the person named it (a host or a site's name).
+    pub site: String,
+    /// What to subscribe to there: an artist, a tag, a search.
+    pub query: String,
+    pub note: String,
+    pub status: SubRequestStatus,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub created_ms: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub decided_ms: Option<u64>,
+    pub decided_by: Option<String>,
+    /// What the decider told the person, if anything.
+    pub reply: String,
+    /// The subscription made for it, when accepted with one.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub subscription: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct NewSubRequest {
+    pub site: String,
+    pub query: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct SubRequestDecision {
+    pub accept: bool,
+    pub reply: String,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub subscription: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1708,6 +1831,8 @@ pub enum Change {
     ContentRulesChanged,
     /// Accounts, invites or the sign-up settings changed.
     AccountsChanged,
+    /// A request for a subscription was made, decided or withdrawn.
+    RequestsChanged,
     /// Potential pairs, duplicate groups, alternates or false positives changed.
     DuplicatesChanged,
     /// A tag service's siblings or parents changed.
