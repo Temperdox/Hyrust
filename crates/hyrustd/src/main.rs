@@ -32,6 +32,16 @@ struct Args {
     /// holds it, and the way a container gets its first key.
     #[arg(long, value_name = "NAME", env = "HYRUST_CREATE_KEY")]
     create_key: Option<String>,
+    /// Like --create-key, but only when the library has no access key yet:
+    /// the desktop app's way of making sure a library it switches to can
+    /// be reached from other devices.
+    #[arg(long, value_name = "NAME")]
+    create_key_if_none: Option<String>,
+    /// With --no-auth, a page from another site may not use the API through
+    /// your browser. This lets one origin in (https://tools.example); repeat
+    /// for more. This computer's own pages are always let in.
+    #[arg(long, value_name = "ORIGIN")]
+    allow_origin: Vec<String>,
     /// Jobs (imports, downloads) run at the same time.
     #[arg(long, env = "HYRUST_JOB_WORKERS", default_value_t = 2)]
     job_workers: usize,
@@ -229,7 +239,8 @@ async fn main() -> Result<()> {
         Library::open(&args.root)
             .with_context(|| format!("opening library at {}", args.root.display()))?
     };
-    if let Some(name) = &args.create_key {
+    let first_key = args.create_key_if_none.as_ref().filter(|_| library.access_keys().map(|k| k.is_empty()).unwrap_or(false));
+    if let Some(name) = args.create_key.as_ref().or(first_key) {
         let key = library.create_access_key(
             name,
             &hyrust_core::Permission::ALL,
@@ -306,12 +317,15 @@ async fn main() -> Result<()> {
             },
             secure_cookies: args.tls || args.tls_cert.is_some() || args.tls_key.is_some(),
             desktop: args.control_stdin,
+            allowed_origins: args.allow_origin.clone(),
         },
         jobs,
         hydrus: hyrust_api::hydrus::HydrusState::new(),
         metrics: Default::default(),
         setup: Default::default(),
+        backup: Default::default(),
     });
+    let _backups = hyrust_api::backup::spawn_scheduler(Arc::clone(&state));
     let web_dir = match args.web_dir.clone() {
         Some(d) if d.join("index.html").is_file() => Some(d),
         Some(d) => bail!("{} does not contain index.html", d.display()),

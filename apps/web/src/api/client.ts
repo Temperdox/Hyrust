@@ -1,5 +1,9 @@
 // Typed client for /api/v1. The types are generated from hyrust-api-types.
 import type { AffectedResponse } from "./bindings/AffectedResponse";
+import type { BackupEntry } from "./bindings/BackupEntry";
+import type { BackupSettingsBody } from "./bindings/BackupSettingsBody";
+import type { BackupStatus } from "./bindings/BackupStatus";
+import type { RecoverScan } from "./bindings/RecoverScan";
 import type { MatchResponse } from "./bindings/MatchResponse";
 import type { AutocompleteHit } from "./bindings/AutocompleteHit";
 import type { CreateJobBody } from "./bindings/CreateJobBody";
@@ -534,5 +538,38 @@ export class Client {
   /** Switch to the library in a folder, making an empty one if it has none. */
   openLibrary(root: string) {
     return this.request<SetupTask>("POST", "/setup/open", { root });
+  }
+  /** The database backups in a folder, newest first. */
+  backupsIn(path: string) {
+    return this.request<BackupEntry[]>("GET", "/setup/backups", undefined, { path });
+  }
+  /** Make a library in `root` from a backup file, and switch to it. */
+  restoreBackup(backup: string, root: string) {
+    return this.request<SetupTask>("POST", "/setup/restore", { backup, root });
+  }
+  /** The library's files are in this folder now. */
+  setFilesLocation(filesRoot: string) {
+    return this.request<SetupTask>("POST", "/setup/files", { files_root: filesRoot });
+  }
+  backupStatus() {
+    return this.request<BackupStatus>("GET", "/backup");
+  }
+  saveBackupSettings(body: BackupSettingsBody) {
+    return this.request<BackupStatus>("PUT", "/backup", body);
+  }
+  runBackup() {
+    return this.request<BackupStatus>("POST", "/backup/run");
+  }
+  /** Compare the database with the files folder. */
+  recoverScan() {
+    return this.request<RecoverScan>("POST", "/recover/scan");
+  }
+  /** Queue a job that downloads lost files again from their urls. */
+  recoverMissing() {
+    return this.request<JobInfo>("POST", "/recover/missing");
+  }
+  /** Queue an import of files on disk the database does not know. */
+  recoverUnknown() {
+    return this.request<JobInfo>("POST", "/recover/unknown");
   }
 }

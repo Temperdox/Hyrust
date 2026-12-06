@@ -2043,6 +2043,8 @@ pub enum FolderKind {
     Hydrus,
     /// Holds a Hyrust library.
     Hyrust,
+    /// Holds backups of a Hyrust database.
+    Backup,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2077,6 +2079,8 @@ pub struct HydrusCheck {
     pub thumbs_dir: Option<String>,
     /// Why it cannot be imported as it stands.
     pub problem: Option<String>,
+    /// Something to check first that does not stop the import.
+    pub warning: Option<String>,
     /// Where a library "beside the Hydrus database" would go.
     pub beside_root: String,
 }
@@ -2097,4 +2101,82 @@ pub struct ImportHydrusBody {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct OpenLibraryBody {
     pub root: String,
+}
+
+/// `POST /setup/files`: the library's files are in this folder now (a drive
+/// whose letter changed, files moved). Thumbnails are looked for there too
+/// unless `thumbs_root` names another folder.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FilesLocationBody {
+    pub files_root: String,
+    #[serde(default)]
+    pub thumbs_root: Option<String>,
+}
+
+// Backups of the database, and putting a library back together.
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct BackupEntry {
+    /// The backup's file, in full.
+    pub path: String,
+    pub created_ms: u64,
+    pub size: u64,
+}
+
+/// `GET /backup`, and what `PUT /backup` and `POST /backup/run` answer.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct BackupStatus {
+    /// The backup folder; none: backups are off.
+    pub dir: Option<String>,
+    /// A new backup when the newest is older than this; 0: only by hand.
+    pub every_hours: u32,
+    /// How many are kept.
+    pub keep: u32,
+    /// Newest first. Empty when the folder cannot be read.
+    pub backups: Vec<BackupEntry>,
+    /// The folder is set but not there (a drive not plugged in).
+    pub dir_missing: bool,
+    /// A backup is being made now.
+    pub running: bool,
+    /// Why the last attempt failed, until one succeeds.
+    pub last_error: Option<String>,
+    /// The database's size, to judge the room backups need.
+    pub database_size: u64,
+}
+
+/// `PUT /backup`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct BackupSettingsBody {
+    /// Empty or absent turns backups off.
+    #[serde(default)]
+    pub dir: Option<String>,
+    pub every_hours: u32,
+    pub keep: u32,
+}
+
+/// `POST /setup/restore`: make a library at `root` from a backup file, then
+/// switch to it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct RestoreBody {
+    pub backup: String,
+    pub root: String,
+}
+
+/// `POST /recover/scan`: the database against the files folder.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct RecoverScan {
+    /// Files of the library looked for on disk.
+    pub checked: u64,
+    /// Of those, how many are gone.
+    pub missing: u64,
+    /// Of the missing, how many have a url to download them from again.
+    pub missing_with_urls: u64,
+    /// Files in the files folder the database does not know.
+    pub unknown: u64,
 }

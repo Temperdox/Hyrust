@@ -102,6 +102,48 @@ impl Caller {
     }
 }
 
+/// With sign-in off, every request is the owner's, so a page from some
+/// other site must not be able to make them through the owner's browser.
+/// A browser names the page a cross-site request comes from in `Origin`;
+/// requests without one (the app's own page loads, the CLI, scripts) pass.
+/// Let through: this computer's own pages (any port: the booru, a dev
+/// server), the address the request itself was sent to (also as a reverse
+/// proxy forwards it), browser extensions, and origins the owner allowed.
+fn foreign_origin(headers: &axum::http::HeaderMap, allowed: &[String]) -> bool {
+    let Some(origin) = headers.get(axum::http::header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let origin = origin.trim().trim_end_matches('/');
+    if allowed.iter().any(|a| a.trim().trim_end_matches('/').eq_ignore_ascii_case(origin)) {
+        return false;
+    }
+    let Some((scheme, rest)) = origin.split_once("://") else {
+        // "null": a sandboxed frame or a local file
+        return true;
+    };
+    if scheme.ends_with("-extension") {
+        return false;
+    }
+    let host_of = |authority: &str| -> String {
+        let a = authority.trim();
+        let host = if let Some(end) = a.strip_prefix('[').and_then(|r| r.find(']')) {
+            &a[1..=end]
+        } else {
+            a.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map(|(h, _)| h).unwrap_or(a)
+        };
+        host.to_ascii_lowercase()
+    };
+    let from = host_of(rest);
+    let loopback = from == "localhost" || from.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if loopback {
+        return false;
+    }
+    !["host", "x-forwarded-host"]
+        .iter()
+        .filter_map(|h| headers.get(*h).and_then(|v| v.to_str().ok()))
+        .any(|sent_to| host_of(sent_to) == from)
+}
+
 /// The credential: an access key or a session token (`hys_…`), from (in
 /// order) `Hyrust-Access-Key`, `Authorization: Bearer`, `?access_key=`, or
 /// the `hyrust_session` cookie.
@@ -149,6 +191,11 @@ pub async fn authenticate(
     let booru = path.contains("/hybooru/");
     let peer = req.extensions().get::<axum::extract::ConnectInfo<crate::tls::PeerAddr>>().map(|c| c.0.0);
     let caller = if state.config.no_auth {
+        if foreign_origin(req.headers(), &state.config.allowed_origins) {
+            return Err(ApiError::forbidden(
+                "this Hyrust takes no sign-in, so it only answers its own pages: a page from another site may not use it (hyrustd --allow-origin lets one in)",
+            ));
+        }
         Caller::local()
     } else if let Some(u) = crate::identity::proxy_user(&state, peer, req.headers()).await? {
         // A trusted reverse proxy has already signed this person in.

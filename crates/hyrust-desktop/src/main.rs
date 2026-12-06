@@ -116,6 +116,26 @@ fn library_missing(s: &Settings, data: &Path) -> bool {
     s.library != Settings::defaults(data).library && !s.library.join("hyrust.redb").is_file()
 }
 
+/// The library on another drive letter: an external drive plugged into a
+/// different port (or another computer) often comes up under a new letter.
+/// The same path is looked for on every other drive; found on exactly one,
+/// that is the library.
+fn relocated(library: &Path) -> Option<PathBuf> {
+    let text = library.to_str()?;
+    let (letter, rest) = (text.chars().next()?, text.get(1..)?);
+    if !letter.is_ascii_alphabetic() || !rest.starts_with(':') {
+        return None;
+    }
+    let mut found = ('A'..='Z')
+        .filter(|l| !l.eq_ignore_ascii_case(&letter))
+        .map(|l| PathBuf::from(format!("{l}{rest}")))
+        .filter(|p| p.join("hyrust.redb").is_file());
+    match (found.next(), found.next()) {
+        (Some(p), None) => Some(p),
+        _ => None,
+    }
+}
+
 /// Tell the user something the tray cannot show well.
 fn alert(text: &str) {
     #[cfg(windows)]
@@ -206,6 +226,11 @@ impl Daemon {
         } else if !key_file.exists() {
             // Reachable from other devices: make the first admin key once.
             cmd.args(["--create-key", "desktop"]);
+        } else {
+            // A library switched to (imported from Hydrus, new, restored)
+            // may have no key at all: make its first one, so it can be
+            // reached. A library that has keys is left as it is.
+            cmd.args(["--create-key-if-none", "desktop"]);
         }
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log);
         #[cfg(windows)]
@@ -220,15 +245,21 @@ impl Daemon {
         let up = Arc::new(Mutex::new(None));
         let switch = Arc::new(Mutex::new(None));
         let (seen, asked) = (Arc::clone(&up), Arc::clone(&switch));
+        let library = s.library.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
                 if let Some(u) = parse_state(&line) {
                     *seen.lock().expect("state lock") = Some(u);
                 } else if let Some(root) = parse_library(&line) {
                     *asked.lock().expect("switch lock") = Some(root);
-                } else if line.len() == 64 && line.bytes().all(|b| b.is_ascii_hexdigit()) && !key_file.exists() {
-                    // --create-key prints the new key once; keep it for the owner.
-                    let _ = std::fs::write(&key_file, format!("{line}\n"));
+                } else if line.len() == 64 && line.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    // A new key is printed once; keep it for the owner,
+                    // under the library it opens.
+                    use std::io::Write;
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&key_file) {
+                        let _ = writeln!(f, "# admin key for the library at {}", library.display());
+                        let _ = writeln!(f, "{line}");
+                    }
                 }
             }
             // stdout closed: the daemon has exited
@@ -426,6 +457,17 @@ fn main() -> Result<()> {
         use_local.set_enabled(false);
         Daemon::start(s, &data).map(Some)
     };
+    // A library whose drive came up under another letter is followed there.
+    let follow = |s: &mut Settings| -> Result<()> {
+        if library_missing(s, &data)
+            && let Some(found) = relocated(&s.library)
+        {
+            s.library = found;
+            save_settings(&data, s)?;
+        }
+        Ok(())
+    };
+    follow(&mut settings)?;
     let mut daemon = start(&settings)?;
     if daemon.is_none() {
         alert(&missing_text(&settings));
@@ -440,6 +482,7 @@ fn main() -> Result<()> {
             let Some(d) = daemon.as_mut() else {
                 // No daemon: the library's drive is missing.
                 if ev.id == toggle_hyrust.id() || ev.id == open_hyrust.id() {
+                    follow(&mut settings)?;
                     daemon = start(&settings)?;
                     if daemon.is_none() {
                         alert(&missing_text(&settings));

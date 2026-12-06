@@ -41,6 +41,8 @@ pub struct HydrusInfo {
     pub locations: Option<FileLocations>,
     /// Why this folder cannot be imported as it stands, in plain words.
     pub problem: Option<String>,
+    /// Something to check that does not stop the import.
+    pub warning: Option<String>,
 }
 
 /// Look at a Hydrus database folder.
@@ -51,7 +53,10 @@ pub fn inspect(db_dir: &Path) -> Result<HydrusInfo> {
             db_dir.display()
         )));
     }
-    let mut info = HydrusInfo { files: 0, running: db_dir.join("client_running").exists(), locations: None, problem: None };
+    // Hydrus leaves `client_running` behind when it crashes, so the file
+    // alone does not say it is open now; a write-ahead log with frames does.
+    let marker = db_dir.join("client_running").exists();
+    let mut info = HydrusInfo { files: 0, running: false, locations: None, problem: None, warning: None };
     let client = match Database::open(db_dir.join("client.db")) {
         Ok(db) => db,
         Err(SqliteError::WalPresent) => {
@@ -66,8 +71,11 @@ pub fn inspect(db_dir: &Path) -> Result<HydrusInfo> {
         Ok(l) => info.locations = Some(l),
         Err(e) => info.problem = Some(e.to_string()),
     }
-    if info.running && info.problem.is_none() {
-        info.problem = Some("Hydrus is still running. Close it, then try again.".into());
+    if marker {
+        info.warning = Some(
+            "Hydrus may be open, or it did not close cleanly last time. If it is open, close it before importing; if it is not, carry on."
+                .into(),
+        );
     }
     Ok(info)
 }

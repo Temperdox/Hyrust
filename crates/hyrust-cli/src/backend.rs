@@ -389,6 +389,9 @@ impl Backend for LocalBackend {
                     "subscription checks are queued by the daemon's scheduler"
                 ));
             }
+            hyrust_core::JobKind::RecoverFiles => {
+                return Err(anyhow!("file recovery is started from settings, with the daemon running"));
+            }
             hyrust_core::JobKind::Gallery => vec![String::new()],
             hyrust_core::JobKind::ImportUrls => body
                 .urls

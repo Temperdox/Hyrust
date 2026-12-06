@@ -8,6 +8,7 @@
 //! authentication disabled.
 
 pub mod accounts;
+pub mod backup;
 pub mod booru;
 pub mod identity;
 mod auth;
@@ -49,6 +50,9 @@ pub struct ApiConfig {
     /// Run by the desktop app (`--control-stdin`), which restarts the daemon
     /// on another library when told to.
     pub desktop: bool,
+    /// Origins of other sites' pages that may use the API when sign-in is
+    /// off (`--allow-origin`); see `auth::foreign_origin`.
+    pub allowed_origins: Vec<String>,
 }
 
 pub struct AppState {
@@ -63,6 +67,8 @@ pub struct AppState {
     pub metrics: Arc<metrics::Metrics>,
     /// The library import or switch in progress (`/setup`).
     pub setup: setup::SetupState,
+    /// Whether a backup is running and how the last one went (`/backup`).
+    pub backup: backup::BackupState,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -318,6 +324,7 @@ pub fn router(state: SharedState) -> Router {
         .nest("/hybooru", hybooru::router())
         .merge(accounts::router())
         .merge(setup::router())
+        .merge(backup::router())
         .merge(identity::router())
         .layer(middleware::from_fn_with_state(Arc::clone(&state), metrics::count_native))
         .layer(middleware::from_fn_with_state(

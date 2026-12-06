@@ -1096,7 +1096,7 @@ pub async fn rebuild_index(
 
 // Background jobs
 
-fn job_info(j: &hyrust_core::JobRecord) -> JobInfo {
+pub(crate) fn job_info(j: &hyrust_core::JobRecord) -> JobInfo {
     JobInfo::from(j)
 }
 
@@ -1159,6 +1159,9 @@ pub async fn jobs_create(
             }
             urls
         }
+        hyrust_core::JobKind::RecoverFiles => {
+            return Err(ApiError::bad_request("file recovery is started with POST /recover/missing"));
+        }
         hyrust_core::JobKind::ImportPaths => {
             if body.paths.is_empty() {
                 return Err(ApiError::bad_request("no paths"));
@@ -1187,6 +1190,7 @@ pub async fn jobs_create(
                 .unwrap_or_else(|| "urls".into()),
             hyrust_core::JobKind::ImportPaths => "paths".into(),
             hyrust_core::JobKind::Subscription => "subscription".into(),
+            hyrust_core::JobKind::RecoverFiles => "file recovery".into(),
             hyrust_core::JobKind::Gallery => format!(
                 "{}: {}",
                 body.params.gug.clone().unwrap_or_default(),

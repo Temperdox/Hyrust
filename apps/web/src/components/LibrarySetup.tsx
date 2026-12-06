@@ -1,13 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import type { BackupEntry } from "../api/bindings/BackupEntry";
 import type { FolderListing } from "../api/bindings/FolderListing";
+import type { RecoverScan } from "../api/bindings/RecoverScan";
 import type { HydrusCheck } from "../api/bindings/HydrusCheck";
 import type { SetupStatus } from "../api/bindings/SetupStatus";
 import type { SetupTask } from "../api/bindings/SetupTask";
 import { useClient } from "../api/context";
 
 /// What the library dialog opens on.
-export type SetupStep = "welcome" | "import" | "open";
+export type SetupStep = "welcome" | "import" | "open" | "restore" | "files";
+
+function size(bytes: number): string {
+  if (bytes >= 1 << 30) return `${(bytes / (1 << 30)).toFixed(1)} GB`;
+  if (bytes >= 1 << 20) return `${(bytes / (1 << 20)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function when(ms: number): string {
+  return new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
 
 /// Where the library lives, for the owner: the welcome screen on a new,
 /// empty library, a progress view while an import runs or the daemon
@@ -25,12 +37,14 @@ export function useSetup() {
       return t && (t.state === "running" || (t.state === "done" && t.restarting)) ? 1000 : 60_000;
     },
   });
-  // The daemon came back on another library: start the app afresh there.
+  // The daemon came back on another library, or with its files in another
+  // folder: start the app afresh there.
   const first = useRef<string | null>(null);
   useEffect(() => {
     if (!q.data) return;
-    if (first.current === null) first.current = q.data.root;
-    else if (q.data.root !== first.current) window.location.reload();
+    const now = `${q.data.root}\n${q.data.files_root}`;
+    if (first.current === null) first.current = now;
+    else if (now !== first.current) window.location.reload();
   }, [q.data]);
   return q;
 }
@@ -48,7 +62,10 @@ export function SetupGate() {
       {s.files_missing && (
         <div className="setup-banner" role="alert">
           The library's files folder is not there: <code>{s.files_root}</code>. If it is on an external drive, plug the drive in. Pictures and videos will
-          not open until it is back.
+          not open until it is back.{" "}
+          <button className="small" onClick={() => setStep("files")}>
+            the files are somewhere else…
+          </button>
         </div>
       )}
       {open && (
@@ -110,6 +127,10 @@ export function LibraryDialog({
     body = <ImportHydrus status={status} onBack={() => onStep("welcome")} onError={setError} onStarted={() => setStarted(true)} />;
   } else if (step === "open") {
     body = <OpenLibrary status={status} onBack={() => onStep("welcome")} onError={setError} onStarted={() => setStarted(true)} />;
+  } else if (step === "restore") {
+    body = <RestoreBackup status={status} onBack={() => onStep("welcome")} onError={setError} onStarted={() => setStarted(true)} />;
+  } else if (step === "files") {
+    body = <LocateFiles status={status} onBack={onClose} onError={setError} onStarted={() => setStarted(true)} />;
   } else {
     body = (
       <>
@@ -118,12 +139,16 @@ export function LibraryDialog({
         </p>
         <div className="setup-choices">
           <button className="setup-choice" onClick={() => onStep("import")}>
-            <strong>Import from Hydrus</strong>
-            <span>Bring in a Hydrus database, tags and all. Its files stay where they are, on another drive too.</span>
+            <strong>Move over from Hydrus</strong>
+            <span>Bring in a Hydrus database, tags, subscriptions and all. Hyrust takes over its files where they are, on another drive too.</span>
           </button>
           <button className="setup-choice" onClick={() => onStep("open")}>
             <strong>Open another library</strong>
             <span>Use a Hyrust library in another folder or on an external drive, or make a new one there.</span>
+          </button>
+          <button className="setup-choice" onClick={() => onStep("restore")}>
+            <strong>Restore from a backup</strong>
+            <span>Get a library back from a database backup Hyrust made, after losing a drive or the database.</span>
           </button>
           {status.needs_welcome && (
             <button
@@ -202,7 +227,7 @@ function ImportHydrus({ status, onBack, onError, onStarted }: StepProps) {
   return (
     <>
       <p className="muted">
-        Close Hydrus first. Then find the folder that holds <code>client.db</code> (Hydrus's <code>db</code> folder). Folders marked{" "}
+        Close Hydrus first, for good: Hyrust takes its place. Then find the folder that holds <code>client.db</code> (Hydrus's <code>db</code> folder). Folders marked{" "}
         <span className="folder-tag hydrus">Hydrus</span> are ones.
       </p>
       <FolderPicker onPick={setFolder} picked={folder} want="hydrus" compact={!!check && !check.problem} />
@@ -212,6 +237,7 @@ function ImportHydrus({ status, onBack, onError, onStarted }: StepProps) {
             <p className="error">{check.problem}</p>
           ) : (
             <>
+              {check.warning && <p className="setup-note">{check.warning}</p>}
               <p>
                 <strong>{check.files.toLocaleString()}</strong> files in this Hydrus database. Its files are in <code>{check.files_dir}</code>
                 {check.thumbs_dir !== check.files_dir && (
@@ -229,7 +255,7 @@ function ImportHydrus({ status, onBack, onError, onStarted }: StepProps) {
                   <span>
                     <strong>Beside the Hydrus database</strong> <code>{check.beside_root}</code>
                     <br />
-                    <span className="muted">Everything stays together on that drive and works on any computer it is plugged into.</span>
+                    <span className="muted">Everything stays together on that drive, and keeps working when the drive's letter changes or it is plugged into another computer.</span>
                   </span>
                 </label>
                 <label>
@@ -242,8 +268,9 @@ function ImportHydrus({ status, onBack, onError, onStarted }: StepProps) {
                 </label>
               </fieldset>
               <p className="setup-note">
-                After importing, Hyrust uses <code>{check.files_dir}</code> as its own files folder: keep it, even if you uninstall Hydrus. Hydrus's
-                database is only read and left as it was, so it stays a backup of your library as it is today.
+                After importing, Hyrust uses <code>{check.files_dir}</code> as its own files folder: keep it, even when you uninstall Hydrus. Do not
+                run Hydrus on it again, as the two would not know of each other's changes. Subscriptions carry on in Hyrust as they were (paused ones
+                stay paused). Hydrus's database is only read and left as it was, so it stays a copy of your library as it is today.
               </p>
             </>
           )}
@@ -315,6 +342,140 @@ function OpenLibrary({ status, onBack, onError, onStarted }: StepProps) {
   );
 }
 
+/// Choose a backup and the folder for the library made from it.
+function RestoreBackup({ status, onBack, onError, onStarted }: StepProps) {
+  const client = useClient();
+  const setup = useSetup();
+  const [folder, setFolder] = useState("");
+  const [backups, setBackups] = useState<BackupEntry[]>([]);
+  const [chosen, setChosen] = useState("");
+  const [root, setRoot] = useState(status.root + "-restored");
+  const [starting, setStarting] = useState(false);
+
+  useEffect(() => {
+    setBackups([]);
+    setChosen("");
+    if (!folder) return;
+    let gone = false;
+    client
+      .backupsIn(folder)
+      .then((b) => {
+        if (gone) return;
+        setBackups(b);
+        setChosen(b[0]?.path ?? "");
+      })
+      .catch((e: Error) => !gone && onError(e.message));
+    return () => {
+      gone = true;
+    };
+  }, [client, folder, onError]);
+
+  return (
+    <>
+      <p className="muted">
+        Find the folder Hyrust keeps its database backups in (marked <span className="folder-tag backup">backups</span>). The backup holds the tags, urls
+        and everything else Hyrust knows; the pictures and videos themselves are used where they were, when they are still there.
+      </p>
+      <FolderPicker
+        onPick={(p) => {
+          setFolder(p);
+          onError(null);
+        }}
+        picked={folder}
+        want="backup"
+        compact={backups.length > 0}
+      />
+      {folder && backups.length === 0 && <p className="muted">No backups in this folder.</p>}
+      {backups.length > 0 && (
+        <div className="setup-check">
+          <label className="setup-field">
+            <span>backup</span>
+            <select value={chosen} onChange={(e) => setChosen(e.target.value)}>
+              {backups.map((b) => (
+                <option key={b.path} value={b.path}>
+                  {when(b.created_ms)} ({size(b.size)})
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="setup-field">
+            <span>new library folder</span>
+            <input value={root} onChange={(e) => setRoot(e.target.value)} spellCheck={false} />
+          </label>
+          <p className="setup-note">
+            A backup is never restored over a library: it goes into a new folder, and the library in use now is left as it is. Afterwards, Settings &gt;
+            library can find files that are missing and download them again.
+          </p>
+        </div>
+      )}
+      <div className="dialog-actions">
+        <button onClick={onBack}>back</button>
+        <span className="spacer" />
+        <button
+          className="primary"
+          disabled={!chosen || !root.trim() || starting}
+          onClick={() => {
+            setStarting(true);
+            onError(null);
+            client
+              .restoreBackup(chosen, root.trim())
+              .then(() => setup.refetch())
+              .then(onStarted)
+              .catch((e: Error) => onError(e.message))
+              .finally(() => setStarting(false));
+          }}
+        >
+          {starting ? "restoring…" : "restore"}
+        </button>
+      </div>
+    </>
+  );
+}
+
+/// Point the library at the folder its files are in now.
+function LocateFiles({ status, onBack, onError, onStarted }: StepProps) {
+  const client = useClient();
+  const setup = useSetup();
+  const [folder, setFolder] = useState("");
+  const [starting, setStarting] = useState(false);
+  return (
+    <>
+      <p className="muted">
+        The library looks for its files in <code>{status.files_root}</code>. If they were moved, choose the folder that holds <code>f00</code> to{" "}
+        <code>fff</code> now. If they are lost, choose an empty folder: Hyrust can then download again the files it has urls for.
+      </p>
+      <FolderPicker
+        onPick={(p) => {
+          setFolder(p);
+          onError(null);
+        }}
+        picked={folder}
+        want="folder"
+      />
+      <div className="dialog-actions">
+        <button onClick={onBack}>cancel</button>
+        <span className="spacer" />
+        <button
+          className="primary"
+          disabled={!folder || folder === status.files_root || starting}
+          onClick={() => {
+            setStarting(true);
+            onError(null);
+            client
+              .setFilesLocation(folder)
+              .then(() => setup.refetch())
+              .then(onStarted)
+              .catch((e: Error) => onError(e.message))
+              .finally(() => setStarting(false));
+          }}
+        >
+          use this folder
+        </button>
+      </div>
+    </>
+  );
+}
+
 /// Browse the daemon's folders. A click opens a folder; the folder shown is
 /// the one picked.
 function FolderPicker({
@@ -325,7 +486,7 @@ function FolderPicker({
 }: {
   picked: string;
   onPick: (path: string, kind: FolderListing["kind"]) => void;
-  want: "hydrus" | "hyrust";
+  want: "hydrus" | "hyrust" | "backup" | "folder";
   /** Smaller once the folder is found, to leave room for what follows. */
   compact?: boolean;
 }) {
@@ -365,7 +526,7 @@ function FolderPicker({
           <li key={f.path}>
             <button className={"folder" + (f.kind === want ? " wanted" : "")} onClick={() => setPath(f.path)}>
               <span className="folder-name">{f.name}</span>
-              {f.kind !== "folder" && <span className={"folder-tag " + f.kind}>{f.kind === "hydrus" ? "Hydrus" : "Hyrust"}</span>}
+              {f.kind !== "folder" && <span className={"folder-tag " + f.kind}>{f.kind === "hydrus" ? "Hydrus" : f.kind === "hyrust" ? "Hyrust" : "backups"}</span>}
             </button>
           </li>
         ))}
@@ -383,7 +544,7 @@ function TaskView({ task, desktop, onBack, onClose }: { task: SetupTask; desktop
       {task.state === "running" && (
         <>
           <p>
-            <span className="spinner" aria-hidden /> Importing into <code>{task.root}</code>… This can take a while for a big library; keep this window open.
+            <span className="spinner" aria-hidden /> Working on <code>{task.root}</code>… This can take a while for a big library; keep this window open.
           </p>
           {last && <p className="muted mono">{last}</p>}
         </>
@@ -402,7 +563,7 @@ function TaskView({ task, desktop, onBack, onClose }: { task: SetupTask; desktop
           {task.report.length > 0 && (
             <details open={task.report.some((l) => l.hydrus !== l.hyrust)}>
               <summary>
-                Imported. {task.report.every((l) => l.hydrus === l.hyrust) ? "All counts match Hydrus." : "Some counts differ from Hydrus (see below)."}
+                Done. {task.report.every((l) => l.hydrus === l.hyrust) ? "All counts match Hydrus." : "Some counts differ from Hydrus (see below)."}
               </summary>
               <table className="setup-report">
                 <thead>
@@ -480,11 +641,171 @@ export function LibraryCard() {
         )}
       </dl>
       <div className="dialog-actions">
-        <button onClick={() => setStep("import")}>import from Hydrus…</button>
+        <button onClick={() => setStep("import")}>move over from Hydrus…</button>
         <button onClick={() => setStep("open")}>open another library…</button>
+        <button onClick={() => setStep("restore")}>restore from a backup…</button>
+        <button onClick={() => setStep("files")}>files are in another folder…</button>
       </div>
       {!s.desktop && <p className="muted small-note">After switching, restart hyrustd with the new library's folder as --root.</p>}
       {step && <LibraryDialog status={s} step={step} onStep={setStep} onClose={() => setStep(null)} />}
+      <BackupSettings />
+      <Repair filesMissing={s.files_missing} />
     </section>
+  );
+}
+
+/// Settings > library > backups: where the database is copied to, how
+/// often, how many are kept.
+function BackupSettings() {
+  const client = useClient();
+  const q = useQuery({ queryKey: ["backup"], queryFn: () => client.backupStatus(), retry: false, refetchInterval: 60_000 });
+  const [dir, setDir] = useState<string | null>(null);
+  const [every, setEvery] = useState<number | null>(null);
+  const [keep, setKeep] = useState<number | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [busy, setBusy] = useState<"" | "save" | "run">("");
+  const [error, setError] = useState<string | null>(null);
+  const b = q.data;
+  if (q.isError || !b) return null;
+  const d = dir ?? b.dir ?? "";
+  const e = every ?? b.every_hours;
+  const k = keep ?? b.keep;
+  const changed = d !== (b.dir ?? "") || e !== b.every_hours || k !== b.keep;
+  const act = (what: "save" | "run", call: () => Promise<unknown>) => {
+    setBusy(what);
+    setError(null);
+    call()
+      .then(() => {
+        setDir(null);
+        setEvery(null);
+        setKeep(null);
+        return q.refetch();
+      })
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setBusy(""));
+  };
+  return (
+    <div className="setup-sub">
+      <h4>database backups</h4>
+      <p className="muted small-note">
+        Copies of the database (tags, urls, ratings, subscriptions: everything but the pictures and videos themselves), kept in a folder of your choice.
+        Put it on another drive than the library. With a backup, a lost database is restored, and lost files are downloaded again from their urls.
+      </p>
+      <label className="setup-field">
+        <span>backup folder</span>
+        <input value={d} onChange={(ev) => setDir(ev.target.value)} placeholder="none: backups are off" spellCheck={false} aria-label="backup folder" />
+        <button className="small" onClick={() => setPicking(!picking)}>
+          {picking ? "done" : "browse…"}
+        </button>
+      </label>
+      {picking && <FolderPicker picked={d} onPick={(p) => setDir(p)} want="backup" compact />}
+      <div className="setup-row">
+        <label className="setup-field">
+          <span>back up every</span>
+          <input type="number" min={0} value={e} onChange={(ev) => setEvery(Math.max(0, Number(ev.target.value) || 0))} aria-label="hours between backups" />
+          <span>hours{e === 0 ? " (only by hand)" : ""}</span>
+        </label>
+        <label className="setup-field">
+          <span>keep the newest</span>
+          <input type="number" min={1} value={k} onChange={(ev) => setKeep(Math.max(1, Number(ev.target.value) || 1))} aria-label="backups kept" />
+        </label>
+      </div>
+      {b.dir_missing && <p className="error">The backup folder is not there. If it is on an external drive, plug the drive in.</p>}
+      {b.last_error && <p className="error">The last backup failed: {b.last_error}</p>}
+      {error && <p className="error">{error}</p>}
+      <div className="dialog-actions">
+        <button className="primary" disabled={!changed || busy !== ""} onClick={() => act("save", () => client.saveBackupSettings({ dir: d.trim() || null, every_hours: e, keep: k }))}>
+          save
+        </button>
+        <button disabled={!b.dir || changed || busy !== "" || b.running} onClick={() => act("run", () => client.runBackup())}>
+          {busy === "run" || b.running ? "backing up…" : "back up now"}
+        </button>
+        <span className="muted small-note">the database is {size(b.database_size)}</span>
+      </div>
+      {b.backups.length > 0 && (
+        <ul className="backup-list" aria-label="backups">
+          {b.backups.map((x) => (
+            <li key={x.path}>
+              <span>{when(x.created_ms)}</span> <span className="muted">{size(x.size)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/// Settings > library > repair: the database against the files folder.
+function Repair({ filesMissing }: { filesMissing: boolean }) {
+  const client = useClient();
+  const [scan, setScan] = useState<RecoverScan | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const run = (call: () => Promise<string | null>) => {
+    setBusy(true);
+    setError(null);
+    call()
+      .then(setSaid)
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setBusy(false));
+  };
+  const lost = scan ? scan.missing - scan.missing_with_urls : 0;
+  return (
+    <div className="setup-sub">
+      <h4>repair</h4>
+      <p className="muted small-note">
+        Check that every file the library knows is on disk, and that every file on disk is in the library. Lost files are downloaded again from the urls
+        recorded for them, at the sites' usual pace; only a download that is exactly the lost file is kept.
+      </p>
+      <div className="dialog-actions">
+        <button
+          disabled={busy || filesMissing}
+          onClick={() =>
+            run(() =>
+              client.recoverScan().then((s) => {
+                setScan(s);
+                return null;
+              }),
+            )
+          }
+        >
+          {busy ? "working…" : "check files"}
+        </button>
+        {filesMissing && <span className="muted small-note">the files folder has to be there first</span>}
+      </div>
+      {scan && (
+        <div className="setup-check">
+          <p>
+            {scan.checked.toLocaleString()} files checked: <strong>{scan.missing.toLocaleString()}</strong> missing from disk,{" "}
+            <strong>{scan.unknown.toLocaleString()}</strong> on disk the library does not know.
+          </p>
+          {scan.missing > 0 && (
+            <p>
+              {scan.missing_with_urls.toLocaleString()} of the missing files have a url to download them from again
+              {lost > 0 && `; ${lost.toLocaleString()} have none and can only come back from a copy of the file`}.
+            </p>
+          )}
+          <div className="dialog-actions">
+            {scan.missing_with_urls > 0 && (
+              <button
+                className="primary"
+                disabled={busy}
+                onClick={() => run(() => client.recoverMissing().then((j) => `Queued: ${j.name}. It runs with the other downloads; its progress is under downloads.`))}
+              >
+                download {scan.missing_with_urls.toLocaleString()} lost files again
+              </button>
+            )}
+            {scan.unknown > 0 && (
+              <button disabled={busy} onClick={() => run(() => client.recoverUnknown().then((j) => `Queued: ${j.name}. They arrive in the inbox.`))}>
+                bring in {scan.unknown.toLocaleString()} files found on disk
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {said && <p className="muted">{said}</p>}
+      {error && <p className="error">{error}</p>}
+    </div>
   );
 }

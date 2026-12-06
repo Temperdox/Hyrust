@@ -320,15 +320,19 @@ library use `/setup`:
   or a Hyrust library (`hyrust.redb`). The browser's own file picker cannot
   name a folder on the daemon's machine, and the daemon may be a NAS.
 - **A look at a Hydrus folder** (`/setup/hydrus`), reading `client.db` only:
-  how many local files, whether Hydrus is running (a `client_running` file or
-  a write-ahead log with frames), and where the media is.
+  how many local files, whether Hydrus is running, and where the media is.
+  A write-ahead log with frames stops the import; a `client_running` file
+  alone is only a warning, because Hydrus leaves it behind when it crashes.
   `client_files_subfolders` (newer Hydrus) or `client_files_locations`
   (older) say where each `fNN`/`tNN` prefix lives, relative to the database
   folder when inside it. Files or thumbnails spread over several folders are
   refused with the Hydrus menu item that gathers them.
 - **The import** (`/setup/import-hydrus`) makes a new library at the chosen
   root: `hyrust.toml` points `files_root` and `thumbs_root` at Hydrus's
-  folders, then `hyrust-migrate` fills the store, subscriptions paused. It
+  folders, then `hyrust-migrate` fills the store. The import is a move away
+  from Hydrus, not a way to run both: subscriptions carry on as they were
+  there (paused ones stay paused), and Hydrus is not meant to be run on
+  those files again. It
   runs on its own thread; progress lines and the counts report are polled.
   A failed import takes back the files it made, so the folder can be tried
   again. The target is always a folder without a library: never the open
@@ -337,6 +341,63 @@ library use `/setup`:
   app the daemon prints `library <path>`; the app saves it in `desktop.toml`
   and restarts the daemon there, and the web app reloads when `/setup`
   reports the new root. A server's owner restarts `hyrustd --root` by hand.
+- **Paths that survive a move.** A files folder on the library's own drive
+  is written to `hyrust.toml` relative to the library (`../client_files`),
+  so a drive that comes up under another letter, or on another computer,
+  still works. The desktop app looks for a missing library at the same path
+  on the other drive letters and follows it when exactly one has it.
+  `/setup/files` points the library at another files folder (files moved,
+  or an empty folder after a loss).
+- **Settings that are not the library's.** `hyrust.toml` also holds the
+  daemon's tables (`[network]`); saving the library's keys rewrites only
+  those keys and keeps the rest.
+- **A first key.** When the desktop app is set to be reachable from other
+  devices, a library it switches to may have no access key; it starts the
+  daemon with `--create-key-if-none`, and the key is added to
+  `admin-key.txt` under the library's path.
+
+### Backups and recovery
+
+The database is the part of a library that cannot be made again, so it is
+copied to a folder of the owner's choice (`[backup]` in `hyrust.toml`:
+`dir`, `every_hours`, `keep`). The media is not copied: it is large, and
+what the database knows of each file (its hash and the urls it came from)
+is enough to get most of it back.
+
+- **Making one.** redb locks its file, and on Windows a lock keeps every
+  other handle from reading it, so the store opens the database through a
+  backend it shares with redb (`hyrust-store/src/backend.rs`) and reads the
+  file through that, holding a write transaction so no commit lands in the
+  middle. The copy is a database as a power cut would leave it, which redb
+  recovers on open. It is written as `hyrust-backup-<date>-<time>.redb`
+  (UTC) with the library's settings beside it, files folders in full, and
+  all but the newest `keep` are removed. The daemon checks every five
+  minutes and makes one when the newest is older than `every_hours`; a
+  failure is a notice, once.
+- **Restoring** (`/setup/restore`) makes a library in a new folder from a
+  backup, never over an existing library, then switches to it. The files
+  folders the backup names are used when they are still there.
+- **Lost files** (`/recover/scan`, `/recover/missing`): the scan reads the
+  256 file folders once and lists the files of my files and the trash that
+  are not on disk. A `recover_files` job takes one file per item and tries
+  its urls, a file's own address before a post page (whose parser names the
+  file), through the same fetcher and pacing as any download. Only bytes
+  whose SHA-256 is the file's own are written back, so a site that now
+  serves a re-encoded picture never puts a near copy in the file's place.
+  Files without a url are counted and left.
+- **Files the database does not know** (`/recover/unknown`), as after
+  restoring a backup older than they are: an ordinary path import where
+  they lie.
+
+### Requests from other sites' pages
+
+The API answers any origin (extensions and tools call it), which is safe
+while every request needs a key. With `--no-auth` (the desktop default, on
+loopback) each request is the owner's, so a page on another site could use
+the API through the owner's browser. In that mode a request that names an
+`Origin` is refused unless the origin is this computer (any port), the
+address the request was sent to (`Host`, or `X-Forwarded-Host` behind a
+proxy), a browser extension, or one given with `--allow-origin`.
 
 The desktop app never starts a library away from the default folder that
 has no `hyrust.redb` (an external drive not plugged in): `--init` would make
@@ -582,6 +643,11 @@ daemon, through the same `Backend` trait as local mode.
 | GET `/setup`; POST `/setup/welcomed` | manage database, owner or admin | Where the library and its files are, whether the welcome screen is due, an import's progress |
 | GET `/setup/folders?path=`, `/setup/hydrus?path=` | manage database, owner or admin | Browse the daemon's folders; look at a Hydrus database before importing |
 | POST `/setup/import-hydrus` `{db_dir, root}`; POST `/setup/open` `{root}` | manage database, owner or admin | Import a Hydrus database into a new library using its media in place; switch to (or make) a library |
+| GET `/setup/backups?path=`; POST `/setup/restore` `{backup, root}` | manage database, owner or admin | The backups in a folder; make a library in a new folder from one and switch to it |
+| POST `/setup/files` `{files_root, thumbs_root?}` | manage database, owner or admin | The library's files are in another folder now |
+| GET, PUT `/backup` `{dir, every_hours, keep}`; POST `/backup/run` | manage database, owner or admin | Backup folder, interval and count, the backups there; make one now |
+| POST `/recover/scan` | manage database + import | Count files missing from disk and files on disk the database does not know |
+| POST `/recover/missing`; POST `/recover/unknown` | manage database + import | Queue a job that downloads lost files again from their urls; queue an import of the unknown files |
 | GET, POST `/jobs`; GET, DELETE `/jobs/{id}`; GET `/jobs/{id}/items`, `/jobs/{id}/log`; POST `/jobs/{id}/pause`, `/resume`, `/cancel` | import and delete files | Background jobs (url, path and gallery imports) |
 | GET `/downloaders`; POST `/downloaders/import` `{json}` | import and delete files / manage database | Downloader definitions; import Hydrus downloader objects |
 | GET, POST `/subscriptions`; GET, PUT, DELETE `/subscriptions/{id}`; POST `/subscriptions/{id}/run`, `/pause`, `/resume` | import and delete files | Subscriptions |

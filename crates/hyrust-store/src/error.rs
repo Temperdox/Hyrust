@@ -21,6 +21,8 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error("bitmap encoding failed: {0}")]
     Bitmap(#[from] std::io::Error),
+    #[error("{0}")]
+    File(String),
     #[error("a store already exists at {0}")]
     AlreadyExists(PathBuf),
     #[error("store schema version {found} is newer than this build supports ({supported})")]

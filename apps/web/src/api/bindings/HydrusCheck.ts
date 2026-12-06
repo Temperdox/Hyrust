@@ -10,6 +10,10 @@ export type HydrusCheck = { path: string, files: number, running: boolean, files
  */
 problem: string | null, 
 /**
+ * Something to check first that does not stop the import.
+ */
+warning: string | null, 
+/**
  * Where a library "beside the Hydrus database" would go.
  */
 beside_root: string, };

@@ -64,6 +64,7 @@ fn fixture(no_auth: bool) -> Fixture {
                 hydrus: hyrust_api::hydrus::HydrusState::new(),
                 metrics: Default::default(),
                 setup: Default::default(),
+                backup: Default::default(),
             }
         }),
         key,
@@ -2123,4 +2124,164 @@ async fn a_hydrus_database_is_imported_into_a_new_library() {
     assert_eq!(status, StatusCode::OK, "{json}");
     assert_eq!(json["state"], "done");
     assert!(Library::db_path(&other).is_file());
+}
+
+#[tokio::test]
+async fn backups_are_made_listed_and_restored() {
+    let fx = fixture(false);
+    let key = Some(fx.key.as_str());
+    let enc = |p: &std::path::Path| url::form_urlencoded::byte_serialize(p.display().to_string().as_bytes()).collect::<String>();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("backups");
+
+    let (st, _, _) = call(&fx, "GET", "/api/v1/backup", Some(&fx.read_only_key), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, j, _) = call(&fx, "GET", "/api/v1/backup", key, None).await;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert!(j["dir"].is_null() && j["database_size"].as_u64().unwrap() > 0, "{j}");
+    let (st, _, _) = call(&fx, "POST", "/api/v1/backup/run", key, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "no folder yet");
+
+    // Never inside the library.
+    let own = fx.state.library.root().display().to_string();
+    let (st, _, _) = call(&fx, "PUT", "/api/v1/backup", key, Some(serde_json::json!({ "dir": own, "every_hours": 24, "keep": 3 }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let body = serde_json::json!({ "dir": dir.display().to_string(), "every_hours": 12, "keep": 3 });
+    let (st, j, _) = call(&fx, "PUT", "/api/v1/backup", key, Some(body)).await;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!((j["every_hours"].as_u64(), j["keep"].as_u64()), (Some(12), Some(3)));
+    assert_eq!(j["dir_missing"], false);
+
+    let (st, j, _) = call(&fx, "POST", "/api/v1/backup/run", key, None).await;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j["backups"].as_array().unwrap().len(), 1);
+    assert!(j["last_error"].is_null());
+    let file = j["backups"][0]["path"].as_str().unwrap().to_string();
+
+    // The folder shows as a backup folder, and lists what it holds.
+    let (_, j, _) = call(&fx, "GET", &format!("/api/v1/setup/folders?path={}", enc(tmp.path())), key, None).await;
+    assert_eq!(j["folders"][0]["kind"], "backup", "{j}");
+    let (st, j, _) = call(&fx, "GET", &format!("/api/v1/setup/backups?path={}", enc(&dir)), key, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(j[0]["path"], file);
+
+    // Restore into a new folder; never over a library.
+    let (st, _, _) = call(&fx, "POST", "/api/v1/setup/restore", key, Some(serde_json::json!({ "backup": file, "root": own }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let root = tmp.path().join("restored");
+    let (st, j, _) = call(&fx, "POST", "/api/v1/setup/restore", key, Some(serde_json::json!({ "backup": file, "root": root.display().to_string() }))).await;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j["state"], "done");
+    let lib = Library::open(&root).unwrap();
+    assert_eq!(lib.store.read().unwrap().file_count().unwrap(), 2);
+    assert_eq!(lib.layout().files_root(), fx.state.library.layout().files_root());
+}
+
+#[tokio::test]
+async fn lost_files_are_downloaded_again_and_unknown_ones_brought_in() {
+    use axum::routing::get;
+    let fx = fixture(false);
+    let key = Some(fx.key.as_str());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new()
+                .route("/right.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], png(300, 200, 3)) }))
+                .route("/changed.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], png(300, 200, 9)) })),
+        )
+        .await
+        .unwrap()
+    });
+    let lib = Arc::clone(&fx.state.library);
+    let wait = |id: u64| {
+        let fx = &fx;
+        async move {
+            for _ in 0..200 {
+                let (_, j, _) = call(fx, "GET", &format!("/api/v1/jobs/{id}"), Some(&fx.key), None).await;
+                if j["state"] != "queued" && j["state"] != "running" {
+                    return j;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            panic!("job {id} never finished");
+        }
+    };
+
+    let (st, j, _) = call(&fx, "POST", "/api/v1/recover/scan", key, None).await;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!((j["checked"].as_u64(), j["missing"].as_u64(), j["unknown"].as_u64()), (Some(2), Some(0), Some(0)));
+    let (st, _, _) = call(&fx, "POST", "/api/v1/recover/missing", key, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "nothing is lost");
+
+    // Both files go missing. The first is still served at one of its
+    // urls; the second's url now serves another picture.
+    let mut paths = Vec::new();
+    for (id, urls) in [(1u32, vec![format!("http://{addr}/changed.png"), format!("http://{addr}/right.png")]), (2, vec![format!("http://{addr}/changed.png")])] {
+        let (st, j, _) = call(&fx, "POST", &format!("/api/v1/files/{id}/urls"), key, Some(serde_json::json!({ "add": urls }))).await;
+        assert_eq!(st, StatusCode::OK, "{j}");
+        let (hash, mime, _, _) = lib.recover_target(hyrust_core::FileId::new(id)).unwrap().unwrap();
+        let p = lib.layout().file_path(&hash, mime);
+        std::fs::remove_file(&p).unwrap();
+        paths.push(p);
+    }
+    let (_, j, _) = call(&fx, "POST", "/api/v1/recover/scan", key, None).await;
+    assert_eq!((j["missing"].as_u64(), j["missing_with_urls"].as_u64()), (Some(2), Some(2)), "{j}");
+
+    let (st, j, _) = call(&fx, "POST", "/api/v1/recover/missing", key, None).await;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!((j["kind"].as_str(), j["total"].as_u64()), (Some("recover_files"), Some(2)));
+    let job = wait(j["id"].as_u64().unwrap()).await;
+    assert_eq!((job["done"].as_u64(), job["failed"].as_u64()), (Some(1), Some(1)), "{job}");
+    assert!(paths[0].is_file(), "the file is back");
+    assert!(!paths[1].exists(), "other bytes are never kept in a file's place");
+    assert_eq!(lib.store.read().unwrap().file_count().unwrap(), 2, "nothing new was imported");
+
+    // A file in the files folder the database has never seen.
+    let bytes = png(50, 40, 11);
+    // Its name (hash and type) as another library would store it.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let other = Library::init(elsewhere.path()).unwrap();
+    let rec = other.import_bytes(bytes.clone(), None, &ImportOptions::default()).unwrap();
+    let (hash, mime, _, _) = other.recover_target(hyrust_core::FileId::new(rec.id)).unwrap().unwrap();
+    let stray = lib.layout().file_path(&hash, mime);
+    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    std::fs::write(&stray, &bytes).unwrap();
+    let (_, j, _) = call(&fx, "POST", "/api/v1/recover/scan", key, None).await;
+    assert_eq!(j["unknown"], 1, "{j}");
+    let (st, j, _) = call(&fx, "POST", "/api/v1/recover/unknown", key, None).await;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    let job = wait(j["id"].as_u64().unwrap()).await;
+    assert_eq!(job["failed"], 0, "{job}");
+    assert_eq!(lib.store.read().unwrap().file_count().unwrap(), 3);
+    assert!(stray.is_file(), "imported where it lies");
+    let (_, j, _) = call(&fx, "POST", "/api/v1/recover/scan", key, None).await;
+    assert_eq!(j["unknown"], 0, "{j}");
+}
+
+#[tokio::test]
+async fn without_sign_in_other_sites_pages_are_refused() {
+    let fx = fixture(true);
+    let get = |headers: Vec<(&'static str, &'static str)>| {
+        let fx = &fx;
+        async move {
+            let h: Vec<(&str, String)> = headers.into_iter().map(|(k, v)| (k, v.to_string())).collect();
+            call_with(fx, "GET", "/api/v1/setup", &h, None).await.0
+        }
+    };
+    assert_eq!(get(vec![]).await, StatusCode::OK, "the app's own requests name no origin");
+    assert_eq!(get(vec![("origin", "http://127.0.0.1:5173")]).await, StatusCode::OK);
+    assert_eq!(get(vec![("origin", "http://localhost:8787")]).await, StatusCode::OK);
+    assert_eq!(get(vec![("origin", "http://[::1]:8787")]).await, StatusCode::OK);
+    assert_eq!(get(vec![("origin", "chrome-extension://abcdefgh")]).await, StatusCode::OK);
+    assert_eq!(get(vec![("origin", "http://nas.lan:8787"), ("host", "nas.lan:8787")]).await, StatusCode::OK, "its own address");
+    assert_eq!(get(vec![("origin", "https://hyrust.example"), ("host", "127.0.0.1:8787"), ("x-forwarded-host", "hyrust.example")]).await, StatusCode::OK, "behind a proxy");
+    assert_eq!(get(vec![("origin", "https://evil.example"), ("host", "127.0.0.1:8787")]).await, StatusCode::FORBIDDEN);
+    assert_eq!(get(vec![("origin", "http://localhost.evil.example"), ("host", "127.0.0.1:8787")]).await, StatusCode::FORBIDDEN);
+    assert_eq!(get(vec![("origin", "null")]).await, StatusCode::FORBIDDEN);
+    // With keys, the key is the proof; origins are not looked at.
+    let keyed = fixture(false);
+    let (st, _, _) = call_with(&keyed, "GET", "/api/v1/setup", &[("origin", "https://evil.example".into()), ("Hyrust-Access-Key", keyed.key.clone())], None).await;
+    assert_eq!(st, StatusCode::OK);
 }

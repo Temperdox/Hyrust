@@ -65,15 +65,17 @@ then asks for keys and accounts (the first admin key is written to
 
 **Coming from Hydrus?** The first time Hyrust opens, it asks how to start:
 
-1. Close Hydrus.
-2. Choose **Import from Hydrus**, then browse to Hydrus's database folder,
+1. Close Hydrus, for good: Hyrust takes its place rather than running
+   beside it.
+2. Choose **Move over from Hydrus**, then browse to Hydrus's database folder,
    the one holding `client.db` (on an external drive too; Hydrus folders
    are marked).
 3. Choose where Hyrust keeps its own library: **beside the Hydrus
    database** (everything stays together on that drive) or **on this
    computer**.
 4. Press **import**. Tags, inbox, ratings, notes, urls, duplicates,
-   downloaders and subscriptions (paused) come along, and the counts are
+   downloaders and subscriptions (as they were; paused ones stay paused)
+   come along, and the counts are
    checked against Hydrus. Hyrust then restarts on the new library.
 
 Your files are not copied: Hyrust uses Hydrus's media folder where it is,
@@ -82,7 +84,22 @@ uninstall Hydrus. Hydrus's database is only read and stays as it was, a
 backup of the library as it was on the day you switched. If the library is on a
 drive that is not plugged in when Hyrust starts, it says so and waits
 rather than starting an empty library. **Settings > library** shows where
-everything is, and imports or opens another library later.
+everything is, and imports or opens another library later. A drive that
+comes up under another letter is found again by itself.
+
+**Back up the database.** In **Settings > library**, choose a backup folder
+(on another drive than the library), how often and how many to keep. A
+backup holds everything Hyrust knows (tags, urls, ratings, subscriptions),
+not the pictures and videos. With one:
+
+- **The database is lost:** choose **Restore from a backup** on the welcome
+  screen or in Settings. Your files are used where they are.
+- **Files are lost:** **Settings > library > repair > check files** counts
+  what is missing and downloads it again from the urls recorded for each
+  file, at the sites' usual pace. Only a download that is exactly the lost
+  file is kept; files without a url cannot come back this way.
+- **The backup is older than some files:** the same check finds files on
+  disk the database does not know and brings them in.
 
 **On a server**, use `hyrust-<version>-linux-x64-server.tar.gz` (static
 binaries, no tray) or the container below. Nothing starts by itself:

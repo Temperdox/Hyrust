@@ -50,6 +50,7 @@ fn daemon() -> (tempfile::TempDir, String, String, String) {
                 hydrus: hyrust_api::hydrus::HydrusState::new(),
                 metrics: Default::default(),
                 setup: Default::default(),
+                backup: Default::default(),
             });
             hyrust_api::serve(state, addr, None, None).await.unwrap();
         });

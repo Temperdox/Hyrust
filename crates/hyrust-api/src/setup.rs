@@ -19,11 +19,12 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use hyrust_api_types::{
-    FolderEntry, FolderKind, FolderListing, HydrusCheck, ImportHydrusBody, OpenLibraryBody, SetupReportLine,
-    SetupStatus, SetupTask, SetupTaskState,
+    BackupEntry, FilesLocationBody, FolderEntry, FolderKind, FolderListing, HydrusCheck, ImportHydrusBody, OpenLibraryBody,
+    RestoreBody, SetupReportLine, SetupStatus, SetupTask, SetupTaskState,
 };
 use hyrust_core::{Permission, Role};
-use hyrust_library::{Library, LibraryConfig};
+use hyrust_library::config::portable;
+use hyrust_library::{Library, LibraryConfig, backup};
 use serde::Deserialize;
 
 use crate::{ApiError, ApiResult, Caller, SharedState};
@@ -42,9 +43,12 @@ pub fn router() -> Router<SharedState> {
         .route("/setup/hydrus", get(hydrus))
         .route("/setup/import-hydrus", post(import_hydrus))
         .route("/setup/open", post(open))
+        .route("/setup/backups", get(backups))
+        .route("/setup/restore", post(restore))
+        .route("/setup/files", post(files_location))
 }
 
-fn owner(caller: &Caller) -> ApiResult<()> {
+pub(crate) fn owner(caller: &Caller) -> ApiResult<()> {
     caller.require(Permission::ManageDatabase)?;
     if matches!(caller.role, Role::Owner | Role::Admin) {
         Ok(())
@@ -66,6 +70,8 @@ fn kind_of(dir: &Path) -> FolderKind {
         FolderKind::Hydrus
     } else if has_library(dir) {
         FolderKind::Hyrust
+    } else if backup::is_backup_dir(dir) {
+        FolderKind::Backup
     } else {
         FolderKind::Folder
     }
@@ -198,6 +204,7 @@ fn check(dir: &Path) -> Result<HydrusCheck, String> {
             let l = info.locations.as_ref()?;
             (!l.files.is_dir()).then(|| format!("Hydrus's files folder {} is not there.", l.files.display()))
         }),
+        warning: info.warning,
         beside_root: shown(&free_root(dir.join("hyrust"))),
     })
 }
@@ -311,9 +318,16 @@ async fn import_hydrus(
             std::fs::create_dir_all(&root).map_err(|e| format!("cannot make {}: {e}", root.display()))?;
             // Use Hydrus's media folders in place: nothing is copied, and
             // new imports land beside Hydrus's files.
-            LibraryConfig { files_root: Some(files.clone()), thumbs_root: Some(thumbs), welcomed: true, ffmpeg: None }
-                .save(&root)
-                .map_err(|e| e.to_string())?;
+            // Written relative to the library when they share a drive, so
+            // both keep working when the drive's letter changes.
+            LibraryConfig {
+                files_root: Some(portable(&root, &files)),
+                thumbs_root: Some(portable(&root, &thumbs)),
+                welcomed: true,
+                ..Default::default()
+            }
+            .save(&root)
+            .map_err(|e| e.to_string())?;
             let lib = Library::init(&root).map_err(|e| e.to_string())?;
             p.log(format!("new library at {}", root.display()));
             let opts = hyrust_migrate::Options {
@@ -324,8 +338,9 @@ async fn import_hydrus(
                 update: false,
                 downloaders: true,
                 subscriptions: true,
-                // Imported paused: nothing downloads until the owner resumes.
-                subscriptions_active: false,
+                // This replaces Hydrus: subscriptions carry on as they
+                // were there (paused ones stay paused).
+                subscriptions_active: true,
             };
             let report = hyrust_migrate::migrate(&lib.store, &opts, &mut |line| p.log(line)).map_err(|e| e.to_string())?;
             Ok(report)
@@ -390,6 +405,95 @@ async fn open(
             t.error = Some(e.clone());
         });
         return Err(ApiError::bad_request(e));
+    }
+    switch_to(&state, &progress, &root);
+    Ok(Json(progress.0.lock().expect("setup lock").clone().expect("just started")))
+}
+
+/// `GET /setup/backups?path=`: the backups in a folder, newest first.
+async fn backups(Extension(caller): Extension<Caller>, Query(q): Query<PathQuery>) -> ApiResult<Json<Vec<BackupEntry>>> {
+    owner(&caller)?;
+    let dir = PathBuf::from(q.path.trim());
+    let list = tokio::task::spawn_blocking(move || backup::list(&dir))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(
+        list.into_iter()
+            .map(|b| BackupEntry { path: shown(&b.path), created_ms: b.created_s * 1000, size: b.size })
+            .collect(),
+    ))
+}
+
+/// Make a library at `root` from a backup, then switch to it.
+async fn restore(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<RestoreBody>,
+) -> ApiResult<Json<SetupTask>> {
+    owner(&caller)?;
+    let root = new_root(&body.root)?;
+    if has_library(&root) {
+        return Err(ApiError::bad_request(format!(
+            "{} already holds a Hyrust library; choose another folder (a backup is never restored over a library)",
+            root.display()
+        )));
+    }
+    let file = PathBuf::from(body.backup.trim());
+    let progress = Progress(Arc::clone(&state.setup.task));
+    progress.start(&root)?;
+    let r = root.clone();
+    let made = tokio::task::spawn_blocking(move || backup::restore(&file, &r).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Err(e) = made {
+        progress.update(|t| {
+            t.state = SetupTaskState::Failed;
+            t.error = Some(e.clone());
+        });
+        return Err(ApiError::bad_request(e));
+    }
+    switch_to(&state, &progress, &root);
+    Ok(Json(progress.0.lock().expect("setup lock").clone().expect("just started")))
+}
+
+/// The library's files are in another folder now (a drive whose letter
+/// changed, files moved, or a new empty folder after a loss). Saved in the
+/// library's settings; the daemon restarts to use it.
+async fn files_location(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<FilesLocationBody>,
+) -> ApiResult<Json<SetupTask>> {
+    owner(&caller)?;
+    let files = PathBuf::from(body.files_root.trim());
+    let thumbs = body.thumbs_root.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(PathBuf::from).unwrap_or_else(|| files.clone());
+    for d in [&files, &thumbs] {
+        if !d.is_absolute() {
+            return Err(ApiError::bad_request("give a full path for the files folder"));
+        }
+        if !d.is_dir() {
+            return Err(ApiError::bad_request(format!("{} is not a folder", d.display())));
+        }
+    }
+    let root = state.library.root().to_path_buf();
+    let progress = Progress(Arc::clone(&state.setup.task));
+    progress.start(&root)?;
+    let r = root.clone();
+    let saved = tokio::task::spawn_blocking(move || {
+        let c = LibraryConfig { files_root: Some(portable(&r, &files)), thumbs_root: Some(portable(&r, &thumbs)), ..LibraryConfig::load(&r)? };
+        c.save(&r)?;
+        // The f00..fff and t00..tff folders, for a folder that starts empty.
+        c.layout(&r).create_dirs()?;
+        Ok::<(), hyrust_library::LibraryError>(())
+    })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Err(e) = saved {
+        progress.update(|t| {
+            t.state = SetupTaskState::Failed;
+            t.error = Some(e.to_string());
+        });
+        return Err(ApiError::bad_request(e.to_string()));
     }
     switch_to(&state, &progress, &root);
     Ok(Json(progress.0.lock().expect("setup lock").clone().expect("just started")))

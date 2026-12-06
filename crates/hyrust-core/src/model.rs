@@ -505,6 +505,10 @@ pub enum JobKind {
     Gallery,
     /// One check of one subscription query, scheduled by the daemon.
     Subscription,
+    /// Download again files the library knows whose file is gone from
+    /// disk, from the urls recorded for them. One item per file
+    /// (`file:<id>`); only bytes with the file's own hash are kept.
+    RecoverFiles,
 }
 
 /// One queued unit of work. `params` is the kind-specific JSON options

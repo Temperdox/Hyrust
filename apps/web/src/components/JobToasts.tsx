@@ -88,6 +88,8 @@ function kindLabel(j: JobInfo): string {
       return "download";
     case "import_paths":
       return "import";
+    case "recover_files":
+      return "file recovery";
   }
 }
 
@@ -95,7 +97,8 @@ function kindLabel(j: JobInfo): string {
 /// failed bad. "new" is files, not items: a gallery page is an item too.
 function outcome(j: JobInfo): string {
   const parts: string[] = [];
-  parts.push(j.files > 0 ? `<good>${j.files} new</good>` : `<muted>nothing new</muted>`);
+  if (j.kind === "recover_files") parts.push(j.done > 0 ? `<good>${j.done} recovered</good>` : `<muted>none recovered</muted>`);
+  else parts.push(j.files > 0 ? `<good>${j.files} new</good>` : `<muted>nothing new</muted>`);
   if (j.skipped) parts.push(`<warn>${j.skipped} skipped</warn>`);
   if (j.failed) parts.push(`<bad>${j.failed} failed</bad>`);
   const pages = j.done - j.files;

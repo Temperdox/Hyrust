@@ -584,6 +584,7 @@ impl Runner {
             }
             let outcome = match job.kind {
                 JobKind::ImportPaths => self.import_path(&item.source, &ctx).await,
+                JobKind::RecoverFiles => self.recover_file(&item.source, &ctx).await,
                 JobKind::ImportUrls | JobKind::Gallery | JobKind::Subscription => {
                     let lib = Arc::clone(&self.lib);
                     let payload = blocking(move || lib.job_item_payload(id, i)).await?;
@@ -705,6 +706,7 @@ impl Runner {
             JobKind::Gallery => "gallery download",
             JobKind::ImportUrls => "download",
             JobKind::ImportPaths => "import",
+            JobKind::RecoverFiles => "file recovery",
         };
         let (word, kind) = match rec.state {
             JobState::Done if rec.failed > 0 && rec.files == 0 => ("<bad>completed with failures</bad>", NoticeKind::Danger),
@@ -1185,6 +1187,95 @@ impl Runner {
         let p = PathBuf::from(path);
         let result = blocking(move || lib.import_path(&p, &opts)).await?;
         Ok(classify(result))
+    }
+
+    /// Download a lost file again. Its urls are tried in turn, a file's own
+    /// address before a post page (whose parser names the file); the first
+    /// download whose SHA-256 is the file's own is written back. A site
+    /// that now serves other bytes under the url is passed over, so the
+    /// library never gains a near copy in place of the file it had.
+    async fn recover_file(&self, source: &str, ctx: &Arc<JobContext>) -> ItemOutcome {
+        let id = source
+            .strip_prefix("file:")
+            .and_then(|n| n.parse::<u32>().ok())
+            .map(FileId::new)
+            .ok_or("not a file to recover")?;
+        let lib = Arc::clone(&self.lib);
+        let Some((hash, mime, there, urls)) = blocking(move || lib.recover_target(id)).await? else {
+            return Ok((JobItemStatus::Skipped, "no longer in the library".into(), None));
+        };
+        if there {
+            return Ok((JobItemStatus::Skipped, "the file is there".into(), Some(id)));
+        }
+        if urls.is_empty() {
+            return Err("no url is recorded for this file".into());
+        }
+        // Each url as the addresses to download, a file's own first.
+        enum Try {
+            File(String),
+            Page { fetch_url: String, parser_key: String, headers: Vec<(String, String)> },
+        }
+        let mut tries: Vec<Try> = Vec::new();
+        {
+            let set = self.downloaders.read().expect("downloader lock poisoned");
+            for u in &urls {
+                match set.plan(u) {
+                    Ok(Plan::Parse { class, fetch_url, parser }) if !class.is_gallery() => tries.push(Try::Page {
+                        fetch_url,
+                        parser_key: parser.key.clone(),
+                        headers: class.header_overrides.clone(),
+                    }),
+                    Ok(Plan::Parse { .. }) | Err(_) => {}
+                    Ok(_) => tries.insert(0, Try::File(u.clone())),
+                }
+            }
+        }
+        let mut tried = 0usize;
+        let mut last_error: Option<String> = None;
+        for t in tries {
+            let file_urls: Vec<String> = match t {
+                Try::File(u) => vec![u],
+                Try::Page { fetch_url, parser_key, headers } => {
+                    let fetched = match self.fetcher.get_for(ctx.route.as_deref(), &fetch_url, &headers, &ctx.contexts).await {
+                        Ok(f) => f,
+                        Err(e) => {
+                            last_error = Some(e.to_string());
+                            continue;
+                        }
+                    };
+                    let text = String::from_utf8_lossy(&fetched.bytes).into_owned();
+                    let set = self.downloaders.read().expect("downloader lock poisoned");
+                    match set.parser_by_key(&parser_key).map(|p| set.parse(p, &fetch_url, &text)) {
+                        Some(Ok(posts)) => posts.iter().flat_map(|p| PostData::from_post(p).file_urls).collect(),
+                        _ => Vec::new(),
+                    }
+                }
+            };
+            for file_url in file_urls {
+                let headers: Vec<(String, String)> = {
+                    let set = self.downloaders.read().expect("downloader lock poisoned");
+                    set.url_class_for(&file_url).map(|c| c.header_overrides.clone()).unwrap_or_default()
+                };
+                tried += 1;
+                let fetched = match self.fetcher.get_for(ctx.route.as_deref(), &file_url, &headers, &ctx.contexts).await {
+                    Ok(f) => f,
+                    Err(e) => {
+                        last_error = Some(e.to_string());
+                        continue;
+                    }
+                };
+                let lib = Arc::clone(&self.lib);
+                let bytes = fetched.bytes;
+                if blocking(move || lib.put_back(&hash, mime, &bytes)).await? {
+                    return Ok((JobItemStatus::Done, "recovered".into(), Some(id)));
+                }
+            }
+        }
+        Err(match last_error {
+            Some(e) if tried <= 1 => e,
+            _ => format!("none of its {} urls serves this file any more", urls.len()),
+        }
+        .into())
     }
 
     async fn log(&self, id: u64, level: LogLevel, text: String) {

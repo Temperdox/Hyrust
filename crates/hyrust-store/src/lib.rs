@@ -14,6 +14,7 @@
 //! redb gives a single writer and any number of concurrent readers, so imports
 //! never block searches.
 
+mod backend;
 mod error;
 mod meta_index;
 mod read;
@@ -48,6 +49,16 @@ pub mod defaults {
 pub struct Store {
     db: Database,
     path: PathBuf,
+    /// The file redb has open (and locked), for `copy_to`.
+    file: backend::SharedFile,
+}
+
+/// Open a database file through a backend the store keeps a handle on.
+fn open_db(path: &Path, create: bool) -> Result<(Database, backend::SharedFile)> {
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(create).truncate(false).open(path).map_err(|e| StoreError::File(format!("{}: {e}", path.display())))?;
+    let shared = backend::SharedFile(std::sync::Arc::new(redb::backends::FileBackend::new(file)));
+    let db = Database::builder().create_with_backend(shared.clone())?;
+    Ok((db, shared))
 }
 
 impl Store {
@@ -57,10 +68,11 @@ impl Store {
         if path.exists() {
             return Err(StoreError::AlreadyExists(path.to_path_buf()));
         }
-        let db = Database::create(path)?;
+        let (db, file) = open_db(path, true)?;
         let store = Store {
             db,
             path: path.to_path_buf(),
+            file,
         };
         store.init_schema()?;
         Ok(store)
@@ -69,10 +81,11 @@ impl Store {
     /// Open an existing store, upgrading its schema if it is older.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let db = Database::open(path)?;
+        let (db, file) = open_db(path, false)?;
         let store = Store {
             db,
             path: path.to_path_buf(),
+            file,
         };
         let version = store
             .read()?
@@ -100,6 +113,29 @@ impl Store {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Copy the database file to `dest` as it stands between two writes:
+    /// no write can commit while the copy is made. Returns its size. The
+    /// copy opens like a database after a power cut, which redb is built
+    /// to recover from.
+    pub fn copy_to(&self, dest: &Path) -> Result<u64> {
+        use redb::StorageBackend;
+        use std::io::Write;
+        let _hold = self.db.begin_write()?;
+        let io = |e: &dyn std::fmt::Display| StoreError::File(format!("copying the database to {}: {e}", dest.display()));
+        let len = self.file.len().map_err(|e| io(&e))?;
+        let mut out = std::fs::File::create(dest).map_err(|e| io(&e))?;
+        let mut buf = vec![0u8; 4 << 20];
+        let mut at = 0u64;
+        while at < len {
+            let n = buf.len().min((len - at) as usize);
+            self.file.read(at, &mut buf[..n]).map_err(|e| io(&e))?;
+            out.write_all(&buf[..n]).map_err(|e| io(&e))?;
+            at += n as u64;
+        }
+        out.sync_all().map_err(|e| io(&e))?;
+        Ok(len)
     }
 
     pub fn read(&self) -> Result<ReadTxn> {

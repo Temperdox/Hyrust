@@ -12,6 +12,7 @@ pub mod accounts;
 pub mod identity;
 pub mod activity;
 pub mod arrange;
+pub mod backup;
 pub mod config;
 mod detail;
 mod duplicates;
@@ -23,6 +24,7 @@ pub mod network;
 pub mod notices;
 mod ops;
 mod pages;
+pub mod recover;
 mod rules;
 mod search;
 mod subscriptions;
@@ -50,7 +52,7 @@ pub use hyrust_api_types::{
     LibraryStats, MimeCount, SearchRequest, SearchResult, ServiceInfo, SortField,
 };
 
-pub use config::LibraryConfig;
+pub use config::{BackupConfig, LibraryConfig};
 pub use events::EventBus;
 pub use hyrust_api_types::{Change, ChangedField, LibraryActivity, LibraryEvent, PageInfo, Place};
 pub use import::ImportOptions;
