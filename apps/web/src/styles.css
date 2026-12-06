@@ -5107,8 +5107,8 @@ button.folder.wanted .folder-name {
   display: inline-flex;
   align-items: center;
   height: 26px;
-  min-width: 260px;
-  max-width: min(460px, 40vw);
+  /* a set width: the words inside changing does not resize it */
+  width: clamp(280px, 36vw, 620px);
   padding: 0 14px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
