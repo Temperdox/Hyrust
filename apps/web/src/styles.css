@@ -526,12 +526,14 @@ body,
 
 .tabs {
   display: flex;
-  align-items: center;
+  /* as tall as the title's box beside it, and so is every tab */
+  align-self: stretch;
+  align-items: stretch;
   gap: 6px;
   overflow-x: auto;
   min-width: 0;
   /* room for the boxes' own edges inside the scrolling strip */
-  padding: 2px;
+  padding: 0 2px;
 }
 
 .tab {
