@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryBody } from "../api/bindings/QueryBody";
@@ -952,13 +953,13 @@ function CollectionSettings({
         </label>
         <label>
           site
-          <select value={gug} onChange={(e) => setGug(e.target.value)}>
+          <Select value={gug} onChange={(e) => setGug(e.target.value)}>
             {options.map((g) => (
               <option key={g} value={g}>
                 {g}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <label>
           network route
@@ -966,13 +967,13 @@ function CollectionSettings({
         </label>
         <label>
           check timing
-          <select value={period} onChange={(e) => setPeriod(Number(e.target.value))}>
+          <Select value={period} onChange={(e) => setPeriod(Number(e.target.value))}>
             {PERIODS.map(([secs, text]) => (
               <option key={secs} value={secs}>
                 {text}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <label>
           files on the first check (0 = all)
@@ -1085,13 +1086,13 @@ function NewCollection({
         </label>
         <label>
           site
-          <select value={gug} onChange={(e) => setGug(e.target.value)}>
+          <Select value={gug} onChange={(e) => setGug(e.target.value)}>
             {gugs.map((g) => (
               <option key={g} value={g}>
                 {g}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <label>
           network route

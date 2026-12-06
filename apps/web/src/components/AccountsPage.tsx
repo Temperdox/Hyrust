@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AccountSettings } from "../api/bindings/AccountSettings";
@@ -162,13 +163,13 @@ function UserRow({
         </span>
         <span className="spacer" />
         {manage && local ? (
-          <select className="role-select" value={u.role} onChange={(e) => run(() => client.updateUser(u.id, { role: e.target.value as Role }), `${u.name} is now ${e.target.value}`)}>
+          <Select className="role-select" value={u.role} onChange={(e) => run(() => client.updateUser(u.id, { role: e.target.value as Role }), `${u.name} is now ${e.target.value}`)}>
             {roles.map((r) => (
               <option key={r} value={r}>
                 {r}
               </option>
             ))}
-          </select>
+          </Select>
         ) : (
           <span className={"chip" + (u.role === "owner" ? " warn" : "")} title={local ? "" : "this role comes from another service"}>
             {u.role}
@@ -297,13 +298,13 @@ function NewAccount({ myRole, onCreate }: { myRole: Role; onCreate: (name: strin
       </label>
       <label>
         role
-        <select value={role} onChange={(e) => setRole(e.target.value as Role)}>
+        <Select value={role} onChange={(e) => setRole(e.target.value as Role)}>
           {roles.map((r) => (
             <option key={r} value={r}>
               {r}
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       <button
         className="primary"

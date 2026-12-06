@@ -1,3 +1,5 @@
+import ListInput from "./ListInput";
+import Select from "./Select";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AccessKeyInfo } from "../api/bindings/AccessKeyInfo";
@@ -132,13 +134,13 @@ export default function KeysPage({ active, onStatus }: { active: boolean; onStat
           </label>
           <label>
             role
-            <select value={role} onChange={(e) => setRole(e.target.value as Role)}>
+            <Select value={role} onChange={(e) => setRole(e.target.value as Role)}>
               {ROLES.map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.label}: {r.detail}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           <div className="keys-presets">
             {PRESETS.map((p) => (
@@ -234,7 +236,7 @@ function KeyRow({
         <code className="mono">{info.key_prefix}…</code>
         <span className="muted small-note">created {new Date(Number(info.created_ms)).toLocaleDateString()}</span>
         <span className="spacer" />
-        <select
+        <Select
           className="role-select"
           value={info.role}
           onChange={(e) => onRole(e.target.value as Role)}
@@ -245,7 +247,7 @@ function KeyRow({
               {r.label}
             </option>
           ))}
-        </select>
+        </Select>
         {confirming ? (
           <>
             <button className="small danger" onClick={onRevoke}>
@@ -336,24 +338,11 @@ function ContentRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
           </div>
           <label>
             hide files tagged (comma separated)
-            <input
-              value={r.tags.join(", ")}
-              placeholder="e.g. female, rating:explicit"
-              spellCheck={false}
-              onChange={(e) =>
-                update(i, {
-                  tags: e.target.value
-                    .split(",")
-                    .map((t) => t.trim())
-                    .filter((t, k, a) => t.length > 0 && a.indexOf(t) === k),
-                })
-              }
-              onBlur={() => update(i, { tags: r.tags.map((t) => t.trim()).filter(Boolean) })}
-            />
+            <ListInput value={r.tags} placeholder="e.g. female, rating:explicit" onChange={(tags) => update(i, { tags })} />
           </label>
           <label>
             applies to
-            <select
+            <Select
               value={r.scope.kind}
               onChange={(e) => update(i, { scope: scopeOf(e.target.value as RuleScope["kind"], r.scope.kind === "keys" ? r.scope.prefixes : []) })}
             >
@@ -362,7 +351,7 @@ function ContentRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
                   {s.label}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           {r.scope.kind === "keys" && (
             <div className="rule-keys">
@@ -492,41 +481,15 @@ function TaggingRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
           </div>
           <label>
             do not tag files from these sites (comma separated)
-            <input
-              value={r.sites.join(", ")}
-              placeholder="e.g. e621.net, danbooru.donmai.us"
-              spellCheck={false}
-              onChange={(e) =>
-                update(i, {
-                  sites: e.target.value
-                    .split(",")
-                    .map((t) => t.trim())
-                    .filter((t, k, a) => t.length > 0 && a.indexOf(t) === k),
-                })
-              }
-              onBlur={() => update(i, { sites: r.sites.map((t) => t.trim()).filter(Boolean) })}
-            />
+            <ListInput value={r.sites} placeholder="e.g. e621.net, danbooru.donmai.us" onChange={(sites) => update(i, { sites })} />
           </label>
           <label>
             or files tagged (comma separated)
-            <input
-              value={r.tags.join(", ")}
-              placeholder="e.g. tagged by hand"
-              spellCheck={false}
-              onChange={(e) =>
-                update(i, {
-                  tags: e.target.value
-                    .split(",")
-                    .map((t) => t.trim())
-                    .filter((t, k, a) => t.length > 0 && a.indexOf(t) === k),
-                })
-              }
-              onBlur={() => update(i, { tags: r.tags.map((t) => t.trim()).filter(Boolean) })}
-            />
+            <ListInput value={r.tags} placeholder="e.g. tagged by hand" onChange={(tags) => update(i, { tags })} />
           </label>
           <label>
             applies to
-            <select
+            <Select
               value={r.scope.kind}
               onChange={(e) => update(i, { scope: scopeOf(e.target.value as RuleScope["kind"], r.scope.kind === "keys" ? r.scope.prefixes : []) })}
             >
@@ -535,7 +498,7 @@ function TaggingRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
                   {s.label}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           {r.scope.kind === "keys" && (
             <div className="rule-keys">
@@ -573,14 +536,14 @@ function TaggingRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
             >
               remove tags already on these files…
             </button>
-            <select value={from} onChange={(e) => setFrom(e.target.value)} title="which tags to remove from the files this rule names">
+            <Select value={from} onChange={(e) => setFrom(e.target.value)} title="which tags to remove from the files this rule names">
               <option value="">tags an AI key applied</option>
               {tagServices.map((x) => (
                 <option key={x.id} value={String(x.id)}>
                   every tag in "{x.name}"
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
         </div>
       ))}

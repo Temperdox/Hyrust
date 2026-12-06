@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useCallback, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { DuplicateDecision } from "../api/bindings/DuplicateDecision";
@@ -252,13 +253,13 @@ export default function DuplicatesPage({ active, onStatus }: { active: boolean; 
           <div className="row">
             <label className="inline">
               distance
-              <select value={distance} onChange={(e) => setDistance(Number(e.target.value))}>
+              <Select value={distance} onChange={(e) => setDistance(Number(e.target.value))}>
                 {DISTANCES.map((d) => (
                   <option key={d} value={d}>
                     {d}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
             <span className="spacer" />
             <button className="primary" disabled={search.isPending} onClick={() => search.mutate()}>
@@ -565,19 +566,19 @@ function BatchCard({
             <label className="inline">
               <span className="field-name">how sure</span>
               <span className="field-controls">
-                <select value={String(policy.min_confidence)} onChange={(e) => setPolicy((p) => ({ ...p, min_confidence: Number(e.target.value) }))}>
+                <Select value={String(policy.min_confidence)} onChange={(e) => setPolicy((p) => ({ ...p, min_confidence: Number(e.target.value) }))}>
                   {CONFIDENCE.map((c) => (
                     <option key={c.value} value={String(c.value)} title={c.hint}>
                       {c.label}
                     </option>
                   ))}
-                </select>
+                </Select>
               </span>
             </label>
             <label className="inline" title="one pass per distance, closest first; the same number twice is a single pass">
               <span className="field-name">distance</span>
               <span className="field-controls">
-                <select
+                <Select
                   className="distance"
                   value={policy.min_distance}
                   onChange={(e) =>
@@ -589,9 +590,9 @@ function BatchCard({
                       {d === 0 ? "0 (exact)" : d}
                     </option>
                   ))}
-                </select>
+                </Select>
                 to
-                <select
+                <Select
                   className="distance"
                   value={policy.max_distance}
                   onChange={(e) =>
@@ -603,19 +604,19 @@ function BatchCard({
                       {d === 0 ? "0 (exact)" : d}
                     </option>
                   ))}
-                </select>
+                </Select>
               </span>
             </label>
             <label className="inline">
               <span className="field-name">merge</span>
               <span className="field-controls">
-                <select value={policy.merge_tags} onChange={(e) => setPolicy((p) => ({ ...p, merge_tags: e.target.value as MergeTags }))}>
+                <Select value={policy.merge_tags} onChange={(e) => setPolicy((p) => ({ ...p, merge_tags: e.target.value as MergeTags }))}>
                   {MERGE_TAGS.map((m) => (
                     <option key={m.value} value={m.value}>
                       {m.label}
                     </option>
                   ))}
-                </select>
+                </Select>
               </span>
             </label>
             <label className="inline">

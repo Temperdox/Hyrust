@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useQuery } from "@tanstack/react-query";
 import { useClient } from "../api/context";
 
@@ -17,7 +18,7 @@ export default function RouteSelect({
   const routes = net.data?.settings.routes ?? [];
   const known = routes.some((r) => r.name === value);
   return (
-    <select id={id} value={value ?? ""} onChange={(e) => onChange(e.target.value || null)} title="network route: which proxy the requests leave through">
+    <Select id={id} value={value ?? ""} onChange={(e) => onChange(e.target.value || null)} title="network route: which proxy the requests leave through">
       <option value="">by domain{net.data?.settings.default_route ? ` (default: ${net.data.settings.default_route})` : ""}</option>
       {routes.map((r) => (
         <option key={r.name} value={r.name}>
@@ -26,6 +27,6 @@ export default function RouteSelect({
         </option>
       ))}
       {value && !known && <option value={value}>{value} (missing)</option>}
-    </select>
+    </Select>
   );
 }

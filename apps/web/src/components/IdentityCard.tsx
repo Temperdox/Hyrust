@@ -1,3 +1,5 @@
+import ListInput from "./ListInput";
+import Select from "./Select";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { IdentitySettings } from "../api/bindings/IdentitySettings";
@@ -10,27 +12,20 @@ import { useClient } from "../api/context";
 /// and services that push accounts through the sync API. Whoever controls
 /// these controls who is an admin, so only the owner sees this card.
 
-const list = (v: string[]) => v.join(", ");
-const unlist = (s: string) =>
-  s
-    .split(",")
-    .map((x) => x.trim())
-    .filter(Boolean);
-
 function RoleMapFields({ value, onChange, what }: { value: RoleMap; onChange: (m: RoleMap) => void; what: string }) {
   return (
     <div className="role-map">
       <label>
         admins: {what}
-        <input value={list(value.admins)} onChange={(e) => onChange({ ...value, admins: unlist(e.target.value) })} placeholder="e.g. hyrust-admins" />
+        <ListInput value={value.admins} onChange={(v) => onChange({ ...value, admins: v })} placeholder="e.g. hyrust-admins" />
       </label>
       <label>
         moderators: {what}
-        <input value={list(value.moderators)} onChange={(e) => onChange({ ...value, moderators: unlist(e.target.value) })} placeholder="e.g. hyrust-mods" />
+        <ListInput value={value.moderators} onChange={(v) => onChange({ ...value, moderators: v })} placeholder="e.g. hyrust-mods" />
       </label>
       <label>
         users: {what}
-        <input value={list(value.users)} onChange={(e) => onChange({ ...value, users: unlist(e.target.value) })} placeholder="e.g. family, friends" />
+        <ListInput value={value.users} onChange={(v) => onChange({ ...value, users: v })} placeholder="e.g. family, friends" />
       </label>
       <label className="inline">
         <input type="checkbox" checked={value.require_group} onChange={(e) => onChange({ ...value, require_group: e.target.checked })} />
@@ -153,7 +148,7 @@ export default function IdentityCard({ onStatus }: { onStatus: (s: string) => vo
       </label>
       <label>
         proxy addresses (IPs or CIDR ranges)
-        <input value={list(proxy.trusted)} onChange={(e) => set({ proxy: { ...proxy, trusted: unlist(e.target.value) } })} placeholder="127.0.0.1, 172.16.0.0/12" />
+        <ListInput value={proxy.trusted} onChange={(v) => set({ proxy: { ...proxy, trusted: v } })} placeholder="127.0.0.1, 172.16.0.0/12" />
       </label>
       <div className="two-col">
         <label>
@@ -181,11 +176,11 @@ export default function IdentityCard({ onStatus }: { onStatus: (s: string) => vo
             placeholder="key prefix (8)"
             className="mono"
           />
-          <select value={src.max_role} onChange={(e) => set({ sync: s.sync.map((x, j) => (j === i ? { ...x, max_role: e.target.value as Role } : x)) })}>
+          <Select value={src.max_role} onChange={(e) => set({ sync: s.sync.map((x, j) => (j === i ? { ...x, max_role: e.target.value as Role } : x)) })}>
             <option value="user">up to user</option>
             <option value="moderator">up to moderator</option>
             <option value="admin">up to admin</option>
-          </select>
+          </Select>
           <button className="small link" onClick={() => set({ sync: s.sync.filter((_, j) => j !== i) })}>
             remove
           </button>

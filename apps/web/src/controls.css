@@ -201,9 +201,10 @@ input[type="number"]::-webkit-outer-spin-button {
   margin: 0;
 }
 
-/* Dropdowns draw their own chevron: the browser's arrow has a square hover
-   box that sticks out of the rounded border. */
-select {
+/* Dropdowns are the app's own (components/Select.tsx): a pill with a
+   chevron, and a list drawn in the app's look. */
+select,
+button.select {
   appearance: none;
   -webkit-appearance: none;
   padding-right: 32px;
@@ -219,16 +220,129 @@ select {
   text-overflow: ellipsis;
 }
 
+button.select {
+  height: var(--control-h);
+  font-weight: 400;
+  line-height: 1.2;
+  color: var(--text);
+  background-color: var(--card-soft);
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  padding: 6px 32px 6px 12px;
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+  vertical-align: middle;
+  transition: box-shadow 0.12s, border-color 0.12s, background-color 0.12s;
+}
+
+button.select:hover:not(:disabled) {
+  background-color: var(--card-soft);
+  border-color: var(--line-strong);
+}
+
+button.select:focus-visible,
+button.select.open {
+  outline: none;
+  background-color: var(--card);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+button.select:disabled {
+  opacity: 0.5;
+}
+
 select:hover:not(:disabled),
-select:focus {
+select:focus,
+button.select:hover:not(:disabled),
+button.select:focus-visible,
+button.select.open {
   background-image:
     linear-gradient(45deg, transparent 50%, var(--text) 50%),
     linear-gradient(135deg, var(--text) 50%, transparent 50%);
+  /* restated: the plain button's hover resets them with its shorthand */
+  background-position:
+    calc(100% - 18px) 55%,
+    calc(100% - 13px) 55%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
 }
 
-select option {
-  color: var(--text);
+.select-value {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+
+.select-label,
+.select-sizer {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.select-sizer {
+  height: 0;
+  visibility: hidden;
+}
+
+.select-list {
+  position: fixed;
+  z-index: 400;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  overflow-y: auto;
+  max-width: calc(100vw - 16px);
   background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow-pop);
+  font-size: 13px;
+}
+
+.select-option {
+  padding: 7px 28px 7px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  position: relative;
+}
+
+.select-option.at {
+  background: var(--card-hover);
+}
+
+.select-option.current {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.select-option.current.at {
+  background: color-mix(in srgb, var(--accent) 22%, var(--card));
+}
+
+.select-option.current::after {
+  content: "";
+  position: absolute;
+  right: 11px;
+  top: 50%;
+  width: 9px;
+  height: 5px;
+  margin-top: -5px;
+  border-left: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.select-option.disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 textarea {

@@ -1,3 +1,4 @@
+import Select from "./Select";
 import RouteSelect from "./RouteSelect";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -299,14 +300,14 @@ export default function DownloaderPage({
             <>
               <label>
                 downloader
-                <select value={gug} onChange={(e) => setGug(e.target.value)}>
+                <Select value={gug} onChange={(e) => setGug(e.target.value)}>
                   {(downloaders.data?.gugs ?? []).map((g) => (
                     <option key={g.key} value={g.name} disabled={!g.functional}>
                       {g.name}
                       {g.functional ? "" : " (no parser)"}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               <label>
                 {selectedGug?.initial_search_text ?? "search query"}

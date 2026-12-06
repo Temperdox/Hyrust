@@ -1,3 +1,5 @@
+import ListInput from "./ListInput";
+import Select from "./Select";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { DomainCookie } from "../api/bindings/DomainCookie";
@@ -133,19 +135,7 @@ export default function SettingsPage({ active, onStatus }: { active: boolean; on
                 </label>
                 <label>
                   domains, comma separated
-                  <input
-                    value={r.domains.join(", ")}
-                    onChange={(e) =>
-                      setRoute(i, {
-                        domains: e.target.value
-                          .split(",")
-                          .map((x) => x.trim())
-                          .filter(Boolean),
-                      })
-                    }
-                    placeholder="pixiv.net, pximg.net"
-                    spellCheck={false}
-                  />
+                  <ListInput value={r.domains} onChange={(domains) => setRoute(i, { domains })} placeholder="pixiv.net, pximg.net" />
                 </label>
                 <label>
                   note
@@ -194,7 +184,7 @@ export default function SettingsPage({ active, onStatus }: { active: boolean; on
           <div className="settings-row">
             <label>
               default route for other domains
-              <select value={d.default_route} onChange={(e) => patch({ default_route: e.target.value })}>
+              <Select value={d.default_route} onChange={(e) => patch({ default_route: e.target.value })}>
                 <option value="">direct{net.data?.config_proxy ? ` (hyrust.toml proxy ${net.data.config_proxy})` : ""}</option>
                 {d.routes
                   .filter((r) => r.name.trim())
@@ -203,7 +193,7 @@ export default function SettingsPage({ active, onStatus }: { active: boolean; on
                       {r.name.trim()}
                     </option>
                   ))}
-              </select>
+              </Select>
             </label>
             <div className="route-actions">
               <button className="small" onClick={() => testRoute.mutate("base")} title="test the direct connection (or the hyrust.toml proxy)">
@@ -627,7 +617,7 @@ function TagRulesCard() {
       <div className="card-head">
         <h3>tag siblings and parents</h3>
         <span className="spacer" />
-        <select
+        <Select
           value={current ?? ""}
           onChange={(e) => {
             setService(e.target.value);
@@ -640,7 +630,7 @@ function TagRulesCard() {
               {s.name}
             </option>
           ))}
-        </select>
+        </Select>
       </div>
       <p className="muted small-note">
         A sibling shows and searches as another tag: files tagged the left one appear under the right one. A parent is added whenever its child is present.

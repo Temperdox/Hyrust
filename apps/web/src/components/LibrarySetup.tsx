@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { BackupEntry } from "../api/bindings/BackupEntry";
@@ -390,13 +391,13 @@ function RestoreBackup({ status, onBack, onError, onStarted }: StepProps) {
         <div className="setup-check">
           <label className="setup-field">
             <span>backup</span>
-            <select value={chosen} onChange={(e) => setChosen(e.target.value)}>
+            <Select value={chosen} onChange={(e) => setChosen(e.target.value)}>
               {backups.map((b) => (
                 <option key={b.path} value={b.path}>
                   {when(b.created_ms)} ({size(b.size)})
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           <label className="setup-field">
             <span>new library folder</span>

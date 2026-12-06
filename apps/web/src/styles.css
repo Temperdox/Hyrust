@@ -718,7 +718,7 @@ body,
   min-width: 0;
 }
 
-.search-panel .row select {
+.search-panel .row .select {
   width: 100%;
 }
 
@@ -4258,11 +4258,11 @@ input.weight.limit {
   color: var(--text-soft);
 }
 
-.batch-grid select {
+.batch-grid .select {
   width: 160px;
 }
 
-.batch-grid select.distance {
+.batch-grid .select.distance {
   width: 112px;
 }
 
@@ -5040,7 +5040,7 @@ button.folder.wanted .folder-name {
   color: var(--muted);
 }
 .setup-field input:not([type="number"]),
-.setup-field select {
+.setup-field .select {
   flex: 1;
   min-width: 0;
 }

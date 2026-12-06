@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { SortField } from "../api/bindings/SortField";
@@ -150,7 +151,7 @@ export default function SearchPanel({
       <div className="row sort-row">
         <label>
           sort by
-          <select
+          <Select
             value={query.sort}
             onChange={(e) => onChange({ ...query, sort: e.target.value as PageSort, seed: e.target.value === "random" ? Date.now() : null })}
           >
@@ -159,7 +160,7 @@ export default function SearchPanel({
                 {label}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <button className="order" onClick={() => onChange({ ...query, descending: !query.descending })} title="toggle order">
           {query.descending ? desc : asc}
@@ -184,25 +185,25 @@ export default function SearchPanel({
       <div className="row">
         <label>
           file domain
-          <select value={query.fileDomain} onChange={(e) => onChange({ ...query, fileDomain: e.target.value })}>
+          <Select value={query.fileDomain} onChange={(e) => onChange({ ...query, fileDomain: e.target.value })}>
             {fileDomains.length === 0 && <option value={query.fileDomain}>{query.fileDomain}</option>}
             {fileDomains.map((s) => (
               <option key={s.id} value={s.name}>
                 {s.name}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <label>
           tag domain
-          <select value={query.tagDomain ?? ""} onChange={(e) => onChange({ ...query, tagDomain: e.target.value || null })}>
+          <Select value={query.tagDomain ?? ""} onChange={(e) => onChange({ ...query, tagDomain: e.target.value || null })}>
             <option value="">all known tags</option>
             {tagDomains.map((s) => (
               <option key={s.id} value={s.name}>
                 {s.name}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
       </div>
 
