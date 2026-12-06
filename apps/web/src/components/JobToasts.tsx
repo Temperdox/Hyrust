@@ -3,16 +3,20 @@ import { useQuery } from "@tanstack/react-query";
 import type { JobInfo } from "../api/bindings/JobInfo";
 import type { JobState } from "../api/bindings/JobState";
 import { useClient } from "../api/context";
-import { onClearToasts, setFinishedJobCards } from "../state/notifications";
+import { useLastAdded } from "../api/events";
 import type { QueryState } from "../state/pages";
+import { useStreamMode } from "../state/streamMode";
 import RichText, { esc } from "./RichText";
 
-/// Bottom-right cards, one per job that runs while this tab is open. A
-/// running job shows a progress bar, its counts and an "open" button that
-/// opens the job's files as a page (live, so images appear as they land).
-/// A finished job keeps the button and replaces the progress with one line:
-/// what completed and how it went. Cards stay until dismissed.
-export default function JobToasts({ onOpenSearch }: { onOpenSearch: (q: Partial<QueryState>, name?: string) => void }) {
+/// The footer's downloads pill and the panel it opens. The pill is there
+/// while a job that ran in this tab has a card: it counts the running jobs
+/// and their progress over the last picture that came in (darkened; left
+/// out in stream mode). A click opens a panel above it with one card per
+/// job, scrolling inside the panel however many there are; a click outside
+/// it, Escape, or the pill again closes it. A running job's card has a
+/// progress bar, its counts and an "open" button that opens the job's files
+/// as a page; a finished one says how it went and stays until dismissed.
+export default function Downloads({ onOpenSearch }: { onOpenSearch: (q: Partial<QueryState>, name?: string) => void }) {
   const client = useClient();
   const jobs = useQuery({
     queryKey: ["jobs"],
@@ -38,39 +42,137 @@ export default function JobToasts({ onOpenSearch }: { onOpenSearch: (q: Partial<
     if (changed) bump((n) => n + 1);
   }, [jobs.data]);
 
+  // Running first, then the newest.
   const cards = useMemo(
-    () => (jobs.data ?? []).filter((j) => tracked.current.has(j.id) && !dismissed.has(j.id)).sort((a, b) => b.created_ms - a.created_ms),
+    () =>
+      (jobs.data ?? [])
+        .filter((j) => tracked.current.has(j.id) && !dismissed.has(j.id))
+        .sort((a, b) => Number(isFinal(a.state)) - Number(isFinal(b.state)) || b.created_ms - a.created_ms),
     [jobs.data, dismissed],
   );
+  const running = cards.filter((j) => !isFinal(j.state));
   const finished = cards.filter((j) => isFinal(j.state));
-  useEffect(() => setFinishedJobCards(finished.length), [finished.length]);
-  useEffect(() => () => setFinishedJobCards(0), []);
-  const finishedIds = useRef<number[]>([]);
-  finishedIds.current = finished.map((j) => j.id);
-  useEffect(
-    () =>
-      onClearToasts(() =>
-        setDismissed((d) => {
-          const next = new Set(d);
-          for (const id of finishedIds.current) next.add(id);
-          return next;
-        }),
-      ),
-    [],
-  );
+
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: PointerEvent) => {
+      if (!wrap.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    window.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("keydown", key);
+    };
+  }, [open]);
+  useEffect(() => {
+    if (cards.length === 0) setOpen(false);
+  }, [cards.length]);
+
+  // The last picture in: only one that came while a card was up, and never
+  // in stream mode, whose lists may not have caught up with a new file.
+  const last = useLastAdded();
+  const stream = useStreamMode();
+  const [picture, setPicture] = useState<number | null>(null);
+  useEffect(() => {
+    if (last !== null && running.length > 0) setPicture(last);
+  }, [last, running.length]);
+  useEffect(() => {
+    if (cards.length === 0) setPicture(null);
+  }, [cards.length]);
+  const [broken, setBroken] = useState<number | null>(null);
+  const showPicture = picture !== null && picture !== broken && !stream.enabled && !stream.hideEnabled;
+
   if (cards.length === 0) return null;
 
+  const handled = running.reduce((n, j) => n + j.done + j.skipped + j.failed, 0);
+  const total = running.reduce((n, j) => n + j.total, 0);
+  const added = cards.reduce((n, j) => n + j.files, 0);
+  const pct = total > 0 ? Math.min(100, Math.round((handled / total) * 100)) : 0;
+  const failed = finished.filter((j) => j.state === "failed" || j.failed > 0).length;
+
   return (
-    <>
-      {cards.map((j) => (
-        <JobToast
-          key={j.id}
-          job={j}
-          onOpen={() => onOpenSearch({ terms: [`system:job=${j.id}`], fileDomain: "my files" }, j.name)}
-          onDismiss={() => setDismissed((d) => new Set(d).add(j.id))}
-        />
-      ))}
-    </>
+    <div className="downloads" ref={wrap}>
+      {open && (
+        <section className="downloads-panel" role="dialog" aria-label="downloads">
+          <div className="downloads-head">
+            <strong>downloads</strong>
+            <span className="muted">
+              {running.length} running · {finished.length} finished
+            </span>
+            <span className="spacer" />
+            {finished.length > 0 && (
+              <button
+                className="small"
+                onClick={() =>
+                  setDismissed((d) => {
+                    const next = new Set(d);
+                    for (const j of finished) next.add(j.id);
+                    return next;
+                  })
+                }
+                title="take the finished ones off this list; their notices stay in the bell's panel"
+              >
+                clear finished
+              </button>
+            )}
+          </div>
+          <div className="downloads-list">
+            {cards.map((j) => (
+              <JobToast
+                key={j.id}
+                job={j}
+                onOpen={() => {
+                  setOpen(false);
+                  onOpenSearch({ terms: [`system:job=${j.id}`], fileDomain: "my files" }, j.name);
+                }}
+                onDismiss={() => setDismissed((d) => new Set(d).add(j.id))}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+      <button
+        className={"downloads-pill" + (running.length > 0 ? " running" : "") + (showPicture ? " pictured" : "") + (open ? " open" : "")}
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        title={open ? "hide the downloads" : "show the downloads"}
+      >
+        {showPicture && <img className="downloads-picture" key={picture} src={client.thumbnailUrl(picture)} alt="" onError={() => setBroken(picture)} />}
+        {showPicture && <span className="downloads-shade" />}
+        <span className="downloads-text">
+          {running.length > 0 ? (
+            <>
+              <i className="downloads-dot" aria-hidden />
+              <b>
+                {running.length} {running.length === 1 ? "download" : "downloads"}
+              </b>
+              <span>
+                {handled.toLocaleString()} of {total > 0 ? total.toLocaleString() : "?"}
+              </span>
+              {added > 0 && <span className="downloads-new">{added.toLocaleString()} new</span>}
+            </>
+          ) : (
+            <>
+              <b>downloads</b>
+              <span>{finished.length} finished</span>
+              {added > 0 && <span className="downloads-new">{added.toLocaleString()} new</span>}
+              {failed > 0 && <span className="downloads-bad">{failed} with failures</span>}
+            </>
+          )}
+        </span>
+        {running.length > 0 && (
+          <span className={"downloads-bar" + (total === 0 ? " indeterminate" : "")}>
+            <i style={total === 0 ? undefined : { width: `${pct}%` }} />
+          </span>
+        )}
+      </button>
+    </div>
   );
 }
 

@@ -4,7 +4,7 @@
 // files refetches a few times, not a hundred) and hands page events to the
 // workspace, which owns page state.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { LibraryEvent } from "./bindings/LibraryEvent";
 import type { Client } from "./client";
@@ -70,6 +70,20 @@ function staleKeys(ev: LibraryEvent): string[] {
 
 const FLUSH_MS = 400;
 
+// The file added last, as the event stream tells it: the downloads pill
+// in the footer shows it.
+let lastAdded: number | null = null;
+const lastAddedListeners = new Set<() => void>();
+export function useLastAdded(): number | null {
+  return useSyncExternalStore(
+    (l) => {
+      lastAddedListeners.add(l);
+      return () => lastAddedListeners.delete(l);
+    },
+    () => lastAdded,
+  );
+}
+
 export function useLibraryEvents(client: Client, onPageEvent: (ev: LibraryEvent) => void): LiveState {
   const [state, setState] = useState<LiveState>("connecting");
   const qc = useQueryClient();
@@ -101,6 +115,10 @@ export function useLibraryEvents(client: Client, onPageEvent: (ev: LibraryEvent)
         ev = JSON.parse(e.data as string) as LibraryEvent;
       } catch {
         return;
+      }
+      if (ev.change.kind === "files_added" && ev.change.ids.length > 0) {
+        lastAdded = ev.change.ids[ev.change.ids.length - 1];
+        for (const l of lastAddedListeners) l();
       }
       if (ev.change.kind === "page_changed" || ev.change.kind === "page_deleted") pageHandler.current(ev);
       else schedule(staleKeys(ev));

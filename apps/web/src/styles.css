@@ -5072,3 +5072,235 @@ button.folder.wanted .folder-name {
 .setup-banner button {
   margin-left: 6px;
 }
+
+/* The footer's downloads pill and the panel it opens (JobToasts.tsx) */
+.downloads {
+  position: relative;
+  flex: none;
+}
+
+.downloads-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  min-width: 260px;
+  max-width: min(460px, 40vw);
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  overflow: hidden;
+  isolation: isolate;
+  animation: downloads-in 260ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+  transition:
+    border-color 160ms ease,
+    box-shadow 160ms ease,
+    transform 160ms ease;
+}
+
+.downloads-pill:hover,
+.downloads-pill.open {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  transform: translateY(-1px);
+}
+
+@keyframes downloads-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* while something runs, a band of light crosses the pill */
+.downloads-pill.running::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--accent) 26%, transparent) 50%, transparent 70%);
+  transform: translateX(-100%);
+  animation: downloads-sheen 2.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes downloads-sheen {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* the last picture in, filling the pill, under a dark veil so the words read */
+.downloads-picture {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: downloads-picture-in 500ms ease;
+}
+
+@keyframes downloads-picture-in {
+  from {
+    opacity: 0;
+    transform: scale(1.15);
+  }
+}
+
+.downloads-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: rgba(0, 0, 0, 0.62);
+}
+
+.downloads-pill.pictured {
+  color: #fff;
+  border-color: color-mix(in srgb, #fff 28%, transparent);
+}
+
+.downloads-text {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.downloads-text > span {
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.downloads-text .downloads-new {
+  margin-left: auto;
+  color: var(--success, #3fbf7f);
+  font-weight: 700;
+  opacity: 1;
+}
+
+.downloads-pill.pictured .downloads-new {
+  color: #7dffb0;
+}
+
+.downloads-text .downloads-bad {
+  color: var(--danger);
+  font-weight: 700;
+  opacity: 1;
+}
+
+.downloads-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: downloads-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes downloads-pulse {
+  0%,
+  100% {
+    transform: scale(0.7);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent);
+  }
+  50% {
+    transform: scale(1);
+    box-shadow: 0 0 0 5px transparent;
+  }
+}
+
+.downloads-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  height: 3px;
+  background: color-mix(in srgb, var(--muted) 25%, transparent);
+}
+
+.downloads-bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent-grad, var(--accent));
+  transition: width 300ms ease;
+}
+
+.downloads-bar.indeterminate i {
+  width: 35%;
+  animation: toast-slide 1.2s ease-in-out infinite;
+}
+
+.downloads-panel {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  z-index: 130;
+  width: min(420px, 92vw);
+  max-height: min(62vh, 620px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg, var(--card));
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  transform: translateX(-50%);
+  transform-origin: 50% 100%;
+  animation: downloads-panel-in 180ms ease-out;
+  color: var(--text);
+}
+
+@keyframes downloads-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(10px) scale(0.97);
+  }
+}
+
+.downloads-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px 8px;
+  font-size: 13px;
+}
+
+.downloads-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 14px 14px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.downloads-list .toast {
+  box-shadow: none;
+  flex: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .downloads-pill,
+  .downloads-pill.running::after,
+  .downloads-dot,
+  .downloads-picture,
+  .downloads-panel {
+    animation: none;
+  }
+}

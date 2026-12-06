@@ -27,6 +27,9 @@ export interface Notice {
   action?: { label: string; run: () => void };
   /// The daemon's id for a notice it keeps.
   remote?: number;
+  /// The job it reports on. Such a notice is in the panel and on the job's
+  /// card in the footer's downloads, and has no toast unless the job failed.
+  job?: number;
   at_ms?: number;
 }
 
@@ -71,7 +74,8 @@ export function setRemote(list: Notice[]) {
   const merged = list.map((n) => {
     const old = before.get(n.remote!);
     const live = n.ttl_ms === null || (n.at_ms ?? now) + (n.ttl_ms ?? 0) > now;
-    const toast = old ? old.toast && !n.read : !n.read && live;
+    const quiet = n.job != null && n.kind !== "danger";
+    const toast = !quiet && (old ? old.toast && !n.read : !n.read && live);
     return { ...n, toast };
   });
   const local = notices.filter((n) => n.remote == null);
@@ -111,38 +115,18 @@ export function markAllRead() {
   if (unread.length > 0) remote?.markRead(unread, true);
 }
 
-// Dismissing every toast at once. Finished job cards are JobToasts' own,
-// so it reports how many it shows and listens for the call.
-let finishedJobCards = 0;
-const clearListeners = new Set<() => void>();
-
-export function setFinishedJobCards(n: number) {
-  if (n === finishedJobCards) return;
-  finishedJobCards = n;
-  emit();
-}
-
-export function onClearToasts(l: () => void): () => void {
-  clearListeners.add(l);
-  return () => {
-    clearListeners.delete(l);
-  };
-}
-
-/// Take every toast that waits to be dismissed off the screen: notices
-/// (they stay in the panel, read) and finished job cards. Running jobs
-/// keep their cards.
+/// Take every toast that waits to be dismissed off the screen: the notices
+/// stay in the panel, read. (Job cards are in the footer's downloads panel.)
 export function clearToasts() {
   const unread = notices.filter((n) => n.toast && n.remote != null && !n.read).map((n) => n.remote!);
   notices = notices.map((n) => (n.toast ? { ...n, toast: false, read: n.remote != null ? true : n.read } : n));
   emit();
   if (unread.length > 0) remote?.markRead(unread, false);
-  for (const l of clearListeners) l();
 }
 
 /// How many toasts on screen stay until dismissed: what "dismiss all" is for.
 function permanentToasts(): number {
-  return notices.filter((n) => n.toast && n.ttl_ms === null).length + finishedJobCards;
+  return notices.filter((n) => n.toast && n.ttl_ms === null).length;
 }
 
 export function usePermanentToasts(): number {

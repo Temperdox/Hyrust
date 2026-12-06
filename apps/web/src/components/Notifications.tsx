@@ -53,6 +53,7 @@ function fromRemote(n: NoticeInfo, onOpenJob: (job: number, title: string) => vo
   return {
     id: `r${n.id}`,
     remote: Number(n.id),
+    job: job ?? undefined,
     kind: n.kind,
     title: n.title,
     body: n.body ?? undefined,

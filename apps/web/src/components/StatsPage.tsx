@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { LibraryStats } from "../api/bindings/LibraryStats";
 import type { LibraryActivity } from "../api/bindings/LibraryActivity";
@@ -333,17 +333,23 @@ function BigNumber({ label, value, sub, hue }: { label: string; value: number; s
   );
 }
 
-/// Counts from zero to the value over about a second.
+/// Counts to the value from what it shows now: from zero when the page
+/// opens, and from the number on screen when it changes (a download adding
+/// files while the page is open), quicker for a small step.
 function CountUp({ value }: { value: number }) {
   const [shown, setShown] = useState(0);
+  const at = useRef(0);
   useEffect(() => {
     let frame = 0;
+    const from = at.current;
+    if (from === value) return;
     const start = performance.now();
-    const dur = 1100;
+    const dur = from === 0 ? 1100 : 450;
     const tick = (t: number) => {
       const k = Math.min(1, (t - start) / dur);
       const eased = 1 - Math.pow(1 - k, 3);
-      setShown(Math.round(value * eased));
+      at.current = Math.round(from + (value - from) * eased);
+      setShown(at.current);
       if (k < 1) frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);

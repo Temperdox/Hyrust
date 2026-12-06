@@ -28,7 +28,7 @@ import SubscriptionsPage from "./SubscriptionsPage";
 import KeysPage from "./KeysPage";
 import AccountsPage from "./AccountsPage";
 import SettingsPage from "./SettingsPage";
-import JobToasts from "./JobToasts";
+import Downloads from "./JobToasts";
 import { SetupGate } from "./LibrarySetup";
 import { DismissAllToasts, NotificationBell, NoticeSync, NoticeToasts } from "./Notifications";
 import Tooltips from "./Tooltips";
@@ -383,13 +383,14 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
           />
           <NoticeToasts />
           <Tooltips />
-          <JobToasts onOpenSearch={openJob} />
           <DismissAllToasts />
         </div>
         {/* not in the toast layer: that one lets clicks through to the page */}
         <SetupGate />
         <footer className="statusbar">
           <span>{status}</span>
+          <span className="spacer" />
+          <Downloads onOpenSearch={openJob} />
           <span className="spacer" />
           <span
             className={"live " + live}
