@@ -1148,14 +1148,20 @@ pub struct ClearAiTagsBody {
     pub tags: Vec<String>,
     #[serde(default)]
     pub dry_run: bool,
+    /// A tag service (name or id): take every tag in it off the matched
+    /// files, whoever applied it, instead of only model-applied tags. For
+    /// a tagger that wrote to a service of its own.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub service: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ClearAiTagsResponse {
-    /// Files with at least one model-applied tag among those matched.
+    /// Matched files with at least one tag to remove.
     pub files: u32,
-    /// Model-applied tags on them: removed, or that would be.
+    /// Tags on them: removed, or that would be.
     pub tags: u32,
 }
 

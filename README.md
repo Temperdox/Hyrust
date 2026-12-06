@@ -280,9 +280,10 @@ subdomains) or files carrying a tag you choose. They are meant for a key
 handed to an AI tagger, so it leaves alone what arrived already tagged.
 The daemon refuses those edits whichever API they come through, and the
 MCP server tells the agent which rule stopped it (`tagging_rules` lists
-them). Each rule has a button that removes the tags an AI key already
-applied to the files it names, after showing how many; tags that came
-with the files or that people added stay.
+them). Each rule has a button that removes tags already on the
+files it names, after showing how many: those an AI key applied, or
+every tag in a tag service you choose (for a tagger that wrote to a
+service of its own). Everything else stays.
 
 ## Accounts and the booru
 

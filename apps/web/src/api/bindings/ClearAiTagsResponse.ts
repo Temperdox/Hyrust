@@ -2,10 +2,10 @@
 
 export type ClearAiTagsResponse = { 
 /**
- * Files with at least one model-applied tag among those matched.
+ * Matched files with at least one tag to remove.
  */
 files: number, 
 /**
- * Model-applied tags on them: removed, or that would be.
+ * Tags on them: removed, or that would be.
  */
 tags: number, };

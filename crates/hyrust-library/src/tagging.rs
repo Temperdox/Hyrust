@@ -130,41 +130,77 @@ impl Library {
 }
 
 impl Library {
-    /// Take the tags a model applied (those recorded as applied by an AI
-    /// key) off every file from one of `sites` or carrying one of `tags`.
-    /// Tags applied by people, downloaders or a migration are not touched,
-    /// on those files or any other. With `dry_run`, only counts.
-    pub fn clear_ai_tags(&self, sites: &[String], tags: &[String], dry_run: bool) -> Result<ClearAiTagsResponse> {
+    /// Take tags off every file from one of `sites` or carrying one of
+    /// `tags`: those a model applied (recorded as applied by an AI key),
+    /// or with `service` every tag in that tag service, for a tagger that
+    /// wrote to a service of its own. Nothing else is touched, on those
+    /// files or any other. With `dry_run`, only counts.
+    pub fn clear_ai_tags(&self, sites: &[String], tags: &[String], service: Option<&str>, dry_run: bool) -> Result<ClearAiTagsResponse> {
         let sites: Vec<String> = sites.iter().map(|s| normal_site(s)).filter(|s| !s.is_empty()).collect();
         let tags: Vec<String> = tags.iter().map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
         if sites.is_empty() && tags.is_empty() {
-            return Err(LibraryError::Invalid("name a site or a tag: which files should lose their AI tags?".into()));
+            return Err(LibraryError::Invalid("name a site or a tag: which files should lose the tags?".into()));
         }
+        let service = match service.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => {
+                let id = self.tag_service_for_write(Some(s))?;
+                if !self.service(id)?.kind.is_tag_domain() {
+                    return Err(LibraryError::Invalid(format!("{s} is not a tag service")));
+                }
+                Some(id)
+            }
+            None => None,
+        };
         let tagged = if tags.is_empty() { None } else { Some(self.hidden_files(&tags)?) };
         let mut changes: Vec<MappingChange> = Vec::new();
         let mut files: Vec<FileId> = Vec::new();
         {
             let read = self.store.read()?;
-            // By file, so each file's urls are read once.
-            let mut by_ai: Vec<_> = read.all_mapping_actors()?.into_iter().filter(|(_, _, _, who)| who.starts_with("ai:")).collect();
-            by_ai.sort_by_key(|(_, f, _, _)| f.raw());
-            let mut last: Option<(FileId, bool)> = None;
-            for (service, file, tag, _) in by_ai {
-                let matched = match last {
-                    Some((f, m)) if f == file => m,
-                    _ => {
-                        let m = tagged.as_ref().is_some_and(|b| b.contains(file.raw()))
-                            || (!sites.is_empty()
-                                && read.file_urls(file)?.iter().filter_map(|u| host_of(u)).any(|h| sites.iter().any(|s| host_is(&h, s))));
-                        last = Some((file, m));
-                        if m {
-                            files.push(file);
-                        }
-                        m
+            let matches = |file: FileId| -> Result<bool> {
+                Ok(tagged.as_ref().is_some_and(|b| b.contains(file.raw()))
+                    || (!sites.is_empty() && read.file_urls(file)?.iter().filter_map(|u| host_of(u)).any(|h| sites.iter().any(|s| host_is(&h, s)))))
+            };
+            match service {
+                // Every tag of the service, on every matched file.
+                Some(service) => {
+                    let mut live = roaring::RoaringBitmap::new();
+                    for s in [self.my_files()?, self.trash_service()?] {
+                        live |= read.domain_bitmap(s.id)?;
                     }
-                };
-                if matched {
-                    changes.push(MappingChange { service, tag, file, op: MappingOp::Remove });
+                    for id in live.iter() {
+                        let file = FileId::new(id);
+                        if !matches(file)? {
+                            continue;
+                        }
+                        let on = read.file_tags(service, file)?;
+                        if on.is_empty() {
+                            continue;
+                        }
+                        files.push(file);
+                        changes.extend(on.into_iter().map(|tag| MappingChange { service, tag, file, op: MappingOp::Remove }));
+                    }
+                }
+                // Tags an AI key applied, by file so each file's urls are read once.
+                None => {
+                    let mut by_ai: Vec<_> = read.all_mapping_actors()?.into_iter().filter(|(_, _, _, who)| who.starts_with("ai:")).collect();
+                    by_ai.sort_by_key(|(_, f, _, _)| f.raw());
+                    let mut last: Option<(FileId, bool)> = None;
+                    for (service, file, tag, _) in by_ai {
+                        let matched = match last {
+                            Some((f, m)) if f == file => m,
+                            _ => {
+                                let m = matches(file)?;
+                                last = Some((file, m));
+                                if m {
+                                    files.push(file);
+                                }
+                                m
+                            }
+                        };
+                        if matched {
+                            changes.push(MappingChange { service, tag, file, op: MappingOp::Remove });
+                        }
+                    }
                 }
             }
         }
@@ -172,12 +208,17 @@ impl Library {
         if dry_run || changes.is_empty() {
             return Ok(out);
         }
-        let mut w = self.store.write()?;
-        w.apply_mappings(&changes, now_ms())?;
-        w.set_mapping_actors(&changes, None)?;
-        w.commit()?;
+        // In pieces, so one write never holds millions of changes.
+        for piece in changes.chunks(50_000) {
+            let mut w = self.store.write()?;
+            w.apply_mappings(piece, now_ms())?;
+            w.set_mapping_actors(piece, None)?;
+            w.commit()?;
+        }
         self.index.invalidate_bitmaps();
-        self.emit_files_changed(&files, ChangedField::Tags);
+        for piece in files.chunks(5_000) {
+            self.emit_files_changed(piece, ChangedField::Tags);
+        }
         Ok(out)
     }
 }
@@ -208,15 +249,23 @@ mod tests {
             v.sort();
             v
         };
-        assert!(lib.clear_ai_tags(&[], &[], true).is_err());
-        let would = lib.clear_ai_tags(&["e621.net".into()], &[], true).unwrap();
+        assert!(lib.clear_ai_tags(&[], &[], None, true).is_err());
+        let would = lib.clear_ai_tags(&["e621.net".into()], &[], None, true).unwrap();
         assert_eq!((would.files, would.tags), (1, 2));
         assert_eq!(names(from_site).len(), 4, "a dry run changes nothing");
-        let did = lib.clear_ai_tags(&["https://www.e621.net/".into()], &[], false).unwrap();
+        let did = lib.clear_ai_tags(&["https://www.e621.net/".into()], &[], None, false).unwrap();
         assert_eq!((did.files, did.tags), (1, 2));
         assert_eq!(names(from_site), vec!["by hand".to_string(), "from the site".to_string()]);
         assert_eq!(names(elsewhere).len(), 4, "a file from elsewhere keeps its AI tags");
-        assert_eq!(lib.clear_ai_tags(&["e621.net".into()], &[], false).unwrap().tags, 0);
+        assert_eq!(lib.clear_ai_tags(&["e621.net".into()], &[], None, false).unwrap().tags, 0);
+        // A whole tag service, for a tagger that had one of its own: every
+        // tag of it on the site's files, and only there.
+        let svc = service.raw().to_string();
+        assert!(lib.clear_ai_tags(&["e621.net".into()], &[], Some("no such service"), true).is_err());
+        let did = lib.clear_ai_tags(&["e621.net".into()], &[], Some(&svc), false).unwrap();
+        assert_eq!((did.files, did.tags), (1, 2));
+        assert!(names(from_site).is_empty());
+        assert_eq!(names(elsewhere).len(), 4);
     }
 
     #[test]

@@ -1108,7 +1108,7 @@ pub async fn clear_ai_tags(
     caller.require(Permission::ManageDatabase)?;
     caller.require(Permission::EditFileTags)?;
     let lib = Arc::clone(&state.library);
-    let out = blocking(move || lib.clear_ai_tags(&body.sites, &body.tags, body.dry_run)).await?;
+    let out = blocking(move || lib.clear_ai_tags(&body.sites, &body.tags, body.service.as_deref(), body.dry_run)).await?;
     if !body.dry_run {
         tracing::info!(files = out.files, tags = out.tags, by = %caller.name, "AI tags cleared");
     }

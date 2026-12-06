@@ -433,23 +433,35 @@ function TaggingRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
     onError: (e) => setError((e as Error).message),
   });
   // Taking AI tags off the files a rule names: counted first, then asked.
-  const [clearing, setClearing] = useState<{ rule: TaggingRule; files: number; tags: number } | null>(null);
+  const [clearing, setClearing] = useState<{ rule: TaggingRule; files: number; tags: number; service: string } | null>(null);
+  // Which tags the button removes: "" for those an AI key applied, or a
+  // tag service's id for every tag in it (a tagger with a service of its own).
+  const [from, setFrom] = useState("");
+  const services = useQuery({ queryKey: ["services"], queryFn: () => client.services(), staleTime: 60_000 });
+  const tagServices = (services.data ?? []).filter((x) => x.kind.toLowerCase().includes("tag"));
+  const fromName = (id: string) => tagServices.find((x) => String(x.id) === id)?.name ?? id;
+  const body = (rule: TaggingRule, service: string, dry_run: boolean) => ({ sites: rule.sites, tags: rule.tags, dry_run, ...(service ? { service } : {}) });
   const [cleared, setCleared] = useState<string | null>(null);
   const count = useMutation({
-    mutationFn: (rule: TaggingRule) => client.clearAiTags({ sites: rule.sites, tags: rule.tags, dry_run: true }).then((r) => ({ rule, ...r })),
+    mutationFn: (rule: TaggingRule) => client.clearAiTags(body(rule, from, true)).then((r) => ({ rule, service: from, ...r })),
     onSuccess: (r) => {
       setError(null);
       setCleared(null);
-      if (r.tags === 0) setCleared(`no AI tags on the files "${r.rule.name || "this rule"}" names`);
+      if (r.tags === 0)
+        setCleared(
+          r.service
+            ? `no tags in "${fromName(r.service)}" on the files "${r.rule.name || "this rule"}" names`
+            : `no tags recorded as applied by an AI key on the files "${r.rule.name || "this rule"}" names. If your tagger wrote to a tag service of its own, choose that service beside the button.`,
+        );
       else setClearing(r);
     },
     onError: (e) => setError((e as Error).message),
   });
   const clear = useMutation({
-    mutationFn: (rule: TaggingRule) => client.clearAiTags({ sites: rule.sites, tags: rule.tags, dry_run: false }),
+    mutationFn: (c: { rule: TaggingRule; service: string }) => client.clearAiTags(body(c.rule, c.service, false)),
     onSuccess: (r) => {
       setClearing(null);
-      setCleared(`removed ${r.tags.toLocaleString()} AI tags from ${r.files.toLocaleString()} files`);
+      setCleared(`removed ${r.tags.toLocaleString()} tags from ${r.files.toLocaleString()} files`);
       void qc.invalidateQueries({ queryKey: ["search"] });
     },
     onError: (e) => {
@@ -556,11 +568,19 @@ function TaggingRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
             <button
               className="small"
               disabled={count.isPending || (r.sites.length === 0 && r.tags.length === 0)}
-              title="count the tags an AI key applied to the files this rule names, then ask before removing them"
+              title="count the tags to remove from the files this rule names, then ask before removing them"
               onClick={() => count.mutate(r)}
             >
-              remove AI tags already on these files…
+              remove tags already on these files…
             </button>
+            <select value={from} onChange={(e) => setFrom(e.target.value)} title="which tags to remove from the files this rule names">
+              <option value="">tags an AI key applied</option>
+              {tagServices.map((x) => (
+                <option key={x.id} value={String(x.id)}>
+                  every tag in "{x.name}"
+                </option>
+              ))}
+            </select>
           </div>
         </div>
       ))}
@@ -568,11 +588,15 @@ function TaggingRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
       {cleared && <p className="muted small-note">{cleared}</p>}
       {clearing && (
         <ConfirmDialog
-          title={`remove ${clearing.tags.toLocaleString()} AI tags from ${clearing.files.toLocaleString()} files?`}
-          body="Only tags an AI key applied are removed, and only from the files this rule names. Tags that came with the files, and tags people added, stay. There is no undo: the tagger would have to tag the files again."
-          confirmLabel="remove the AI tags"
+          title={`remove ${clearing.tags.toLocaleString()} tags from ${clearing.files.toLocaleString()} files?`}
+          body={
+            clearing.service
+              ? `Every tag in the tag service "${fromName(clearing.service)}" is removed from the files this rule names, whoever applied it. Tags in other services, and every other file, stay as they are. There is no undo short of a database backup.`
+              : "Only tags an AI key applied are removed, and only from the files this rule names. Tags that came with the files, and tags people added, stay. There is no undo: the tagger would have to tag the files again."
+          }
+          confirmLabel="remove the tags"
           pending={clear.isPending}
-          onConfirm={() => clear.mutate(clearing.rule)}
+          onConfirm={() => clear.mutate({ rule: clearing.rule, service: clearing.service })}
           onCancel={() => setClearing(null)}
         />
       )}
