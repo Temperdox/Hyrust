@@ -112,6 +112,8 @@
   #hovtip{position:fixed;z-index:44;max-width:340px;background:var(--bg2);border:1px solid var(--box);border-radius:8px;padding:8px 10px;
     font-size:11.5px;line-height:1.5;color:var(--fg);pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,.55)}
   #hovtip .ht-meta{color:var(--dim)} #hovtip .ht-tags{margin-top:5px;word-break:break-word}
+  .ht-tag{color:var(--t-general)} .ht-tag i{font-style:normal;opacity:.6} .ht-sep{color:var(--dim)}
+  .ht-tag.k-creator{color:var(--t-creator)} .ht-tag.k-character{color:var(--t-character)} .ht-tag.k-series{color:var(--t-series)} .ht-tag.k-meta{color:var(--t-meta)}
   /* layout choices */
   html.lay-full .cell img{object-fit:contain}
   /* list: a row per post, the picture then what it is and its tags */
@@ -1427,8 +1429,11 @@ async function hoverCell(cell,p){if(layout.hover==='none'||matchMedia('(hover: n
   let tags=tagCache.get(p.id);
   if(!tags){try{const d=await api(`/api/post/${p.id}`);tags=Object.keys((d.post||d).tags||{});tagCache.set(p.id,tags);}catch(e){return;}}
   if(tipFor!==p.id||layout.hover!=='long')return;
-  const shown=tags.slice(0,60).map(t=>t.replace(/_/g,' '));
-  showTip(cell,p,tipMeta(p)+(shown.length?`<div class="ht-tags">${esc(shown.join(', '))}${tags.length>60?` … +${tags.length-60}`:''}</div>`:''));}
+  /* each tag in its kind's colour, as everywhere else; the namespace stays in front, dimmer */
+  const one=t=>{const ci=t.indexOf(':'),ns=ci>0?t.slice(0,ci):'',name=(ns?t.slice(ci+1):t).replace(/_/g,' ');
+    return `<span class="ht-tag ${nsClass(ns)}">${ns?`<i>${esc(ns)}:</i>`:''}${esc(name)}</span>`;};
+  const shown=tags.slice(0,60).map(one);
+  showTip(cell,p,tipMeta(p)+(shown.length?`<div class="ht-tags">${shown.join('<span class="ht-sep">, </span>')}${tags.length>60?` … +${tags.length-60}`:''}</div>`:''));}
 $('#grid').addEventListener('mouseover',e=>{const c=e.target.closest('.cell');if(!c||c.contains(e.relatedTarget))return;
   const p=state.posts.find(x=>x.id===+c.dataset.id);if(!p)return;clearTimeout(tipT);tipT=setTimeout(()=>hoverCell(c,p),350);});
 $('#grid').addEventListener('mouseout',e=>{const c=e.target.closest('.cell');if(c&&!c.contains(e.relatedTarget))hideTip();});

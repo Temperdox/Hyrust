@@ -394,6 +394,12 @@ export default function SettingsPage({ active, onStatus }: { active: boolean; on
               <button className="small danger" onClick={() => patch({ params: d.params.filter((_, j) => j !== i) })}>
                 remove
               </button>
+              {/* A key copied while its site still hid it comes over as the dots it was drawn with. */}
+              {/^[•●·*]{4,}$/.test(p.value.trim()) && (
+                <span className="error small-note" style={{ gridColumn: "1 / -1" }}>
+                  This value is only dots: the key was copied while the site still hid it. Show the key there first, then copy and paste it again.
+                </span>
+              )}
             </div>
           ))}
         </section>
