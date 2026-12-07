@@ -112,6 +112,28 @@
   #hovtip .ht-meta{color:var(--dim)} #hovtip .ht-tags{margin-top:5px;word-break:break-word}
   /* layout choices */
   html.lay-full .cell img{object-fit:contain}
+  /* list: a row per post, the picture then what it is and its tags */
+  .cinfo{display:none}
+  html.lay-list .grid{grid-template-columns:minmax(0,1fr);gap:8px}
+  html.lay-list .cell{aspect-ratio:auto;display:grid;grid-template-columns:104px minmax(0,1fr);gap:14px;align-items:center;padding:8px 44px 8px 8px;
+    background:color-mix(in srgb,var(--accent) 6%,var(--bg2a))}
+  html.lay-list.lay-small .cell{grid-template-columns:64px minmax(0,1fr)} html.lay-list.lay-large .cell{grid-template-columns:168px minmax(0,1fr)}
+  html.lay-list .cell>img{aspect-ratio:1/1;height:auto;border-radius:8px}
+  html.lay-list .cell:active{transform:none}
+  html.lay-list #hovtip{display:none}   /* the row already says it */
+  html.lay-list .cinfo{display:block;min-width:0}
+  html.lay-list .badge.len{display:none} html.lay-list .badge.fmt{left:14px;bottom:14px}
+  html.lay-list .cell.fresh::after{left:14px;top:14px}
+  .ci-h{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;font-size:12px;color:color-mix(in srgb,var(--fg) 66%,var(--dim))}
+  .ci-h b{font-size:13.5px;color:var(--accent)}
+  .ci-t{display:flex;flex-wrap:wrap;gap:4px 5px;margin-top:8px;max-height:52px;overflow:hidden}
+  html.lay-list.lay-small .ci-t{max-height:24px;margin-top:5px} html.lay-list.lay-large .ci-t{max-height:108px}
+  .ci-tag{padding:1px 8px;border-radius:999px;font-size:11.5px;line-height:1.7;white-space:nowrap;color:var(--t-general);background:color-mix(in srgb,var(--t-general) 12%,transparent)}
+  .ci-tag.k-creator,.ci-tag.k-artist{color:var(--t-creator);background:color-mix(in srgb,var(--t-creator) 13%,transparent)}
+  .ci-tag.k-character{color:var(--t-character);background:color-mix(in srgb,var(--t-character) 13%,transparent)}
+  .ci-tag.k-series{color:var(--t-series);background:color-mix(in srgb,var(--t-series) 13%,transparent)}
+  .ci-tag.k-meta{color:var(--t-meta);background:color-mix(in srgb,var(--t-meta) 13%,transparent)}
+  .ci-none{font-size:11.5px;line-height:1.7;color:color-mix(in srgb,var(--fg) 55%,var(--dim))}
   html.lay-small .grid{grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:8px}
   html.lay-large .grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
   html.lay-no-ribbons .badge{display:none}
@@ -178,7 +200,7 @@
   .status{position:fixed;bottom:0;left:0;right:0;z-index:15;display:flex;gap:12px;align-items:center;
     padding:6px 14px;background:color-mix(in srgb,var(--bg2) 80%, transparent);backdrop-filter:blur(8px);
     border-top:1px solid var(--box-soft);font-size:11px;color:var(--dim)}
-  .status .sep{color:var(--faint)} .status .clock{margin-left:auto;color:var(--fg)}
+  .status .sep{color:var(--faint)} .status .sync{margin-left:auto;display:inline-flex;align-items:center;gap:7px;font-weight:700}
   .spill{font-family:var(--mono);font-size:11px;color:var(--dim);background:transparent;border:1px solid var(--box);
     border-radius:999px;padding:2px 10px;cursor:pointer;white-space:nowrap}
   .spill:hover{color:var(--accent);border-color:var(--accent)}
@@ -486,7 +508,11 @@
   .empty{color:color-mix(in srgb,var(--fg) 55%,var(--accent))}
   /* the footer */
   .status{border-top:0;background:color-mix(in srgb,var(--bg2) 86%,transparent)}
-  .status .sep{color:var(--line)} #s-total{color:var(--g1)} #s-mode{color:var(--g2)} .status .clock{color:var(--accent)}
+  .status .sep{color:var(--line)} #s-total{color:var(--g1)} #s-mode{color:var(--g2)} .status .sync{color:var(--g1)}
+  /* whether the page is following the library: a dot and a word */
+  .sync i{width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor}
+  .sync.wait{color:var(--g2)} .sync.out{color:var(--g3)} .sync.wait i{animation:syncWait 1.1s ease-in-out infinite}
+  @keyframes syncWait{50%{opacity:.3}} @media(prefers-reduced-motion:reduce){.sync.wait i{animation:none}}
   /* buttons and fields everywhere */
   /* every button is filled with the theme's gradient, as the top bar's
      current page is; the one that is on (a vote cast, a favourite) takes
@@ -513,6 +539,33 @@
   .dlg .acts button.b{padding:9px 18px;font-size:13px;border-radius:10px}
   .dlg .acts button.b.quiet{background:color-mix(in srgb,var(--fg) 10%,var(--bg2));color:var(--fg)}
   .dlg .acts button.b.quiet:hover{background:color-mix(in srgb,var(--fg) 18%,var(--bg2));color:var(--fg);filter:none}
+  /* dialogs that pick from lists: the blacklist's two boxes, the collections' rows */
+  .dlg form.wide{width:min(720px,100%)}
+  .pick2{display:grid;grid-template-columns:1fr 1fr;gap:14px} @media(max-width:620px){.pick2{grid-template-columns:1fr}}
+  .dlg h4{margin:0 0 7px;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:color-mix(in srgb,var(--fg) 70%,var(--dim))}
+  .pbox{display:flex;flex-wrap:wrap;align-content:flex-start;gap:6px;height:min(46vh,340px);overflow:auto;padding:10px;border-radius:12px;background:var(--bg)}
+  .pbox.rows{display:grid;gap:7px;height:auto;max-height:min(50vh,360px);align-content:start}
+  .pempty{width:100%;padding:18px 8px;text-align:center;font-size:12px;color:color-mix(in srgb,var(--fg) 62%,var(--dim))}
+  .pchip{display:inline-flex;align-items:center;max-width:100%;padding:5px 10px;border:0;border-radius:999px;font-family:var(--mono);font-size:12px;cursor:pointer;
+    background:color-mix(in srgb,var(--t-general) 14%,var(--bg2));color:var(--t-general);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pchip.k-creator,.pchip.k-artist{color:var(--t-creator);background:color-mix(in srgb,var(--t-creator) 14%,var(--bg2))}
+  .pchip.k-character{color:var(--t-character);background:color-mix(in srgb,var(--t-character) 14%,var(--bg2))}
+  .pchip.k-series{color:var(--t-series);background:color-mix(in srgb,var(--t-series) 14%,var(--bg2))}
+  .pchip.k-meta{color:var(--t-meta);background:color-mix(in srgb,var(--t-meta) 14%,var(--bg2))}
+  button.pchip:hover{filter:brightness(1.25)}
+  .pchip.new{background:linear-gradient(135deg,var(--g2),var(--g3));color:var(--ink);font-weight:700}
+  .pchip.had{cursor:default;color:color-mix(in srgb,var(--fg) 70%,var(--dim));background:color-mix(in srgb,var(--fg) 8%,var(--bg2))}
+  .dlg .acts{align-items:center} .pnote{margin-right:auto;font-size:12px;color:var(--g2);font-weight:700}
+  .prow{display:flex;align-items:center;gap:11px;width:100%;padding:11px 12px;border:0;border-radius:11px;cursor:pointer;text-align:left;
+    font-family:var(--mono);background:color-mix(in srgb,var(--accent) 8%,var(--bg2));color:var(--fg)}
+  .prow:hover{background:color-mix(in srgb,var(--accent) 16%,var(--bg2))}
+  .prow .pck{flex:none;width:18px;height:18px;border-radius:6px;background:color-mix(in srgb,var(--fg) 16%,var(--bg))}
+  .prow.on{background:color-mix(in srgb,var(--accent) 24%,var(--bg2))}
+  .prow.on .pck,.prow.inn .pck{background:linear-gradient(135deg,var(--accent),var(--g1)) center/100% no-repeat;position:relative}
+  .prow.on .pck::after,.prow.inn .pck::after{content:"";position:absolute;left:6px;top:2px;width:4px;height:9px;border:solid var(--ink);border-width:0 2px 2px 0;transform:rotate(45deg)}
+  .prow .pn{flex:1 1 auto;min-width:0;font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .prow .pm{flex:none;font-size:11.5px;color:color-mix(in srgb,var(--fg) 62%,var(--dim))}
+  .prow.inn{cursor:default;opacity:.6}
   /* the profile picture's cropper */
   .dlg form.crop{width:min(400px,100%)}
   .cstage{position:relative;width:100%;aspect-ratio:1/1;border-radius:12px;overflow:hidden;background:var(--ink);cursor:grab;touch-action:none;user-select:none}
@@ -623,7 +676,7 @@
   <span id="s-mode">grid</span><span class="sep">│</span>
   <button class="spill" id="spill" onclick="toggleStream()"></button>
   <span style="margin-left:auto;display:flex;gap:5px;align-items:center" id="themes"></span>
-  <span class="sep">│</span><span class="clock" id="clock">--:--:--</span>
+  <span class="sep">│</span><span class="sync wait" id="sync" title="connecting to the library"><i></i><span>connecting</span></span>
 </div>
 
 <div id="viewer">
@@ -776,6 +829,7 @@ dog</code><span>two lines: two searches; a post <b>any line</b> catches</span></
 </div>
 <div id="layout-pop" class="hidden">
   <div class="lp-head"><b>Layout Settings</b><button class="lp-x" onclick="toggleLayoutPop(false)" title="close">✕</button></div>
+  <div class="lp-row">View<div class="seg" data-k="view"><button data-v="grid">Grid</button><button data-v="list">List</button></div></div>
   <div class="lp-row">Image Crop<div class="seg" data-k="crop"><button data-v="crop">Crop</button><button data-v="full">Full</button></div></div>
   <div class="lp-row">Card Size<div class="seg col" data-k="size">
     <button data-v="small"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="3" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="3" width="4.5" height="4.5" rx="1"/><rect x="3" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="3" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="16.5" width="4.5" height="4.5" rx="1"/></svg>Small</button>
@@ -885,12 +939,18 @@ function ambSample(im,c){if(!amb.on||c.dataset.amb!==undefined||!im.naturalWidth
     if(n)v=Math.round(r/n)+','+Math.round(g/n)+','+Math.round(b/n);}catch(e){}
   c.dataset.amb=v;ambIO.observe(c);}
 const ambIO=new IntersectionObserver(es=>{for(const e of es){if(e.isIntersecting)amb.seen.add(e.target);else amb.seen.delete(e.target);}ambQueue();});
-function ambQueue(){if(!amb.raf)amb.raf=requestAnimationFrame(ambApply);}
+/* The colour is worked out once the cells on screen have stopped changing
+   for a moment (0.4 s; 1.2 s at most while they keep changing). Worked out
+   on every change, a page that is filling up, or a switch from one list to
+   another, stepped through a string of in-between colours, each cutting
+   the last fade short: a jitter. Now it is one fade to where it ends up. */
+function ambQueue(){const now=performance.now();if(!amb.first)amb.first=now;clearTimeout(amb.raf);
+  amb.raf=setTimeout(ambApply,Math.max(0,Math.min(400,amb.first+1200-now)));}
 /* the average of the cells on screen becomes the page's ground */
 const AMB_EL=[document.body,...$$('#top,#side,.status,#post,#settings,#page')];   /* the surfaces that show the colour */
 function ambPaint(rgb){if(rgb===amb.last)return;amb.last=rgb;
   for(const el of AMB_EL){if(rgb)el.style.setProperty('--amb',`rgb(${rgb})`);el.style.setProperty('--amb-s',rgb?amb.strength+'%':'0%');}}
-function ambApply(){amb.raf=0;let r=0,g=0,b=0,n=0;
+function ambApply(){amb.raf=0;amb.first=0;let r=0,g=0,b=0,n=0;
   if(amb.on)for(const c of amb.seen){if(!c.isConnected){amb.seen.delete(c);ambIO.unobserve(c);continue;}
     const v=c.dataset.amb;if(!v||c.classList.contains('sblur'))continue;const p=v.split(',');r+=+p[0];g+=+p[1];b+=+p[2];n++;}
   /* nothing on screen to go by (another page, a search still loading, an
@@ -913,7 +973,7 @@ function appendCell(p){const i=state.posts.length; // index BEFORE push happens 
   if(view.kind==='feed'&&isNew(p))c.classList.add('fresh');
   if(isMoving(p)){const f=document.createElement('span');f.className='badge fmt';
     f.innerHTML=esc((p.extension||'').replace(/^\./,'').toUpperCase()||'VIDEO')+(p.has_audio?'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>':'');c.appendChild(f);
-    if(p.duration>0){const l=document.createElement('span');l.className='badge len';l.textContent=clockTime(p.duration);c.appendChild(l);}}c.onclick=()=>openViewer(state.posts.indexOf(p));$('#grid').appendChild(c);}
+    if(p.duration>0){const l=document.createElement('span');l.className='badge len';l.textContent=clockTime(p.duration);c.appendChild(l);}}c.appendChild(cellInfo(p));c.onclick=()=>openViewer(state.posts.indexOf(p));$('#grid').appendChild(c);listWatch(c);}
 async function maybeLoad(){
   if(state.loading||state.done||viewer.classList.contains('on')||$('#post').classList.contains('on'))return;
   const r=$('#sentinel').getBoundingClientRect();
@@ -933,7 +993,7 @@ function setMode(m){state.mode=m;viewer.classList.toggle('full',m==='full'||m===
   stage.classList.toggle('zoom',m==='zoom');$('#s-mode').textContent='image · '+m;if(m!=='zoom')resetZoom();}
 async function openViewer(i){if(i<0)return;state.idx=i;viewer.classList.add('on');document.body.style.overflow='hidden';
   setMode('chrome');await showCurrent();buildStrip();}
-function closeViewer(){viewer.classList.remove('on');document.body.style.overflow='';$('#s-mode').textContent='grid';
+function closeViewer(){viewer.classList.remove('on');document.body.style.overflow='';$('#s-mode').textContent=gridWord();
   const c=$('#grid').children[state.idx];if(c)c.scrollIntoView({block:'center'});}
 async function showCurrent(){const p=state.posts[state.idx];if(!p)return;resetZoom();const vv=$('#vvid');blurMedia();
   if(isVid(p)){vimg.style.display='none';vimg.removeAttribute('src');vv.style.display='';vv.src=full(p);}
@@ -1074,7 +1134,7 @@ function nsClass(ns){if(ns==='creator'||ns==='artist')return'k-creator';if(ns===
 async function openPost(){const p=state.posts[state.idx];if(!p)return;
   try{const d=await api(`/api/post/${p.id}`);state.postId=p.id;renderPost(d.post||d);$('#psearch').value=state.q;$('#post').classList.add('on');$('#post').scrollTop=0;$('#s-mode').textContent='post';}
   catch(e){toast('post load failed',1);}}
-function closePost(){$('#post').classList.remove('on');$('#s-mode').textContent=viewer.classList.contains('on')?'image':'grid';}
+function closePost(){$('#post').classList.remove('on');$('#s-mode').textContent=viewer.classList.contains('on')?'image':gridWord();}
 function viewFromPost(){/* clicking the post image opens the viewer */ closePost(); if(!viewer.classList.contains('on'))openViewer(state.idx);}
 function renderPost(post){const pv=$('#pvid');blurMedia(post.id);
   if(isVid(post)){$('#pimg').style.display='none';$('#pimg').removeAttribute('src');pv.style.display='';pv.src=full(post);}
@@ -1225,7 +1285,7 @@ function saveStreamLists(){const cur=stProfile(),name=$('#st-name').value.trim()
   setStream({profiles:stream.profiles.map(p=>p.id===cur.id?{id:p.id,name,blur,hide}:p)});fillEditor();$('#st-note').textContent='saved';}
 function openSettings(){if(!stream.profiles.some(p=>p.id===stEditing))stEditing=stream.active[0]??stream.profiles[0].id;
   renderStreamUi();fillEditor();fillAccount();$('#ac-note').textContent='';$('#settings').classList.add('on');$('#s-mode').textContent='settings';bkOpen();}
-function closeSettings(){$('#settings').classList.remove('on');$('#s-mode').textContent=viewer.classList.contains('on')?'image':'grid';}
+function closeSettings(){$('#settings').classList.remove('on');$('#s-mode').textContent=viewer.classList.contains('on')?'image':gridWord();}
 $('#st-blur-on').onchange=e=>setStream({enabled:e.target.checked});
 $('#st-hide-on').onchange=e=>setStream({hideEnabled:e.target.checked});
 $('#st-strength').oninput=e=>setStream({strength:+e.target.value});
@@ -1233,16 +1293,38 @@ for(const t of [$('#st-name'),$('#st-blur'),$('#st-hide')])t.addEventListener('i
 
 /* ---------- layout settings (kept in this browser) ---------- */
 const LKEY='booru.layout';
-const LDEF={crop:'crop',size:'medium',hover:'long',ribbons:true,sticky:true};
+const LDEF={view:'grid',crop:'crop',size:'medium',hover:'long',ribbons:true,sticky:true};
 let layout=(()=>{try{return{...LDEF,...JSON.parse(localStorage.getItem(LKEY)||'{}')}}catch(e){return{...LDEF}}})();
+/* what the footer calls the listing: the layout that is on */
+function gridWord(){return layout.view==='list'?'list':'grid';}
+/* List layout: each post is a row, the picture beside what it is (number,
+   format, size, when it came) and its tags. The tags are asked for when a
+   row comes on screen, once per post, and never for a blurred one. */
+const fmtBytes=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?Math.round(n/1024)+' KB':(n||0)+' B';
+function cellInfo(p){const d=document.createElement('div');d.className='cinfo';const when=p.posted?new Date(p.posted).toLocaleDateString():'';
+  d.innerHTML=`<div class="ci-h"><b>#${p.id}</b><span>${esc((p.extension||'').replace(/^\./,'').toUpperCase())}</span>`+
+    (p.width&&p.height?`<span>${p.width}×${p.height}</span>`:'')+`<span>${fmtBytes(p.size)}</span>`+(p.duration>0?`<span>${clockTime(p.duration)}</span>`:'')+
+    (when?`<span>${when}</span>`:'')+`</div><div class="ci-t"></div>`;return d;}
+const listIO=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting){listIO.unobserve(e.target);listTags(e.target);}},{rootMargin:'300px'});
+function listWatch(c){if(layout.view==='list'&&!c.dataset.lt)listIO.observe(c);}
+async function listTags(c){if(layout.view!=='list'||c.dataset.lt)return;const id=+c.dataset.id,box=c.querySelector('.ci-t');if(!box)return;c.dataset.lt='1';
+  if(isBlurred(id)){box.innerHTML='<span class="ci-none">tags not shown for a blurred post</span>';return;}
+  let tags=tagCache.get(id);
+  if(!tags){try{const d=await api(`/api/post/${id}`);tags=Object.keys((d.post||d).tags||{});tagCache.set(id,tags);}catch(e){delete c.dataset.lt;return;}}
+  const rank=t=>/^(creator|artist):/.test(t)?0:/^character:/.test(t)?1:/^series:/.test(t)?2:/^[a-z]+:/.test(t)?4:3;
+  const shown=[...tags].sort((a,b)=>rank(a)-rank(b)||a.localeCompare(b)).slice(0,40);
+  box.innerHTML=shown.map(t=>{const ci=t.indexOf(':'),ns=ci>0?t.slice(0,ci):'';return `<span class="ci-tag ${nsClass(ns)}">${esc((ns?t.slice(ns.length+1):t).replace(/_/g,' '))}</span>`;}).join('')+
+    (tags.length>shown.length?`<span class="ci-none">+${tags.length-shown.length} more</span>`:'')||'<span class="ci-none">no tags</span>';}
 function applyLayout(){const h=document.documentElement.classList;
+  h.toggle('lay-list',layout.view==='list');const sm=$('#s-mode');if(sm.textContent==='grid'||sm.textContent==='list')sm.textContent=gridWord();
   h.toggle('lay-full',layout.crop==='full');h.toggle('lay-small',layout.size==='small');h.toggle('lay-large',layout.size==='large');
   h.toggle('lay-no-ribbons',!layout.ribbons);h.toggle('lay-no-sticky',!layout.sticky);
   $$('#layout-pop .seg').forEach(g=>g.querySelectorAll('button').forEach(b=>b.classList.toggle('cur',layout[g.dataset.k]===b.dataset.v)));
   $$('#layout-pop .sw').forEach(b=>b.classList.toggle('on',!!layout[b.dataset.k]));
   if(layout.hover==='none')hideTip();}
 function setLayout(k,v){layout={...layout,[k]:v};try{localStorage.setItem(LKEY,JSON.stringify(layout))}catch(e){}applyLayout();
-  if(k==='size'||k==='sticky')maybeLoad();}
+  if(k==='view')$$('#grid .cell').forEach(listWatch);
+  if(k==='size'||k==='sticky'||k==='view')maybeLoad();}
 $$('#layout-pop .seg').forEach(g=>g.addEventListener('click',e=>{const b=e.target.closest('button');if(b)setLayout(g.dataset.k,b.dataset.v);}));
 $$('#layout-pop .sw').forEach(b=>b.addEventListener('click',()=>setLayout(b.dataset.k,!layout[b.dataset.k])));
 function placeLayoutPop(){const pop=$('#layout-pop'),r=$('#layout-btn').getBoundingClientRect();
@@ -1408,6 +1490,68 @@ function tagMenu(e,t){if(!t)return;e.preventDefault();const k=t.toLowerCase(),go
   if(ME.user)items.push(null,{label:ME.profile.follows.includes(k)?'unfollow':'follow',act:()=>toggleLine('follows',k)},
     {label:ME.profile.blacklist.includes(k)?'take off my blacklist':'blacklist',act:()=>toggleLine('blacklist',k)});
   items.push(null,{label:'copy tag',act:()=>copyText(t)});showMenu(e.clientX,e.clientY,items);}
+/* ---- right-click on a post: what can be done with it, here ---- */
+function postMenu(e,id){const p=state.posts.find(x=>x.id===id)||(state.post&&state.post.id===id?state.post:null);if(!p)return;e.preventDefault();hideTip&&hideTip();
+  const i=state.posts.findIndex(x=>x.id===id),items=[{title:'post #'+id}];
+  if(i>=0&&browsing())items.push({label:'open',act:()=>openViewer(i)},{label:'open its page',act:()=>{state.idx=i;openPost();}});
+  items.push({label:'open the picture in a new tab',act:()=>window.open(full(p),'_blank','noopener')});
+  if(ME.user){const v=ME.up.has(id)?1:ME.down.has(id)?-1:0;
+    items.push(null,{label:ME.fav.has(id)?'take out of favourites':'favourite',act:()=>toggleFav(id)});
+    if(ME.approved)items.push({label:v===1?'take back the vote up':'vote up',act:()=>vote(id,v===1?0:1)},{label:v===-1?'take back the vote down':'vote down',act:()=>vote(id,v===-1?0:-1)});
+    items.push({label:'add to a collection…',act:()=>collDialog(id)});
+    if(!isBlurred(id))items.push(null,{label:'blacklist its tags…',act:()=>blacklistDialog(id)});}
+  else if(ME.kind==='guest')items.push(null,{label:'sign in to favourite, collect and blacklist',act:toLogin});
+  showMenu(e.clientX,e.clientY,items);}
+$('#grid').addEventListener('contextmenu',e=>{const c=e.target.closest('.cell');if(c)postMenu(e,+c.dataset.id);});
+$('#pimg').addEventListener('contextmenu',e=>{if(state.post)postMenu(e,state.post.id);});
+/* a dialog of its own markup: cancel ([data-no]), Escape or a click outside resolves to null */
+function dlgOpen(html,done){const d=$('#dlg');d.innerHTML=html;
+  const end=v=>{dlgEnd=null;d.classList.add('hidden');d.innerHTML='';d.onmousedown=null;done(v);};dlgEnd=end;
+  d.querySelectorAll('[data-no]').forEach(b=>b.onclick=()=>end(null));
+  d.onmousedown=e=>{if(e.target===d)end(null);};
+  d.classList.remove('hidden');return{form:d.firstChild,end};}
+const tagLabel=t=>esc(t.replace(/_/g,' '));
+/* Blacklisting from a post: its tags on the left, the blacklist on the
+   right. A tag clicked on the left goes over to the right; one that was
+   put there in this dialog goes back when clicked. Nothing changes until
+   save. */
+async function blacklistDialog(id){let tags;
+  try{tags=tagCache.get(id);if(!tags){const d=await api(`/api/post/${id}`);tags=Object.keys((d.post||d).tags||{});tagCache.set(id,tags);}}catch(e){toast('the post\'s tags could not be read',1);return;}
+  const had=[...ME.profile.blacklist],added=[];tags=tags.map(t=>t.toLowerCase()).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+  const got=await new Promise(done=>{const{form,end}=dlgOpen(`<form class="wide"><h3 id="dlg-title">Blacklist tags</h3>`+
+      `<p>Click a tag of this post to put it on your blacklist. Posts with a blacklisted tag are left out of your listings.</p>`+
+      `<div class="pick2"><div><h4>this post's tags</h4><div class="pbox" id="bl-from"></div></div><div><h4>your blacklist</h4><div class="pbox" id="bl-to"></div></div></div>`+
+      `<div class="acts"><span class="pnote" id="bl-note"></span><button type="button" class="b quiet" data-no>cancel</button><button type="submit" class="b">save</button></div></form>`,done);
+    const chip=(t,cls)=>{const ci=t.indexOf(':'),ns=ci>0?t.slice(0,ci):'';return `<button type="button" class="pchip ${cls||''} ${nsClass(ns)}" data-t="${esc(t)}">${tagLabel(t)}</button>`;};
+    const draw=()=>{const left=tags.filter(t=>!had.includes(t)&&!added.includes(t));
+      $('#bl-from').innerHTML=left.map(t=>chip(t)).join('')||'<div class="pempty">'+(tags.length?'every tag of this post is on your blacklist':'this post has no tags')+'</div>';
+      $('#bl-to').innerHTML=added.map(t=>chip(t,'new')).join('')+had.map(t=>`<span class="pchip had">${tagLabel(t)}</span>`).join('')||'<div class="pempty">nothing blacklisted yet</div>';
+      $('#bl-note').textContent=added.length?`${added.length} to add`:'';form.querySelector('[type=submit]').disabled=!added.length;};
+    $('#bl-from').onclick=e=>{const b=e.target.closest('.pchip');if(b){added.unshift(b.dataset.t);draw();}};
+    $('#bl-to').onclick=e=>{const b=e.target.closest('.pchip.new');if(b){added.splice(added.indexOf(b.dataset.t),1);draw();}};
+    form.onsubmit=e=>{e.preventDefault();end(added.length?[...had,...added]:null);};draw();});
+  if(!got)return;
+  act(send('PATCH','/api/me/profile',{blacklist:got}).then(p=>{ME.profile=p;fillAccount();renderViewHead();toast(`${got.length-had.length} tag${got.length-had.length===1?'':'s'} blacklisted`);
+    closePost();closeViewer();doSearch();}));}
+/* Adding a post to collections: yours, each ticked or not; the ones it is already in are marked. */
+async function collDialog(id){let cs;try{COLLS=null;cs=await myColls();}catch(e){toast(e.message,1);return;}
+  const pick=new Set();
+  const got=await new Promise(done=>{const{form,end}=dlgOpen(`<form><h3 id="dlg-title">Add to collections</h3>`+
+      (cs.length?`<p>Choose one or more of your collections.</p><div class="pbox rows" id="cl-list">`+cs.map(c=>{const inn=c.files.includes(id);
+          return `<button type="button" class="prow${inn?' inn':''}" data-id="${c.id}"${inn?' disabled':''}><span class="pck"></span><span class="pn">${esc(c.name)}</span>`+
+            `<span class="pm">${inn?'already in it':`${c.files.length} post${c.files.length===1?'':'s'} · ${c.public?'public':'private'}`}</span></button>`;}).join('')+`</div>`
+        :`<p>You have no collections yet.</p>`)+
+      `<div class="acts"><button type="button" class="b quiet cr-reset" id="cl-new">+ new collection</button><span style="flex:1"></span>`+
+      `<button type="button" class="b quiet" data-no>cancel</button><button type="submit" class="b" disabled>add</button></div></form>`,done);
+    const ok=form.querySelector('[type=submit]');
+    if(cs.length)$('#cl-list').onclick=e=>{const r=e.target.closest('.prow');if(!r||r.disabled)return;const c=+r.dataset.id;pick.has(c)?pick.delete(c):pick.add(c);
+      r.classList.toggle('on',pick.has(c));ok.disabled=!pick.size;ok.textContent=pick.size>1?`add to ${pick.size}`:'add';};
+    $('#cl-new').onclick=()=>end('new');
+    form.onsubmit=e=>{e.preventDefault();end(pick.size?[...pick]:null);};});
+  if(got==='new'){newCollection(id);return;}
+  if(!got)return;
+  act(Promise.all(got.map(c=>send('POST',`/api/collections/${c}/files`,{add:[id]}))).then(()=>{COLLS=null;
+    toast(got.length===1?'added to '+cs.find(c=>c.id===got[0]).name:`added to ${got.length} collections`);}));}
 $('#stags').addEventListener('contextmenu',e=>{const li=e.target.closest('.stag');if(li)tagMenu(e,li.dataset.t);});
 $('#ptags').addEventListener('contextmenu',e=>{const el=e.target.closest('.tag');if(el)tagMenu(e,el.dataset.t);});
 function toggleLine(kind,t){const cur=ME.profile[kind],on=!cur.includes(t),next=on?[...cur,t]:cur.filter(x=>x!==t);
@@ -1428,17 +1572,17 @@ function collToggle(c,id){const has=c.files.includes(id);act(send('POST',`/api/c
    confirm. Resolves to null when it is cancelled (Escape, the cancel
    button, a click outside), else to the fields' values by name ({} when
    there are none). o: {title, text, ok, danger, fields:[{name,label,value,placeholder,check}]} */
+let dlgEnd=null;   /* how to cancel the dialog that is open */
+addEventListener('keydown',e=>{if(!dlgEnd)return;e.stopPropagation();if(e.key==='Escape'){e.preventDefault();dlgEnd(null);}},true);
 function ask(o){return new Promise(done=>{const d=$('#dlg'),was=document.activeElement,fields=o.fields||[];
   d.innerHTML=`<form><h3 id="dlg-title">${esc(o.title)}</h3>${o.text?`<p>${esc(o.text)}</p>`:''}`+
     fields.map(f=>f.check?`<label class="chk"><input type="checkbox" name="${f.name}"${f.value?' checked':''}>${esc(f.label)}</label>`:
       `<label>${esc(f.label)}<input name="${f.name}" value="${esc(f.value||'')}" placeholder="${esc(f.placeholder||'')}" maxlength="${f.max||200}" autocomplete="off"></label>`).join('')+
     `<div class="acts"><button type="button" class="b quiet" data-no>cancel</button><button type="submit" class="b${o.danger?' danger':''}">${esc(o.ok||'ok')}</button></div></form>`;
-  const form=d.firstChild,end=v=>{d.classList.add('hidden');d.innerHTML='';d.onmousedown=d.onkeydown=null;try{was&&was.focus();}catch(e){}done(v);};
+  const form=d.firstChild,end=v=>{dlgEnd=null;d.classList.add('hidden');d.innerHTML='';d.onmousedown=null;try{was&&was.focus();}catch(e){}done(v);};dlgEnd=end;
   form.onsubmit=e=>{e.preventDefault();const v={};for(const f of fields)v[f.name]=f.check?form.elements[f.name].checked:form.elements[f.name].value.trim();end(v);};
   form.querySelector('[data-no]').onclick=()=>end(null);
   d.onmousedown=e=>{if(e.target===d)end(null);};
-  /* keys stay in the dialog: the page's own shortcuts are not for it */
-  d.onkeydown=e=>{e.stopPropagation();if(e.key==='Escape'){e.preventDefault();end(null);}};
   d.classList.remove('hidden');const first=form.querySelector('label input:not([type=checkbox])');
   if(first){first.focus();first.select();}else form.querySelector(o.danger?'[data-no]':'[type=submit]').focus();});}
 async function newCollection(id){const got=await ask({title:'New collection',text:'Private until you make it public.',ok:'make it',
@@ -1473,7 +1617,7 @@ function collCard(c,owner){const cv=c.cover&&!isHidden(c.cover.id)?`<img class="
 
 /* a page over the grid: the collections, or someone's page */
 function openPage(title,html,kind){hideMenu();PAGE.kind=kind||'';$('#page-title').textContent=title;$('#page-body').innerHTML=html;$('#page').classList.add('on');$('#page').scrollTop=0;$('#s-mode').textContent='page';renderNav();}
-function closePage(){if(!$('#page').classList.contains('on'))return;$('#page').classList.remove('on');PAGE.kind='';renderNav();$('#s-mode').textContent=viewer.classList.contains('on')?'image':'grid';}
+function closePage(){if(!$('#page').classList.contains('on'))return;$('#page').classList.remove('on');PAGE.kind='';renderNav();$('#s-mode').textContent=viewer.classList.contains('on')?'image':gridWord();}
 $('#page-body').addEventListener('click',e=>{const r=e.target.closest('.crow');
   if(r){const c=PAGE.colls.get(+r.dataset.id),b=e.target.closest('button[data-do]');
     if(b&&c){b.dataset.do==='edit'?editCollection(c):removeCollection(c);}else openColl(+r.dataset.id);return;}
@@ -1528,7 +1672,7 @@ function cropAvatar(bmp){return new Promise(done=>{const d=$('#dlg'),S=320,R=0.8
   const fit=()=>{const k=base*z,mx=(w*k-D)/2,my=(h*k-D)/2;x=clamp(x,-mx,mx);y=clamp(y,-my,my);};
   const draw=()=>{fit();const k=base*z;cx.setTransform(2,0,0,2,0,0);cx.clearRect(0,0,S,S);cx.imageSmoothingQuality='high';cx.drawImage(bmp,S/2+x-w*k/2,S/2+y-h*k/2,w*k,h*k);};
   const setZoom=(nz,px,py)=>{nz=clamp(nz,1,5);const f=nz/z;if(px!=null){x=px-(px-x)*f;y=py-(py-y)*f;}else{x*=f;y*=f;}z=nz;zoom.value=z;draw();};
-  const end=v=>{d.classList.add('hidden');d.innerHTML='';d.onmousedown=d.onkeydown=null;try{bmp.close&&bmp.close();}catch(e){}done(v);};
+  const end=v=>{dlgEnd=null;d.classList.add('hidden');d.innerHTML='';d.onmousedown=null;try{bmp.close&&bmp.close();}catch(e){}done(v);};dlgEnd=end;
   zoom.oninput=()=>setZoom(+zoom.value);
   stage.onpointerdown=e=>{stage.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY};stage.classList.add('drag');};
   stage.onpointermove=e=>{if(!drag)return;const r=stage.getBoundingClientRect(),q=S/r.width;x+=(e.clientX-drag.x)*q;y+=(e.clientY-drag.y)*q;drag={x:e.clientX,y:e.clientY};draw();};
@@ -1538,7 +1682,6 @@ function cropAvatar(bmp){return new Promise(done=>{const d=$('#dlg'),S=320,R=0.8
   $('#cr-reset').onclick=()=>{x=y=0;setZoom(1);};
   d.querySelector('[data-no]').onclick=()=>end(null);
   d.onmousedown=e=>{if(e.target===d)end(null);};
-  d.onkeydown=e=>{e.stopPropagation();if(e.key==='Escape'){e.preventDefault();end(null);}};
   d.firstChild.onsubmit=e=>{e.preventDefault();fit();const k=base*z,side=D/k,out=document.createElement('canvas');out.width=out.height=OUT;
     const o=out.getContext('2d');o.imageSmoothingQuality='high';o.drawImage(bmp,w/2-x/k-side/2,h/2-y/k-side/2,side,side,0,0,OUT,OUT);
     out.toBlob(b=>end(b),'image/png');};
@@ -1817,19 +1960,27 @@ for(const c of $$('.cs-row code'))c.innerHTML=qColor(c.textContent);
    (a bulk retag) are gathered for a moment and handled together. */
 const live={changed:new Set(),gone:new Set(),domain:new Set(),resync:false,side:false,grid:false,t:null,es:null,retry:2000,seen:false,sideAt:0,sideT:null,gridAt:0,gridT:null,gridBusy:false};
 const LIVE_PAGES=12;  /* how many loaded result pages are read again to follow adds and deletes */
-function liveConnect(){if(!window.EventSource)return;
+/* The footer says whether what is on the page is the library as it is now:
+   "in sync" while the event stream is open (every change arrives),
+   "out of sync" when it has dropped (what is listed may be stale until it is
+   back, when everything is read again), "connecting" before the first word. */
+function setSync(k){const el=$('#sync'),w={in:['in sync','following the library: changes show here as they happen'],
+    out:['out of sync','the connection to the library dropped: what is listed may be out of date. Reconnecting…'],
+    wait:['connecting','connecting to the library'],off:['not live','this browser cannot follow changes: reload to see new posts']}[k];
+  el.className='sync'+(k==='in'?'':' '+(k==='off'?'out':k));el.lastChild.textContent=w[0];el.title=w[1];}
+function liveConnect(){if(!window.EventSource){setSync('off');return;}
   const es=new EventSource('/api/events');live.es=es;
   const take=(e,into,side)=>{try{const c=JSON.parse(e.data).change||{};
       const set=c.field==='domain'?live.domain:into;for(const id of c.ids||[])set.add(id);
       if(c.field==='domain')live.grid=true;}catch(_){}
     if(side)live.side=true;liveSoon();};
-  es.addEventListener('hello',()=>{live.retry=2000;if(live.seen){live.resync=true;liveSoon();}live.seen=true;});
+  es.addEventListener('hello',()=>{setSync('in');live.retry=2000;if(live.seen){live.resync=true;liveSoon();}live.seen=true;});
   es.addEventListener('files_changed',e=>take(e,live.changed,true));
   es.addEventListener('files_added',e=>{live.grid=true;take(e,live.changed,true);});
   es.addEventListener('files_purged',e=>{live.grid=true;take(e,live.gone,true);});
   es.addEventListener('resync',()=>{live.resync=true;liveSoon();});
   /* the browser reconnects by itself after a dropped connection; one it gave up on is retried here */
-  es.onerror=()=>{if(es.readyState===EventSource.CLOSED){es.close();setTimeout(liveConnect,live.retry);live.retry=Math.min(live.retry*2,60000);}};}
+  es.onerror=()=>{setSync('out');if(es.readyState===EventSource.CLOSED){es.close();setTimeout(liveConnect,live.retry);live.retry=Math.min(live.retry*2,60000);}};}
 function liveSoon(){if(!live.t)live.t=setTimeout(liveApply,250);}
 function streamRematch(kind){const m=SM[kind],key=streamKey(kind);if(!key||m.all)return Promise.resolve();
   /* the old matches stay in use until the new ones are known, so nothing flickers */
@@ -1889,10 +2040,8 @@ function liveSide(){clearTimeout(live.sideT);const wait=live.sideAt+4000-Date.no
   if(wait>0){live.sideT=setTimeout(liveSide,wait);return;}live.sideAt=Date.now();const q=state.q;
   api(`/api/post?query=${encodeURIComponent(q)}&page=0${viewParams()}`).then(d=>{if(state.q!==q)return;if(d.tags)renderSideTags(d.tags);
     state.total=d.total||0;$('#count').textContent=state.total.toLocaleString();$('#s-total').textContent=state.total.toLocaleString()+' posts';}).catch(()=>{});}
-function clock(){$('#clock').textContent=new Date().toTimeString().slice(0,8);}
 renderStreamUi();refreshMatcher('blur');SM.blur.ready.then(applyBlur);
 buildThemes();applyTheme((()=>{try{return localStorage.getItem('booru.theme')||'terminal'}catch(e){return'terminal'}})());
-clock();setInterval(clock,1000);
 /* signed in and following something: the home page is where one lands; a search in the address goes to that search */
 loadMe().finally(()=>{const h=decodeURIComponent(location.hash.slice(1));$('#search').value=h;
   if(!h&&ME.user&&ME.profile.follows.length){view.kind='feed';renderNav();send('PATCH','/api/me/profile',{follows_seen_ms:Date.now()}).catch(()=>{});}
