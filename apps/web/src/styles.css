@@ -4266,11 +4266,46 @@ button.icon {
   overflow: hidden;
 }
 
+/* The whole picture, fitted: laid over the stage so its size comes from the
+   stage and never from the file (a percentage height in a grid row did not
+   hold, and a large picture showed only its middle). */
+.dupes-stage {
+  position: relative;
+}
+
 .dupes-stage img,
 .dupes-stage video {
-  max-width: 100%;
-  max-height: 100%;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
+}
+
+.dupes-stage img {
+  transform-origin: center;
+  user-select: none;
+  cursor: zoom-in;
+}
+
+.dupes-stage.zoomed img {
+  cursor: grab;
+}
+
+.dupes-stage.dragging img {
+  cursor: grabbing;
+}
+
+.dupes-zoom {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
 }
 
 .dupes-facts {

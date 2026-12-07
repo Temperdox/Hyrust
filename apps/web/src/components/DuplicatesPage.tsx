@@ -1,5 +1,5 @@
 import Select from "./Select";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { DuplicateDecision } from "../api/bindings/DuplicateDecision";
 import type { FileSummary } from "../api/bindings/FileSummary";
@@ -136,6 +136,11 @@ export default function DuplicatesPage({ active, onStatus }: { active: boolean; 
   const hiddenFile = useHidden(client);
   const list = (pairs.data?.pairs ?? []).filter((p) => !skipped.has(`${p.a.id}-${p.b.id}`) && !hiddenFile(p.a.id) && !hiddenFile(p.b.id));
   const pair = list[0] ?? null;
+  // One zoom and pan for both pictures, so the same spot of each is always
+  // side by side. A new pair starts fitted.
+  const [view, setView] = useState<PairView>(FITTED);
+  const pairKey = pair ? `${pair.a.id}:${pair.b.id}` : "";
+  useEffect(() => setView(FITTED), [pairKey]);
 
   useEffect(() => {
     if (active) onStatus(`duplicates: ${stats.data?.pending_pairs ?? 0} pairs waiting`);
@@ -313,6 +318,8 @@ export default function DuplicatesPage({ active, onStatus }: { active: boolean; 
                 origins={pair.a_origins}
                 other={pair.b}
                 label="left"
+                view={view}
+                setView={setView}
                 onCompare={() => setCompare((v) => !v)}
               />
               <Side
@@ -322,6 +329,8 @@ export default function DuplicatesPage({ active, onStatus }: { active: boolean; 
                 origins={pair.b_origins}
                 other={pair.a}
                 label="right"
+                view={view}
+                setView={setView}
                 onCompare={() => setCompare((v) => !v)}
               />
             </div>
@@ -426,6 +435,19 @@ function Actions({
   );
 }
 
+/// How the pair is looked at: `s` times the fitted size, moved by x and y
+/// pixels from the middle of its frame. Both pictures use the same one.
+type PairView = { s: number; x: number; y: number };
+const FITTED: PairView = { s: 1, x: 0, y: 0 };
+const MAX_ZOOM = 24;
+
+/// Keeps the picture's frame over the stage: no dragging it off to nothing.
+function clampView(v: PairView, w: number, h: number): PairView {
+  const mx = ((v.s - 1) * w) / 2;
+  const my = ((v.s - 1) * h) / 2;
+  return { s: v.s, x: Math.min(mx, Math.max(-mx, v.x)), y: Math.min(my, Math.max(-my, v.y)) };
+}
+
 function Side({
   file,
   tags,
@@ -433,6 +455,8 @@ function Side({
   origins,
   other,
   label,
+  view,
+  setView,
   onCompare,
 }: {
   file: FileSummary;
@@ -441,18 +465,78 @@ function Side({
   origins: TagOrigins;
   other: FileSummary;
   label: string;
+  view: PairView;
+  setView: (f: (v: PairView) => PairView) => void;
   onCompare: () => void;
 }) {
   const client = useClient();
   const blurred = useBlurred(client);
+  const stage = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ x: number; y: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  // The wheel zooms around the pointer. React's wheel listener is passive,
+  // so a native one, to keep the page from scrolling too.
+  useEffect(() => {
+    const el = stage.current;
+    if (!el || !file.mime.startsWith("image/")) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      const cx = e.clientX - r.left - r.width / 2;
+      const cy = e.clientY - r.top - r.height / 2;
+      const step = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015));
+      setView((v) => {
+        const s = Math.min(MAX_ZOOM, Math.max(1, v.s * step));
+        const k = s / v.s;
+        return clampView({ s, x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k }, r.width, r.height);
+      });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [file.mime, setView]);
   const px = (f: FileSummary) => (f.width && f.height ? f.width * f.height : 0);
   const better = (mine: number, theirs: number) => (mine > theirs ? " better" : mine < theirs ? " worse" : "");
   const image = file.mime.startsWith("image/");
   return (
     <div className="dupes-side-file">
-      <div className={"dupes-stage" + (blurred(file.id) ? " stream-blur" : "")}>
+      <div
+        ref={stage}
+        className={"dupes-stage" + (blurred(file.id) ? " stream-blur" : "") + (image && view.s > 1 ? " zoomed" : "") + (dragging ? " dragging" : "")}
+        title={image ? "wheel zooms both pictures · drag moves them · double-click fits them again" : undefined}
+        onPointerDown={(e) => {
+          if (!image || e.button !== 0 || view.s <= 1) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = { x: e.clientX, y: e.clientY };
+          setDragging(true);
+        }}
+        onPointerMove={(e) => {
+          const from = drag.current;
+          if (!from) return;
+          const r = e.currentTarget.getBoundingClientRect();
+          const [dx, dy] = [e.clientX - from.x, e.clientY - from.y];
+          drag.current = { x: e.clientX, y: e.clientY };
+          setView((v) => clampView({ s: v.s, x: v.x + dx, y: v.y + dy }, r.width, r.height));
+        }}
+        onPointerUp={() => {
+          drag.current = null;
+          setDragging(false);
+        }}
+        onPointerCancel={() => {
+          drag.current = null;
+          setDragging(false);
+        }}
+        onDoubleClick={() => image && setView(() => FITTED)}
+      >
         {image ? (
-          <img src={client.contentUrl(file.id)} alt="" />
+          <>
+            <img
+              src={client.contentUrl(file.id)}
+              alt=""
+              draggable={false}
+              style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})` }}
+            />
+            {view.s > 1 && <span className="dupes-zoom">{Math.round(view.s * 100)}%</span>}
+          </>
         ) : (
           <video src={client.contentUrl(file.id)} controls muted loop controlsList="nofullscreen" onDoubleClick={(e) => e.preventDefault()} />
         )}
