@@ -126,12 +126,17 @@ export default function QualityPage(props: {
             {!s
               ? "…"
               : s.running
-                ? `scanning: ${scanned.toLocaleString()} of ${files.toLocaleString()} files looked at`
+                ? `scanning: ${scanned.toLocaleString()} of ${files.toLocaleString()} files looked at (${((100 * scanned) / (files || 1)).toFixed(1)}%)`
                 : left > 0
                   ? `${left.toLocaleString()} of ${files.toLocaleString()} files not looked at yet: only scanned files are listed`
                   : `all ${files.toLocaleString()} files looked at · ${Number(s.enlarged).toLocaleString()} look blown up`}
           </span>
-          {s?.running && <progress max={files || 1} value={scanned} aria-label="quality scan progress" />}
+          {s?.running && (
+            <div className="job-bar quality-progress" role="progressbar" aria-label="quality scan progress" aria-valuemin={0} aria-valuemax={files || 1} aria-valuenow={scanned}>
+              {/* never thinner than a sliver, so a scan that has just begun still shows */}
+              <span className="job-fill" style={{ width: `${Math.max(2, (100 * scanned) / (files || 1))}%` }} />
+            </div>
+          )}
           {s?.running ? (
             <button className="small" disabled={stop.isPending} onClick={() => stop.mutate()}>
               stop

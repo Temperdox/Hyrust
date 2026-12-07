@@ -6299,9 +6299,8 @@ button.stream-profile-name {
   gap: 10px 14px;
 }
 
-.quality-scan progress {
-  width: 140px;
-  accent-color: var(--accent);
+.quality-progress {
+  width: 220px;
 }
 
 .quality-note {
