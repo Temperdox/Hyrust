@@ -1151,6 +1151,71 @@ pub struct UserInfo {
     pub has_password: bool,
 }
 
+/// Keeping someone out: a kick (meant to be short) or a ban. Both end the
+/// account's sessions and refuse it, and the addresses named, until the
+/// time is up or the block is lifted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum BlockKind {
+    #[default]
+    Kick,
+    Ban,
+}
+
+/// A kick or ban, as the staff see it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct BlockInfo {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    pub kind: BlockKind,
+    /// The account kept out, if the block names one.
+    pub user: Option<u32>,
+    pub user_name: Option<String>,
+    /// Addresses kept out: single addresses or ranges (`203.0.113.0/24`).
+    pub addresses: Vec<String>,
+    pub reason: String,
+    pub by: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub created_ms: u64,
+    /// When it ends by itself; none for a permanent one.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub until_ms: Option<u64>,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub lifted_ms: Option<u64>,
+    pub lifted_by: Option<String>,
+    /// Still keeping someone out: not lifted and not run out.
+    pub active: bool,
+}
+
+/// What to block. An account, addresses, or both.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct NewBlock {
+    pub kind: BlockKind,
+    pub user: Option<u32>,
+    /// Addresses or ranges to keep out as well.
+    pub addresses: Vec<String>,
+    /// Also keep out the addresses the account has lately connected from.
+    pub with_addresses: bool,
+    /// How long, in minutes; none for permanent.
+    pub minutes: Option<u32>,
+    pub reason: String,
+}
+
+/// What somebody who is kept out is told.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct Blocked {
+    pub kind: BlockKind,
+    pub reason: String,
+    /// When it ends; none for a permanent one.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub until_ms: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct InviteInfo {
@@ -1165,6 +1230,9 @@ pub struct InviteInfo {
     pub note: String,
     /// Not expired and not used up.
     pub usable: bool,
+    /// The accounts that signed up with this code and are still here.
+    #[serde(default)]
+    pub used_by: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

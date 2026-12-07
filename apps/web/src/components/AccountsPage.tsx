@@ -2,11 +2,14 @@ import Select from "./Select";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AccountSettings } from "../api/bindings/AccountSettings";
+import type { BlockInfo } from "../api/bindings/BlockInfo";
+import type { BlockKind } from "../api/bindings/BlockKind";
 import type { InviteInfo } from "../api/bindings/InviteInfo";
 import type { Role } from "../api/bindings/Role";
 import type { UserInfo } from "../api/bindings/UserInfo";
 import type { UserSource } from "../api/bindings/UserSource";
 import { useClient } from "../api/context";
+import { BlockDialog, BlocksCard, timeLeft, useNow } from "./Blocks";
 import IdentityCard from "./IdentityCard";
 import RequestsCard from "./RequestsCard";
 import ReportsCard from "./ReportsCard";
@@ -44,9 +47,12 @@ export default function AccountsPage({ onStatus }: { onStatus: (s: string) => vo
   const users = useQuery({ queryKey: ["users"], queryFn: () => client.users(), enabled: at(role, "moderator") });
   const invites = useQuery({ queryKey: ["invites"], queryFn: () => client.invites(), enabled: at(role, "admin") });
   const settings = useQuery({ queryKey: ["account-settings"], queryFn: () => client.accountSettings(), enabled: at(role, "moderator") });
+  const blocks = useQuery({ queryKey: ["blocks"], queryFn: () => client.blocks(), enabled: at(role, "moderator") });
+  // The kick or ban being written: for an account, or (null) for addresses alone.
+  const [blocking, setBlocking] = useState<{ user: { id: number; name: string } | null; kind: BlockKind } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const refresh = () => {
-    for (const k of ["users", "invites", "account-settings", "auth-config", "auth-me"]) void qc.invalidateQueries({ queryKey: [k] });
+    for (const k of ["users", "invites", "account-settings", "auth-config", "auth-me", "blocks", "audit"]) void qc.invalidateQueries({ queryKey: [k] });
   };
   const act = useMutation({
     mutationFn: (f: () => Promise<unknown>) => f(),
@@ -128,14 +134,42 @@ export default function AccountsPage({ onStatus }: { onStatus: (s: string) => vo
             </div>
             <ul className="key-rows">
               {others.map((u) => (
-                <UserRow key={u.id} u={u} myRole={role} myId={me.data?.user?.id ?? null} run={run} />
+                <UserRow
+                  key={u.id}
+                  u={u}
+                  myRole={role}
+                  myId={me.data?.user?.id ?? null}
+                  run={run}
+                  block={(blocks.data ?? []).find((b) => b.active && b.user === u.id) ?? null}
+                  onBlock={(kind) => setBlocking({ user: { id: u.id, name: u.name }, kind })}
+                />
               ))}
             </ul>
           </section>
         )}
+        {at(role, "moderator") && (
+          <BlocksCard
+            blocks={blocks.data ?? []}
+            canAddresses={at(role, "admin")}
+            onBlockAddress={() => setBlocking({ user: null, kind: "ban" })}
+            onLift={(b) => run(() => client.liftBlock(b.id), `lifted the ${b.kind} on ${b.user_name ?? "that address"}`)}
+          />
+        )}
         {at(role, "admin") && <InvitesCard invites={invites.data ?? []} run={run} />}
         {role === "owner" && <IdentityCard onStatus={onStatus} />}
       </div>
+      {blocking && (
+        <BlockDialog
+          user={blocking.user}
+          kind={blocking.kind}
+          canAddresses={at(role, "admin")}
+          onCancel={() => setBlocking(null)}
+          onSubmit={(b) => {
+            run(() => client.createBlock(b), `${b.kind === "kick" ? "kicked" : "banned"} ${blocking.user?.name ?? "that address"}`);
+            setBlocking(null);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -145,11 +179,16 @@ function UserRow({
   myRole,
   myId,
   run,
+  block,
+  onBlock,
 }: {
   u: UserInfo;
   myRole: Role | undefined;
   myId: number | null;
   run: (f: () => Promise<unknown>, done?: string) => void;
+  /// The kick or ban on this account now, if there is one.
+  block: BlockInfo | null;
+  onBlock: (kind: BlockKind) => void;
 }) {
   const client = useClient();
   const [confirm, setConfirm] = useState<"remove" | "owner" | null>(null);
@@ -158,6 +197,10 @@ function UserRow({
   const roles = assignable(myRole, u.role);
   const local = u.source === "local";
   const manage = roles.length > 0;
+  const now = useNow(block ? 1000 : 60000);
+  const kept = block && (block.until_ms === null || block.until_ms > now) ? block : null;
+  // Moderators and above keep out anyone below their own role.
+  const canBlock = at(myRole, "moderator") && u.id !== myId && RANK[myRole!] > RANK[u.role];
   return (
     <li className={"key-row" + (u.status === "disabled" ? " disabled" : "")}>
       <div className="key-head">
@@ -182,9 +225,34 @@ function UserRow({
           </span>
         )}
         {u.status === "disabled" && <span className="chip muted">disabled</span>}
+        {kept && (
+          <span className="chip warn" title={kept.reason || undefined}>
+            {kept.kind === "kick" ? "kicked" : "banned"} · {kept.until_ms === null ? "for good" : timeLeft(kept.until_ms - now)}
+          </span>
+        )}
       </div>
+      {!manage && canBlock && !kept && (
+        <div className="account-actions">
+          <button className="small" onClick={() => onBlock("kick")}>
+            kick
+          </button>
+          <button className="small" onClick={() => onBlock("ban")}>
+            ban
+          </button>
+        </div>
+      )}
       {manage && (
         <div className="account-actions">
+          {canBlock && !kept && (
+            <>
+              <button className="small" onClick={() => onBlock("kick")}>
+                kick
+              </button>
+              <button className="small" onClick={() => onBlock("ban")}>
+                ban
+              </button>
+            </>
+          )}
           <button className="small" onClick={() => run(() => client.updateUser(u.id, { disabled: u.status !== "disabled" }), `${u.name} ${u.status === "disabled" ? "enabled" : "disabled"}`)}>
             {u.status === "disabled" ? "enable" : "disable"}
           </button>
@@ -445,6 +513,7 @@ function InvitesCard({ invites, run }: { invites: InviteInfo[]; run: (f: () => P
               <span className="muted small-note">
                 {i.uses}/{i.max_uses ?? "∞"} used · {i.expires_ms ? `expires ${when(i.expires_ms)}` : "never expires"} · by {i.created_by}
                 {i.note ? ` · ${i.note}` : ""}
+                {i.used_by.length > 0 ? ` · used by ${i.used_by.join(", ")}` : ""}
               </span>
               <span className="spacer" />
               {!i.usable && <span className="chip muted">{i.max_uses !== null && i.uses >= i.max_uses ? "used up" : "expired"}</span>}

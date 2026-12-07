@@ -2602,3 +2602,365 @@ async fn wrong_passwords_make_guessing_wait() {
     let (status, _, _) = call(&fx, "POST", "/api/v1/auth/signup", None, Some(json!({"name": "new10", "password": "password1"}))).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }
+
+#[tokio::test]
+async fn kicks_and_bans_keep_accounts_and_addresses_out() {
+    use axum::extract::ConnectInfo;
+    use hyrust_api::tls::PeerAddr;
+    use serde_json::{Value, json};
+    let fx = fixture(false);
+    let lib = &fx.state.library;
+    let sorrel = lib
+        .create_user(
+            &owner_actor(),
+            "sorrel",
+            "password1",
+            hyrust_core::Role::User,
+        )
+        .unwrap();
+    let mut s = lib.account_settings().unwrap();
+    s.guest_browse = true;
+    lib.set_account_settings(&owner_actor(), s).unwrap();
+
+    // a request from an address, to the API or to the booru
+    async fn from(
+        fx: &Fixture,
+        addr: &str,
+        booru: bool,
+        method: &str,
+        path: &str,
+        who: Option<(&str, &str)>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value, String) {
+        let mut req = Request::builder().method(method).uri(path);
+        if let Some((k, v)) = who {
+            req = req.header(k, v);
+        }
+        let mut req = match body {
+            Some(b) => req
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b.to_string()))
+                .unwrap(),
+            None => req.body(Body::empty()).unwrap(),
+        };
+        req.extensions_mut().insert(ConnectInfo(PeerAddr(
+            format!("{addr}:40000").parse().unwrap(),
+        )));
+        let app = if booru {
+            hyrust_api::booru::router(Arc::clone(&fx.state), None)
+        } else {
+            router(Arc::clone(&fx.state))
+        };
+        let res = app.oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            String::from_utf8_lossy(&bytes).into_owned(),
+        )
+    }
+    let sign_in = json!({"name": "sorrel", "password": "password1"});
+    let (status, out, _) = from(
+        &fx,
+        "198.51.100.7",
+        false,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(sign_in.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    let token = out["token"].as_str().unwrap().to_string();
+    let bearer = format!("Bearer {token}");
+    let me = ("authorization", bearer.as_str());
+    let admin = ("hyrust-access-key", fx.key.as_str());
+    // signing in noted where from
+    let (_, seen, _) = from(
+        &fx,
+        "203.0.113.1",
+        false,
+        "GET",
+        &format!("/api/v1/users/{}/addresses", sorrel.id),
+        Some(admin),
+        None,
+    )
+    .await;
+    assert_eq!(seen, json!(["198.51.100.7"]));
+
+    // kicked for an hour: the session is gone, and signing in again says why and for how long
+    let kick = json!({"kind": "kick", "user": sorrel.id, "minutes": 60, "reason": "cool off"});
+    let (status, block, _) = from(
+        &fx,
+        "203.0.113.1",
+        false,
+        "POST",
+        "/api/v1/blocks",
+        Some(admin),
+        Some(kick),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{block}");
+    assert_eq!(
+        (
+            block["kind"].as_str(),
+            block["active"].as_bool(),
+            block["user_name"].as_str()
+        ),
+        (Some("kick"), Some(true), Some("sorrel"))
+    );
+    let (status, _, _) = from(
+        &fx,
+        "198.51.100.7",
+        false,
+        "GET",
+        "/api/v1/auth/me",
+        Some(me),
+        None,
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "the session ended");
+    let (status, out, _) = from(
+        &fx,
+        "198.51.100.7",
+        false,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(sign_in.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        (
+            out["blocked"]["kind"].as_str(),
+            out["blocked"]["reason"].as_str()
+        ),
+        (Some("kick"), Some("cool off"))
+    );
+    assert!(out["blocked"]["until_ms"].as_u64().is_some());
+    assert!(
+        out["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("You have been kicked from this Hyrust for another"),
+        "{out}"
+    );
+    // the wrong password learns nothing of it
+    let (status, out, _) = from(
+        &fx,
+        "198.51.100.7",
+        false,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"name": "sorrel", "password": "nope"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(out.get("blocked").is_none());
+    // the account alone was kicked: the address still browses as a guest
+    let (status, _, _) = from(&fx, "198.51.100.7", true, "GET", "/api/post", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // lifted: back in
+    let (status, lifted, _) = from(
+        &fx,
+        "203.0.113.1",
+        false,
+        "DELETE",
+        &format!("/api/v1/blocks/{}", block["id"]),
+        Some(admin),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (status, lifted["active"].as_bool()),
+        (StatusCode::OK, Some(false))
+    );
+    let (status, out, _) = from(
+        &fx,
+        "198.51.100.7",
+        false,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(sign_in.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    let bearer = format!("Bearer {}", out["token"].as_str().unwrap());
+    let me = ("authorization", bearer.as_str());
+
+    // banned for good, with the addresses the account came from
+    let ban =
+        json!({"kind": "ban", "user": sorrel.id, "with_addresses": true, "reason": "<b>spam</b>"});
+    let (status, block, _) = from(
+        &fx,
+        "203.0.113.1",
+        false,
+        "POST",
+        "/api/v1/blocks",
+        Some(admin),
+        Some(ban),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{block}");
+    assert_eq!(block["addresses"], json!(["198.51.100.7"]));
+    assert!(block["until_ms"].is_null());
+    // from that address nothing answers, signed in or not: the API with what to say...
+    for who in [Some(me), None] {
+        let (status, out, _) = from(
+            &fx,
+            "198.51.100.7",
+            false,
+            "GET",
+            "/api/v1/auth/config",
+            who,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            out["error"].as_str(),
+            Some("You are banned from this Hyrust for good. Reason: <b>spam</b>")
+        );
+    }
+    let (status, out, _) = from(&fx, "198.51.100.7", true, "GET", "/api/post", None, None).await;
+    assert_eq!(
+        (status, out["blocked"]["kind"].as_str()),
+        (StatusCode::FORBIDDEN, Some("ban"))
+    );
+    // ...and the booru's pages with a page that says it (the reason as text, never as markup)
+    let (status, _, page) = from(&fx, "198.51.100.7", true, "GET", "/", None, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(
+        page.contains("<h1>Banned</h1>")
+            && page.contains("&lt;b&gt;spam&lt;/b&gt;")
+            && page.contains("This does not run out."),
+        "{page}"
+    );
+    // other addresses are untouched, and the staff's own key works from anywhere not blocked
+    let (status, _, _) = from(&fx, "198.51.100.8", true, "GET", "/api/post", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, list, _) = from(
+        &fx,
+        "203.0.113.1",
+        false,
+        "GET",
+        "/api/v1/blocks",
+        Some(admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["active"] == true)
+            .count(),
+        1
+    );
+    // nobody blocks the address they are on
+    let own = json!({"kind": "ban", "addresses": ["203.0.113.1"]});
+    let (status, _, _) = from(
+        &fx,
+        "203.0.113.1",
+        false,
+        "POST",
+        "/api/v1/blocks",
+        Some(admin),
+        Some(own),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // the audit log has it all, and the invite a newcomer came in on
+    let mut s = lib.account_settings().unwrap();
+    s.signup_invites = true;
+    lib.set_account_settings(&owner_actor(), s).unwrap();
+    let invite = lib
+        .create_invite(&owner_actor(), &Default::default())
+        .unwrap();
+    let (status, out, _) = from(
+        &fx,
+        "198.51.100.9",
+        false,
+        "POST",
+        "/api/v1/auth/signup",
+        None,
+        Some(json!({"name": "tansy", "password": "password1", "invite": invite.code})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    let lines: Vec<String> = lib
+        .audit(&owner_actor())
+        .unwrap()
+        .into_iter()
+        .map(|a| format!("{} {}", a.actor, a.summary))
+        .collect();
+    assert!(
+        lines.iter().any(|l| *l
+            == format!(
+                "tansy signed up with the invite code {} (local made it)",
+                invite.code
+            )),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.ends_with("kicked sorrel for 1 hour: cool off")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.ends_with("lifted the kick on sorrel")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.ends_with("banned sorrel and 1 address for good: <b>spam</b>")),
+        "{lines:?}"
+    );
+    assert_eq!(lib.invites().unwrap()[0].used_by, vec!["tansy".to_string()]);
+    // an ordinary account neither sees the list nor adds to it
+    let (_, out, _) = from(
+        &fx,
+        "198.51.100.9",
+        false,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"name": "tansy", "password": "password1"})),
+    )
+    .await;
+    let bearer = format!("Bearer {}", out["token"].as_str().unwrap());
+    let tansy = ("authorization", bearer.as_str());
+    let (status, _, _) = from(
+        &fx,
+        "198.51.100.9",
+        false,
+        "GET",
+        "/api/v1/blocks",
+        Some(tansy),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = from(
+        &fx,
+        "198.51.100.9",
+        false,
+        "POST",
+        "/api/v1/blocks",
+        Some(tansy),
+        Some(json!({"kind": "kick", "user": sorrel.id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

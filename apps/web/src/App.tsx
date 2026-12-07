@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { Client, loadConnection, saveConnection, SESSION_PREFIX, type Connection } from "./api/client";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Client, listenForBlocked, loadConnection, saveConnection, SESSION_PREFIX, type Connection } from "./api/client";
+import type { Blocked } from "./api/bindings/Blocked";
+import { BlockedScreen } from "./components/Blocks";
 import { ClientContext } from "./api/context";
 import Connect from "./components/Connect";
 import Workspace from "./components/Workspace";
@@ -9,6 +11,21 @@ export default function App() {
   // One client per connection: a new one each render would restart the event
   // stream and everything keyed on it.
   const client = useMemo(() => (conn ? new Client(conn) : null), [conn]);
+  // Kicked or banned: any answer may say so, and it takes over the screen.
+  const [blocked, setBlocked] = useState<Blocked | null>(null);
+  useEffect(() => {
+    listenForBlocked(setBlocked);
+    return () => listenForBlocked(null);
+  }, []);
+  const retry = useCallback(() => {
+    // An account that was kicked has no session left: start from signing in.
+    // (An address block answers again at once and brings this screen back.)
+    if (conn && (conn.key === "" || conn.key.startsWith(SESSION_PREFIX))) {
+      saveConnection(null);
+      setConn(null);
+    }
+    setBlocked(null);
+  }, [conn]);
 
   // Back from single sign-on: the session is a cookie on this origin, so
   // connect with no stored credential and let the browser send it.
@@ -27,6 +44,8 @@ export default function App() {
       })
       .catch(() => undefined);
   }, [conn]);
+
+  if (blocked) return <BlockedScreen blocked={blocked} onRetry={retry} />;
 
   if (!conn || !client) {
     return (

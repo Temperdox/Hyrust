@@ -29,9 +29,9 @@ export default (h) => {
     async "booru-viewer"() {
       await h.ev(`openViewer(Math.max(0, state.posts.findIndex((p, i) => i > 8 && !JSON.stringify(p).includes("enlarged") && !JSON.stringify(p).includes("webm")))).then(()=>1)`); await h.sleep(2500);
       await h.mouse(700, 500, "move"); await h.sleep(500);
-      await h.shot("booru-viewer", [{ q: "#vimg", n: 1, pad: -4 }, { q: ".vtop button:last-child", n: 2 }, { q: "#strip .sthumb.cur", n: 3, pad: 2 }, { q: "#viewer .strip", n: 4, pad: 0, where: "tr" }]);
+      await h.shot("booru-viewer", [{ q: ".vtop button:last-child", n: 1, where: "tr" }, { q: "#strip .sthumb.cur", n: 2, pad: 2 }]);
       await h.ev(`openPost().then(()=>1)`); await h.sleep(2500);
-      await h.shot("booru-post", [{ q: "#pimg", n: 1, pad: 0 }, { q: "#pacts", n: 2 }, { q: "#ptags", n: 3, pad: 3 }, { q: "#pinfo", n: 4, pad: 3 }, { q: "#psearch", n: 5 }]);
+      await h.shot("booru-post", [{ q: "#psearch", n: 1, pad: 1 }, { q: "#pacts", n: 2, pad: 1, where: "rm" }, { q: "#ptags", n: 3, pad: 1, where: "rm" }]);
       await h.ev(`(()=>{const b=[...document.querySelectorAll('#pacts button')].find(x=>x.innerText.trim()==='report');b.click();return 1})()`); await h.sleep(900);
       await h.ev(`(()=>{const c=[...document.querySelectorAll("#dlg input[type=checkbox]")];if(c[1])c[1].click();return c.length})()`); await h.shot("booru-report", [{ q: "#dlg label", n: 1 }, { q: "#dlg input:not([type=checkbox]), #dlg textarea", n: 2 }, { q: "#dlg button:last-child", n: 3, where: "tr" }], { clip: "#dlg > *", margin: 60 });
       await h.esc(); await h.ev(`(document.querySelector('#dlg .x, #dlg button')||{click(){}}).click()`); await h.sleep(300);
@@ -64,7 +64,14 @@ export default (h) => {
       await h.ev(`document.querySelectorAll('#themes .theme-dot')[0].click()`); await h.sleep(500);
       await h.click("#acct-btn"); await h.sleep(700); await say("acct menu", "#acctm"); await h.shot("booru-acct-menu", [{ q: "#acctm", n: 1 }], { clip: [840, 0, 600, 520] });
       await h.ev(`document.body.click()`);
+      await h.ev(`(()=>{const m=document.querySelector('#acctm');if(m&&m.getBoundingClientRect().width)document.querySelector('#acct-btn').click();return 1})()`); await h.sleep(400);
       await h.ev(`openSlideshow()`); await h.sleep(3000); await h.shot("booru-slideshow", [{ q: "#page .card, #page section", n: 1, pad: 3 }, { q: { text: "start slideshow" }, n: 2, where: "tr" }]);
+      // for the picture of it running: draw from the hand-picked wallpapers alone
+      const tick = (name) => h.ev(`(()=>{const l=[...document.querySelectorAll('#page label')].find(x=>x.innerText.trim().split(String.fromCharCode(10))[0].trim().startsWith(${JSON.stringify(name)}));const c=l&&l.querySelector('input[type=checkbox]');if(c)c.click();return !!c})()`);
+      await h.ev(`(()=>{const q=document.querySelector('#ss-q');q.value='';q.dispatchEvent(new Event('input',{bubbles:true}));q.dispatchEvent(new Event('change',{bubbles:true}));return 1})()`);
+      console.log('  ticks', await tick('posts'), await tick('wallpapers')); await h.sleep(400);
+      await h.ev(`ssToggle()`); await h.sleep(6000); await h.mouse(700, 420, "move"); await h.sleep(700); console.log(await h.ev(`G.outline("#ss-dock",3)+G.outline("#ss-panel",2)`)); await h.shot("booru-slideshow-running", [{ q: "#ssp-head", n: 1, where: "tr" }, { q: "#ss-keys", n: 2 }, { q: "#ss-go", n: 3, where: "tr" }]);
+      await h.ev(`ssToggle()`); await h.sleep(800); await tick('wallpapers'); await tick('posts'); await h.sleep(300);
       await h.ev(`document.querySelector('#page .back, #page button').click()`); await h.sleep(500);
       await h.ev(`openUser && [...document.querySelectorAll('#acctm *')].find(x=>x.innerText.trim()==='my page')?.click()`); await h.sleep(2000); await h.shot("booru-profile");
     },
@@ -75,7 +82,7 @@ export default (h) => {
       const conns = [{ name: "Home", hyrust: "http://192.168.1.20:8787", booru: "http://192.168.1.20:8872" }, { name: "River's library", hyrust: "https://hyrust.example.net", booru: "https://booru.example.net" }];
       await h.ev(`setState(${JSON.stringify({ connections: conns, active: 0, view: "hyrust", managing: true, trouble: "" })})`); await h.sleep(600);
       console.log(await h.ev(`G.outline('body',3)`));
-      await h.shot("connect-page", [{ q: ["#v-hyrust", "#v-booru"], n: 1 }, { q: "#conns", n: 2 }, { q: "#list", n: 3, pad: 3 }, { q: "form, #form, .form", n: 4, pad: 3 }]);
+      await h.shot("connect-page", [{ q: "#list", n: 1, pad: 3 }, { q: "form, #form, .form", n: 2, pad: 3 }]);
       await h.ev(`setState(${JSON.stringify({ connections: conns, active: 0, view: "hyrust", managing: false, trouble: "" })})`); await h.sleep(600);
       console.log("bar:", await h.ev(`JSON.stringify((document.querySelector('.bar,#bar,header')||document.body).getBoundingClientRect())`));
       await h.shot("connect-bar");

@@ -22,6 +22,9 @@ import type { JobInfo } from "./bindings/JobInfo";
 import type { JobItemStatus } from "./bindings/JobItemStatus";
 import type { JobItemsResponse } from "./bindings/JobItemsResponse";
 import type { JobLogLineInfo } from "./bindings/JobLogLineInfo";
+import type { BlockInfo } from "./bindings/BlockInfo";
+import type { Blocked } from "./bindings/Blocked";
+import type { NewBlock } from "./bindings/NewBlock";
 import type { ErrorResponse } from "./bindings/ErrorResponse";
 import type { FileDetail } from "./bindings/FileDetail";
 import type { LibraryStats } from "./bindings/LibraryStats";
@@ -123,9 +126,18 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /// Set when the answer was "you are kicked or banned".
+    public blocked?: Blocked,
   ) {
     super(message);
   }
+}
+
+/// Called whenever the server answers that this person is kicked or
+/// banned, whatever was asked: the app shows it in place of everything.
+let onBlocked: ((b: Blocked) => void) | null = null;
+export function listenForBlocked(f: ((b: Blocked) => void) | null) {
+  onBlocked = f;
 }
 
 const STORAGE_KEY = "hyrust.connection";
@@ -183,13 +195,16 @@ export class Client {
     const res = await fetch(url.toString(), init);
     if (!res.ok) {
       let message = res.statusText;
+      let blocked: Blocked | undefined;
       try {
-        const err = (await res.json()) as ErrorResponse;
+        const err = (await res.json()) as ErrorResponse & { blocked?: Blocked };
         message = err.error;
+        blocked = err.blocked;
       } catch {
         // not json
       }
-      throw new ApiError(res.status, message);
+      if (blocked) onBlocked?.(blocked);
+      throw new ApiError(res.status, message, blocked);
     }
     // 204 No Content (sign-out, removals) has no body to read
     if (res.status === 204) return undefined as T;
@@ -475,6 +490,18 @@ export class Client {
   }
   createInvite(body: NewInvite) {
     return this.request<InviteInfo>("POST", "/invites", body);
+  }
+  blocks() {
+    return this.request<BlockInfo[]>("GET", "/blocks");
+  }
+  createBlock(body: NewBlock) {
+    return this.request<BlockInfo>("POST", "/blocks", body);
+  }
+  liftBlock(id: number) {
+    return this.request<BlockInfo>("DELETE", `/blocks/${id}`);
+  }
+  userAddresses(id: number) {
+    return this.request<string[]>("GET", `/users/${id}/addresses`);
   }
   identitySettings() {
     return this.request<IdentitySettings>("GET", "/accounts/identity");

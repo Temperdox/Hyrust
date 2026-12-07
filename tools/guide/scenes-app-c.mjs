@@ -40,6 +40,33 @@ export default (h) => {
       await say("review", ".page-slot:not([hidden]) .reports-card", 1200); await h.outline(".page-slot:not([hidden]) .reports-card", 5);
       await h.shot("accounts-review");
     },
+    async "blocks"() {
+      await h.go(h.APP + "/", 3500);
+      // start clean: lift what earlier runs left, then ban one account for good
+      const api = (method, path, body) => h.ev(`(async()=>{const k=JSON.parse(localStorage.getItem("hyrust.connection")).key;const r=await fetch("/api/v1"+${JSON.stringify(path)},{method:${JSON.stringify(method)},headers:{"Hyrust-Access-Key":k,"content-type":"application/json"},body:${body ? JSON.stringify(JSON.stringify(body)) : "undefined"}});return JSON.stringify(await r.json().catch(()=>null))})()`).then((t) => JSON.parse(t));
+      for (const b of await api("GET", "/blocks")) if (b.active) await api("DELETE", "/blocks/" + b.id);
+      const users = await api("GET", "/users");
+      const id = (n) => users.find((u) => u.name === n).id;
+      await api("POST", "/blocks", { kind: "ban", user: id("bramble"), minutes: null, reason: "reposting removed pictures after two warnings" });
+      await api("POST", "/blocks", { kind: "ban", addresses: ["203.0.113.0/24"], minutes: 10080, reason: "sign-up spam from this range" });
+      await h.rail("accounts"); await h.sleep(2500);
+      const row = (name, button) => h.ev(`(()=>{const b=[...G.slot().querySelectorAll('.key-row')].filter(r=>r.querySelector('b')?.innerText.trim()===${JSON.stringify(name)}).flatMap(r=>[...r.querySelectorAll('button')]).find(x=>x.innerText.trim()===${JSON.stringify(button)});if(b){b.scrollIntoView({block:'center'});b.click()}return !!b})()`);
+      console.log("  kick button", await row("sorrel", "kick")); await h.sleep(700);
+      await h.type(".block-dialog textarea", "arguing in the comments: take an hour off"); await h.sleep(300);
+      await h.shot("blocks-dialog", [{ q: ".block-kind", n: 1 }, { q: ".block-durations", n: 2, where: "tr" }, { q: ".block-dialog textarea", n: 3, where: "tr" }, { q: ".block-dialog label.inline", n: 4, where: "tr" }, { q: ".block-dialog .dialog-actions .danger", n: 5, where: "tr" }], { clip: ".block-dialog", margin: 26 });
+      await h.click(".block-dialog .dialog-actions .danger"); await h.sleep(1500);
+      await h.scrollTo({ card: "accounts" });
+      await h.shot("blocks-accounts", [{ q: { nth: [".account-actions", 0] }, n: 1 }, { q: { nth: [".key-head .chip.warn", 1] }, n: 2 }], { clip: { card: "accounts" }, margin: 22 });
+      await card("blocks-list", "kicked and banned", [{ q: { nth: [".block-left", 0] }, n: 1 }, { q: { nth: [".block-row button", 0] }, n: 2, where: "tr" }, { q: { text: "block an address" }, n: 3 }]);
+      await card("accounts-invites", "invite codes");
+      // what the kicked person sees: sign out of the app, then sign in as them
+      await h.click({ tip: "disconnect" }); await h.sleep(1500);
+      await h.ev(`(()=>{const b=[...document.querySelectorAll('.connect-modes button')].find(x=>x.innerText.trim()==='account');b&&b.click();return !!b})()`); await h.sleep(400);
+      await h.type(".connect input[autocomplete=username]", "sorrel"); await h.type(".connect input[type=password]", "demo-password-1"); await h.sleep(300);
+      await h.click(".connect button[type=submit]"); await h.sleep(2000);
+      await h.shot("blocked-app", [], { clip: ".blocked-card", margin: 40 });
+      await h.go(h.APP + "/", 3000);
+    },
     async "audit"() {
       await h.rail("audit"); await h.sleep(2500);
       await say("audit", { card: "audit log" }, 900); await h.outline(".page-slot:not([hidden]) .audit-card", 4);

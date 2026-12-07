@@ -435,6 +435,7 @@ function Actions({
   const strength = v.confidence >= 0.5 ? "clearly" : v.confidence >= 0.25 ? "probably" : "slightly";
   const reasons = (v.lean === "a" ? v.forA : v.forB).join(", ");
   return (
+    <div className="dupes-actions-wrap">
     <div className="dupes-actions">
       <div className="act-side left">
         <button className={"small better" + (v.lean === "a" ? " recommended" : "")} disabled={pending} onClick={() => act("a-better")} title="1">
@@ -480,6 +481,7 @@ function Actions({
           right is better ▶
         </button>
       </div>
+    </div>
     </div>
   );
 }

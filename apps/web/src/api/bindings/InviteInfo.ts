@@ -4,4 +4,8 @@ export type InviteInfo = { code: string, created_by: string, created_ms: number,
 /**
  * Not expired and not used up.
  */
-usable: boolean, };
+usable: boolean, 
+/**
+ * The accounts that signed up with this code and are still here.
+ */
+used_by: Array<string>, };

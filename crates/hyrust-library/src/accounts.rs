@@ -181,6 +181,7 @@ fn invite_info(code: &str, i: &InviteRecord, now: u64) -> InviteInfo {
         uses: i.uses,
         note: i.note.clone(),
         usable: invite_usable(i, now),
+        used_by: Vec::new(),
     }
 }
 
@@ -362,6 +363,7 @@ impl Library {
         if w.user_id_by_name(&rec.name)?.is_some() {
             return Err(invalid(format!("the name {:?} is taken", rec.name)));
         }
+        let mut used: Option<(String, String)> = None;
         if let Some(c) = &code {
             // Count the use in the same transaction, re-checked, so two
             // sign-ups cannot both take an invite's last use.
@@ -371,9 +373,25 @@ impl Library {
             }
             i.uses += 1;
             w.put_invite(c, &i)?;
+            used = Some((c.clone(), i.created_by.clone()));
         }
         let id = w.allocate_user_id()?;
         w.put_user(id, &rec)?;
+        if let Some((c, by)) = &used {
+            // who came in on whose invite, for the record
+            let who = Actor {
+                role,
+                name: rec.name.clone(),
+                user_id: Some(id),
+            };
+            crate::reports::log(
+                &mut w,
+                &who,
+                "accounts",
+                format!("signed up with the invite code {c} ({by} made it)"),
+                None,
+            )?;
+        }
         w.commit()?;
         self.emit(Change::AccountsChanged);
         Ok(SignupOutcome { user: user_info(id, &rec), pending: role == Role::Unverified })
@@ -708,7 +726,21 @@ impl Library {
 
     pub fn invites(&self) -> Result<Vec<InviteInfo>> {
         let now = now_ms();
-        let mut v: Vec<InviteInfo> = self.store.read()?.invites()?.iter().map(|(c, i)| invite_info(c, i, now)).collect();
+        let r = self.store.read()?;
+        let users = r.users()?;
+        let mut v: Vec<InviteInfo> = r
+            .invites()?
+            .iter()
+            .map(|(c, i)| {
+                let mut info = invite_info(c, i, now);
+                info.used_by = users
+                    .iter()
+                    .filter(|(_, u)| u.invite.as_deref() == Some(c.as_str()))
+                    .map(|(_, u)| u.name.clone())
+                    .collect();
+                info
+            })
+            .collect();
         v.sort_by_key(|i| std::cmp::Reverse(i.created_ms));
         Ok(v)
     }

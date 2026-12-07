@@ -13,6 +13,7 @@ pub mod identity;
 pub mod activity;
 pub mod arrange;
 pub mod backup;
+pub mod blocks;
 pub mod config;
 mod detail;
 mod duplicates;
@@ -130,6 +131,8 @@ pub struct Library {
     /// The files some lists of tags hide, as last worked out: see
     /// `hidden_files_cached`.
     hidden_cache: std::sync::Mutex<Vec<visibility::HiddenEntry>>,
+    /// Kicks and bans, as stored: read on every request (see `blocks`).
+    blocks: std::sync::RwLock<Option<blocks::BlockState>>,
 }
 
 impl Library {
@@ -169,6 +172,7 @@ impl Library {
             video: hyrust_media::VideoTools::locate(config.ffmpeg.as_deref()).map(Arc::new),
             video_failed: Default::default(),
             hidden_cache: Default::default(),
+            blocks: Default::default(),
             config,
             events: EventBus::new(),
         })

@@ -178,6 +178,60 @@ async fn logout(State(state): State<SharedState>, req: Request) -> Response {
     res
 }
 
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// The page somebody kicked or banned gets in place of the booru: what
+/// happened, why, and how long is left, counting down.
+fn blocked_page(b: &hyrust_api_types::Blocked) -> Response {
+    let (title, lead) = match b.kind {
+        hyrust_api_types::BlockKind::Kick => ("Kicked", "You have been kicked from this Hyrust."),
+        hyrust_api_types::BlockKind::Ban => ("Banned", "You are banned from this Hyrust."),
+    };
+    let reason = if b.reason.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<p class=\"why\"><span>Reason</span>{}</p>",
+            escape(&b.reason)
+        )
+    };
+    let left = match b.until_ms {
+        Some(u) => format!(
+            "<p class=\"left\"><span>Time left</span><b id=\"left\" data-until=\"{u}\">{}</b></p>",
+            hyrust_library::blocks::span_words(u.saturating_sub(hyrust_core::now_ms()))
+        ),
+        None => {
+            "<p class=\"left\"><span>Time left</span><b>This does not run out.</b></p>".to_string()
+        }
+    };
+    let html = BLOCKED
+        .replace("{title}", title)
+        .replace("{lead}", lead)
+        .replace("{reason}", &reason)
+        .replace("{left}", &left);
+    let mut res = (axum::http::StatusCode::FORBIDDEN, Html(html)).into_response();
+    res.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    res
+}
+
+const BLOCKED: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0d1117;color:#e6edf3;font:16px/1.55 system-ui,"Segoe UI",sans-serif}
+main{width:min(460px,calc(100vw - 40px));padding:30px 32px;border-radius:18px;background:#161b22;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+h1{margin:0 0 6px;font-size:26px}p{margin:10px 0}span{display:block;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#8b949e}
+.why,.left{margin-top:18px}b{font-size:18px}.why{white-space:pre-wrap;overflow-wrap:anywhere}</style></head>
+<body><main><h1>{title}</h1><p>{lead}</p>{reason}{left}</main>
+<script>(()=>{const e=document.getElementById("left");if(!e)return;const u=+e.dataset.until;const n=(k,w)=>k+" "+w+(k===1?"":"s");
+const t=()=>{const ms=u-Date.now();if(ms<=0){location.reload();return}const s=Math.floor(ms/1000),d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60),c=s%60;
+e.textContent=d?n(d,"day")+" "+n(h,"hour"):h?n(h,"hour")+" "+n(m,"minute"):m?n(m,"minute")+" "+n(c,"second"):n(c,"second")};t();setInterval(t,1000)})()</script></body></html>"#;
+
 /// Paths anyone may open: the sign-in page and what it calls.
 fn is_open(path: &str) -> bool {
     matches!(path, "/login" | "/logout" | "/health") || path.starts_with("/auth/") || path.starts_with("/vendor/")
@@ -209,6 +263,18 @@ async fn authenticate(State(state): State<SharedState>, mut req: Request, next: 
         let lib = Arc::clone(&state.library);
         if crate::blocking(move || lib.account_settings()).await?.guest_browse {
             caller = Some(Caller::guest());
+        }
+    }
+    // Kicked or banned: the pages say so, everything else answers 403.
+    if !state.config.no_auth && path != "/health" && !path.starts_with("/vendor/") {
+        let who = caller.clone().unwrap_or_else(Caller::anonymous);
+        if let Some(b) = crate::accounts::kept_out(&state, &who, peer, req.headers()).await {
+            let page = path == "/" || path == "/login";
+            return Ok(if page {
+                blocked_page(&b)
+            } else {
+                crate::accounts::blocked_response(&b)
+            });
         }
     }
     let caller = match caller {

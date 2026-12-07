@@ -251,6 +251,11 @@ pub async fn authenticate(
             "missing Hyrust-Access-Key header",
         ));
     };
+    if !state.config.no_auth
+        && let Some(b) = crate::accounts::kept_out(&state, &caller, peer, req.headers()).await
+    {
+        return Ok(crate::accounts::blocked_response(&b));
+    }
     let mut caller = caller;
     // Like a guest, an unverified account browses the booru and never the
     // rest of the API (its own account routes ask for no permission).

@@ -59,7 +59,7 @@ export default function Connect({ onConnected }: { onConnected: (c: Connection) 
       }
       onConnected(conn);
     } catch (err) {
-      if (err instanceof ApiError) setError(`${err.status}: ${err.message}`);
+      if (err instanceof ApiError) setError(err.blocked ? err.message : `${err.status}: ${err.message}`);
       else setError(`could not reach ${target}: ${(err as Error).message}`);
     } finally {
       setBusy(false);

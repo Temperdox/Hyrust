@@ -152,9 +152,14 @@ PARTS = [
   ("fig", "accounts-overview", "The accounts page.", ["<b>Sign-up and guests</b>, and who decides requests and reports.", "<b>Waiting for approval</b>.", "<b>Post review</b>: accounts with reports waiting.", "<b>Subscription requests</b> from users."]),
   ("fig", "accounts-settings", "How people get in.", []),
   ("ul", ["<b>Guests may browse the booru</b>: without signing in, within the content rules for guests. The app stays closed to them.", "<b>Sign-ups wait for approval</b>, <b>an invite code lets people in at once</b>, or <b>open</b>. Approval and invite codes can both be on: with a code people get in at once, without one they wait.", "Who may accept <b>subscription requests</b> and who may <b>review reports</b>: a least role, plus any accounts you tick."]),
-  ("figs", [("accounts-approval", "Approving a sign-up."), ("accounts-add", "Adding an account yourself."), ("accounts-invites", "Invite codes, with a use limit and an expiry.")]),
-  ("fig", "accounts-list", "Everyone, with their role.", []),
+  ("figs", [("accounts-approval", "Approving a sign-up."), ("accounts-add", "Adding an account yourself."), ("accounts-invites", "Invite codes, with a use limit, an expiry and who used each.")]),
+  ("fig", "blocks-accounts", "Everyone, with their role.", ["<b>Kick</b> and <b>ban</b> sit with the other things you can do to an account.", "Someone kept out shows it here, with the time left."]),
   ("p", "Change a role with the menu on the right; disable an account, reset its password or remove it underneath. Moderators approve sign-ups; admins make moderators; only the owner makes admins."),
+  ("h", "Kicking and banning"),
+  ("p", "Both sign the account out everywhere at once and keep it out until the time is up or you lift it. A kick is meant to be short and a ban long, but either can last minutes, days or for good. Moderators and above keep out anyone below their own role."),
+  ("fig", "blocks-dialog", "Kicking somebody.", ["Kick or ban.", "How long: one of these, or your own number of minutes, hours or days.", "The reason. They see it.", "Admins and the owner can also block the addresses the account lately connected from, and type more addresses or ranges.", "Do it."]),
+  ("figs", [("blocked-app", "What the person sees when they try to connect: what happened, why, and the time left, counting down."), ("blocks-list", "Everyone kept out, with the time left. Lift one to let them back early.")]),
+  ("ul", ["<b>An account block</b> follows the account wherever it signs in from. If guests may browse, the person can still look around signed out: block their address too if you want them gone entirely.", "<b>An address block</b> stops everyone at that address, signed in or not, on the app, the booru and the API. Use <b>block an address</b> for someone with no account. A range such as <code>203.0.113.0/24</code> works too.", "Your own address, this computer's own, and very wide ranges are refused, so you cannot lock yourself out. The owner is never kept out by an address.", "Behind a reverse proxy, list the proxy under trusted proxies (accounts page, sign-in services) first. Otherwise every visitor appears to come from the proxy and an address block would stop them all.", "Every kick, ban and lift is in the audit log, and a kick or ban still in force can be undone from there."]),
   ("fig", "accounts-requests", "Subscription requests.", ["Choose what accepting does: add the search to a collection, or accept without adding it (say, because you already follow it).", "Accept, with a word back if you like.", "Or deny."]),
 ]),
 ("keys", "Access keys for apps and AI agents", [
@@ -178,7 +183,7 @@ PARTS = [
 ]),
 ("audit", "The audit log", [
   ("fig", "audit", "The audit log.", []),
-  ("p", "Every change to accounts, invites, account settings, subscription requests and report decisions is a line here, with who did it and when. Role changes, disabling an account and report decisions have an <b>undo</b>."),
+  ("p", "Every change to accounts, invites, account settings, subscription requests and report decisions is a line here, with who did it and when. Signing up with an invite code is a line too, naming the code and who made it, and the invite itself lists who used it. Role changes, disabling an account, kicks, bans and report decisions have an <b>undo</b>."),
 ]),
 ]),
 ("The booru", [
@@ -191,8 +196,8 @@ PARTS = [
   ("fig", "booru-layout", "Layout settings.", ["Grid or list, cropped or full pictures, card size, hover text. Changes apply as you click, and are remembered."]),
 ]),
 ("booru-post", "Viewing a post", [
-  ("fig", "booru-viewer", "The viewer.", ["The picture. Large ones open in steps, as in the app.", "<b>Open post</b> for its page.", "Where you are.", "The film strip: click to jump, or use the arrow keys."]),
-  ("fig", "booru-post", "A post's page.", ["The picture.", "Favourite, vote up or down, add to a collection, report.", "Its tags, by namespace. Click one to search for it.", "Its size, dimensions, rating and date.", "Search from here."]),
+  ("fig", "booru-viewer", "The viewer. Large pictures open in steps, as in the app.", ["<b>Open post</b> for its page.", "Where you are in the film strip. Click another picture to jump to it, or use the arrow keys."]),
+  ("fig", "booru-post", "A post's page.", ["Search from here.", "Favourite, vote up or down, add to a collection, report.", "Its tags, by namespace. Click one to search for it. Under them: its size, dimensions, rating and date."]),
   ("fig", "booru-collect", "Adding to a collection.", ["Pick one of your collections, or make a new one."]),
   ("fig", "booru-report", "Reporting a post.", ["Tick the tags that are the trouble: one at least.", "Say why, if you like.", "Report. You will not see the post again unless staff dismiss the report."]),
 ]),
@@ -205,6 +210,7 @@ PARTS = [
 ]),
 ("slideshow", "Slideshow", [
   ("fig", "booru-slideshow", "Setting up a slideshow.", ["What to show: tags, the places to draw from (home, posts, favourites, collections), how often tagged pictures come up, and the timing.", "Start."]),
+  ("fig", "booru-slideshow-running", "A slideshow running. Everything but the picture fades away after a moment and comes back when you move the mouse.", ["The settings, to change the timing, tags and places without stopping.", "The keys.", "Stop."]),
   ("keys", [("← →", "back and forward"), ("Space", "pause and resume"), ("Esc", "stop"), ("Wheel / drag", "zoom and move, while paused")]),
 ]),
 ("booru-look", "Booru themes", [
@@ -256,7 +262,7 @@ PARTS = [
 ]),
 ("connect", "Hyrust Connect: an app for somebody else's Hyrust", [
   ("p", "Hyrust Connect is a small Windows app for people who use a Hyrust they do not run: a friend's, or your own on a server. It is one window with the app and the booru in it, and a list of saved connections."),
-  ("fig", "connect-page", "The connections page.", ["Switch between Hyrust and the booru.", "Your saved connections. Click one to switch to it.", "Each connection: use it, change it, remove it.", "Add one: a name, the Hyrust address, and the booru's if it is somewhere else (otherwise the same host, port 8872)."]),
+  ("fig", "connect-page", "The connections page.", ["Your saved connections: open the one in use, switch to another, change it, remove it.", "Add one: a name, the Hyrust address, and the booru's if it is somewhere else (otherwise the same host, port 8872)."]),
   ("fig", "connect-window", "In use: Connect's bar above the app. (Put together from two captures: the bar and the app.)", []),
   ("p", "Download <code>hyrust-connect-&lt;version&gt;-windows-x64.exe</code> from the releases page. It needs nothing installed besides the webview that is part of Windows. You sign in to each Hyrust as you would in a browser."),
 ]),
@@ -264,6 +270,7 @@ PARTS = [
 ]
 
 FAQ = [
+  ("How do I remove someone who is causing trouble?", "<p>On the accounts page, <b>kick</b> them for a while or <b>ban</b> them, with a reason they will see. Admins can block their addresses at the same time. See <a href='#accounts'>Accounts</a>.</p>"),
 ("Where are my files and my database?", "In the library folder: <code>%APPDATA%\\Hyrust</code> on Windows, <code>~/Library/Application Support/Hyrust</code> on macOS, <code>~/.local/share/hyrust</code> on Linux, or wherever you pointed <code>--root</code>. Settings → library shows the exact paths."),
 ("How do I reach Hyrust from my phone or another computer?", "Set <code>host = \"0.0.0.0\"</code> in <code>desktop.toml</code> and restart. Hyrust then asks for a key or an account. The first admin key is written to <code>admin-key.txt</code> beside the config. To put it on the internet, run it behind HTTPS."),
 ("What is the difference between the app and the booru?", "The app manages the library: importing, tagging, duplicates, accounts, settings. The booru is for browsing and sharing: it is what you give friends. Both show the same files; content rules decide what each person sees."),

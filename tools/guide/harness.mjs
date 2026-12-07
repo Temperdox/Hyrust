@@ -71,7 +71,7 @@ await send("Page.addScriptToEvaluateOnNewDocument", { source: `
         const box = document.createElement("div");
         box.style.cssText = "position:absolute;left:" + x + "px;top:" + y + "px;width:" + w + "px;height:" + h + "px;border:3px solid #ff2d43;border-radius:12px;box-shadow:0 0 0 2px rgba(255,255,255,.55),0 4px 18px rgba(0,0,0,.45)";
         const badge = document.createElement("div"); badge.textContent = n;
-        const where = m.where || "tl"; const bx = where.includes("r") ? x + w - 13 : x - 13, by = where.includes("b") ? y + h - 13 : y - 13;
+        const where = m.where || "tl"; const bx = where.includes("r") ? x + w - 13 : x - 13, by = where.includes("b") ? y + h - 13 : where.includes("m") ? y + h / 2 - 13 : y - 13;
         badge.style.cssText = "position:absolute;left:" + Math.max(2, Math.min(innerWidth - 28, bx)) + "px;top:" + Math.max(2, Math.min(innerHeight - 28, by)) + "px;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;color:#fff;background:" + color + ";border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.5)";
         layer.append(box, badge);
       });

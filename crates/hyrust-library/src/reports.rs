@@ -75,6 +75,9 @@ pub(crate) struct Undo {
     /// Whether an account was disabled.
     #[serde(default)]
     pub(crate) disabled: Option<(u32, bool)>,
+    /// A kick or ban to lift.
+    #[serde(default)]
+    pub(crate) block: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -354,6 +357,12 @@ impl Library {
         if !all && !self.may_review_reports(actor)? {
             return Err(forbidden("the audit log is for admins, the owner and those who review reports"));
         }
+        let live: std::collections::HashSet<u64> = self
+            .blocks()?
+            .iter()
+            .filter(|b| b.active)
+            .map(|b| b.id)
+            .collect();
         let mut out = Vec::new();
         for (id, bytes) in self.store.read()?.audit_newest(MAX_AUDIT)? {
             let r: AuditRecord = decode_json(&bytes)?;
@@ -366,7 +375,11 @@ impl Library {
                 actor: r.actor,
                 kind: r.kind,
                 summary: r.summary,
-                can_undo: r.undo.is_some() && r.undone_ms.is_none(),
+                // a kick or ban that is over has nothing left to undo
+                can_undo: r.undone_ms.is_none()
+                    && r.undo
+                        .as_ref()
+                        .is_some_and(|u| u.block.is_none_or(|b| live.contains(&b))),
                 undone_ms: r.undone_ms,
                 undone_by: r.undone_by,
             });
@@ -394,6 +407,10 @@ impl Library {
         }
         if let Some((user, was)) = undo.disabled {
             self.set_user_disabled(actor, user, was)?;
+        }
+        if let Some(block) = undo.block {
+            // the undo line says it; a second "lifted" line would only repeat it
+            self.lift_block_logged(actor, block, false)?;
         }
         if !undo.restore.is_empty() {
             let ids: Vec<FileId> = undo.restore.iter().map(|f| FileId::new(*f)).collect();

@@ -6473,3 +6473,150 @@ button.stream-profile-name {
 .share-note {
   font-size: 12px;
 }
+
+/* kicks and bans */
+.block-dialog {
+  width: min(540px, 94vw);
+  gap: 12px;
+}
+.block-dialog .block-kind {
+  width: 200px;
+}
+.block-field {
+  display: grid;
+  gap: 6px;
+}
+.block-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-soft);
+}
+.block-durations {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.block-custom {
+  display: inline-flex;
+  gap: 4px;
+}
+.block-custom input {
+  width: 74px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.block-custom select {
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.block-dialog textarea {
+  resize: vertical;
+  min-height: 52px;
+  font: inherit;
+}
+.block-dialog p {
+  margin: 0;
+  line-height: 1.5;
+}
+.block-seen {
+  overflow-wrap: anywhere;
+}
+.block-row .key-head b {
+  overflow-wrap: anywhere;
+}
+.block-left {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--danger);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.block-why {
+  padding: 0 2px;
+  overflow-wrap: anywhere;
+}
+.block-past {
+  justify-self: start;
+  margin: 2px 8px;
+}
+.blocked-card {
+  width: min(460px, 90vw);
+  display: grid;
+  gap: 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  padding: 30px 32px;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.blocked-card h1,
+.blocked-card p {
+  margin: 0;
+}
+.blocked-fact {
+  display: grid;
+  gap: 2px;
+}
+.blocked-fact span {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.blocked-fact p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.blocked-fact b {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.blocked-card button {
+  justify-self: start;
+}
+
+/* duplicates: in a narrow pane the verdict's reasons go under its button,
+   so the button keeps its shape */
+.dupes-actions-wrap {
+  container-type: inline-size;
+}
+.act-side button.better {
+  flex: none;
+  white-space: nowrap;
+}
+@container (max-width: 1080px) {
+  .act-side {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .act-side.right {
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    justify-content: flex-start;
+  }
+  .act-side .verdict {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .act-side.right .verdict {
+    text-align: right;
+  }
+}
+/* narrower still: the two verdict buttons share a row, the rest sits below */
+@container (max-width: 720px) {
+  .dupes-actions {
+    grid-template-columns: 1fr 1fr;
+    align-items: start;
+  }
+  .act-middle {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .act-neutral {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+}

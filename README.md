@@ -430,6 +430,14 @@ it, and `hyrust user ...` does on a stopped library (`hyrust user add NAME
 --role owner` makes the owner; an admin key holder can also claim
 ownership on the accounts page).
 
+Someone causing trouble can be kicked or banned from the accounts page,
+for a time or for good, with a reason. It signs them out at once, and when
+they try to connect they are told what happened, why, and how long is
+left. Admins can block addresses or ranges as well (the ones an account
+lately connected from, or typed in), which stops everyone there on the
+app, the booru and the API. Kicks, bans, lifts and who signed up with
+which invite code are all in the audit log.
+
 Signed in, the booru is one's own: a home page of new posts from the
 tags and searches one follows, favourites, up and down votes, collections
 (private until made public), a tag blacklist, a page with an avatar and a

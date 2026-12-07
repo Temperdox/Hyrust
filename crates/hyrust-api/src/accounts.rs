@@ -10,7 +10,9 @@ use axum::Json;
 use axum::extract::{Extension, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use hyrust_api_types::{AccountSettings, InviteInfo, NewInvite, SignupOutcome, UserInfo};
+use hyrust_api_types::{
+    AccountSettings, BlockInfo, Blocked, InviteInfo, NewBlock, NewInvite, SignupOutcome, UserInfo,
+};
 use hyrust_core::Role;
 use hyrust_library::accounts::Actor;
 use serde::Deserialize;
@@ -40,6 +42,9 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/users/{id}/transfer-ownership", post(users_transfer))
         .route("/invites", get(invites_list).post(invites_create))
         .route("/invites/{code}", axum::routing::delete(invites_revoke))
+        .route("/blocks", get(blocks_list).post(blocks_create))
+        .route("/blocks/{id}", axum::routing::delete(blocks_lift))
+        .route("/users/{id}/addresses", get(user_addresses))
 }
 
 /// The account routes the booru serves on its own port: signing in, up
@@ -73,6 +78,41 @@ fn need(c: &Caller, role: Role) -> Result<(), ApiError> {
     } else {
         Err(ApiError::forbidden(format!("this needs a {} or above", role.name())))
     }
+}
+
+/// The answer somebody who is kicked or banned gets, whatever they asked
+/// for: 403 with what to tell them, and the block itself for a page that
+/// wants to show the time counting down.
+pub fn blocked_response(b: &Blocked) -> Response {
+    let body = json!({ "error": hyrust_library::blocks::blocked_message(b, hyrust_core::now_ms()), "status": 403, "blocked": b });
+    (StatusCode::FORBIDDEN, Json(body)).into_response()
+}
+
+/// Is whoever sent this request kicked or banned: their account, or the
+/// address they come from? Also notes, now and then, the address a
+/// signed-in account comes from (for "and their addresses"). The owner is
+/// never kept out by an address.
+pub async fn kept_out(
+    state: &SharedState,
+    caller: &Caller,
+    peer: Option<std::net::SocketAddr>,
+    headers: &HeaderMap,
+) -> Option<Blocked> {
+    let lib = &state.library;
+    let now = hyrust_core::now_ms();
+    let due = caller.user_id.filter(|u| lib.address_due(*u, now));
+    // working out the address asks the library for the proxy settings, so
+    // only when something will use it
+    let ip = if due.is_some() || lib.any_address_blocked() {
+        crate::identity::client_ip(state, peer, headers).await
+    } else {
+        None
+    };
+    if let (Some(user), Some(ip)) = (due, ip) {
+        let lib = Arc::clone(lib);
+        let _ = blocking(move || lib.saw_address(user, ip)).await;
+    }
+    lib.blocked(caller.user_id, ip.filter(|_| caller.role != Role::Owner))
 }
 
 /// The session token a request carries in the `hyrust_session` cookie.
@@ -145,6 +185,16 @@ async fn login(State(state): State<SharedState>, peer: Peer, headers: HeaderMap,
     let (token, user, days) = match out {
         Ok(v) => {
             state.guard.succeeded(ip, &name);
+            // A kicked or banned account is told so, with the right password only.
+            if let Some(b) = state.library.blocked(Some(v.1.id), None) {
+                let (lib, token) = (Arc::clone(&state.library), v.0.clone());
+                let _ = blocking(move || lib.log_out(&token)).await;
+                return Ok(blocked_response(&b));
+            }
+            if let Some(ip) = ip {
+                let (lib, id) = (Arc::clone(&state.library), v.1.id);
+                let _ = blocking(move || lib.saw_address(id, ip)).await;
+            }
             v
         }
         Err(e) => {
@@ -407,4 +457,64 @@ async fn invites_revoke(State(state): State<SharedState>, Extension(caller): Ext
     let lib = Arc::clone(&state.library);
     let gone = blocking(move || lib.revoke_invite(&a, &code)).await?;
     Ok(if gone { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND })
+}
+
+// Kicks and bans
+
+async fn blocks_list(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+) -> ApiResult<Json<Vec<BlockInfo>>> {
+    need(&caller, Role::Moderator)?;
+    let lib = Arc::clone(&state.library);
+    let admin = caller.role.at_least(Role::Admin);
+    let mut list = blocking(move || lib.blocks()).await?;
+    // Addresses are for admins: a moderator sees that there are some.
+    if !admin {
+        for b in &mut list {
+            b.addresses = b
+                .addresses
+                .iter()
+                .map(|_| "an address".to_string())
+                .collect();
+        }
+    }
+    Ok(Json(list))
+}
+
+async fn blocks_create(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    peer: Peer,
+    headers: HeaderMap,
+    Json(body): Json<NewBlock>,
+) -> ApiResult<Json<BlockInfo>> {
+    let a = actor(&caller);
+    let ip = crate::identity::client_ip(&state, peer.0, &headers).await;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(
+        blocking(move || lib.create_block(&a, ip, &body)).await?,
+    ))
+}
+
+async fn blocks_lift(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<u64>,
+) -> ApiResult<Json<BlockInfo>> {
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.lift_block(&a, id)).await?))
+}
+
+/// The addresses an account lately connected from: what "and their
+/// addresses" would block.
+async fn user_addresses(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<u32>,
+) -> ApiResult<Json<Vec<String>>> {
+    need(&caller, Role::Admin)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.addresses_of(id)).await?))
 }
