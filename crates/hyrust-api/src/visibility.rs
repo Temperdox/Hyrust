@@ -12,7 +12,24 @@ pub async fn hidden(state: &SharedState, caller: &Caller) -> Result<Option<Arc<R
     let lib = Arc::clone(&state.library);
     let role = caller.role;
     let prefix = caller.key_prefix.clone();
-    Ok(blocking(move || lib.hidden_for(role, prefix.as_deref())).await?)
+    // What the content rules hide from the caller's role, and what was
+    // hidden from this one account after it reported it.
+    let user = crate::social::keeper(caller);
+    Ok(blocking(move || {
+        let rules = lib.hidden_for(role, prefix.as_deref())?;
+        let own = match user {
+            Some(u) => lib.user_hidden(u)?,
+            None => RoaringBitmap::new(),
+        };
+        if own.is_empty() {
+            return Ok(rules);
+        }
+        Ok(Some(Arc::new(match rules {
+            Some(r) => &*r | &own,
+            None => own,
+        })))
+    })
+    .await?)
 }
 
 pub fn is_hidden(hidden: &Option<Arc<RoaringBitmap>>, id: u32) -> bool {

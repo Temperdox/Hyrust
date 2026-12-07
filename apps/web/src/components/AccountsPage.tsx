@@ -9,6 +9,8 @@ import type { UserSource } from "../api/bindings/UserSource";
 import { useClient } from "../api/context";
 import IdentityCard from "./IdentityCard";
 import RequestsCard from "./RequestsCard";
+import ReportsCard from "./ReportsCard";
+import AuditCard from "./AuditCard";
 
 /// Accounts: the people who sign in to the booru (and, staff, to this
 /// app). Guests are anyone not signed in. A moderator approves sign-ups;
@@ -117,6 +119,7 @@ export default function AccountsPage({ onStatus }: { onStatus: (s: string) => vo
             </ul>
           </section>
         )}
+        <ReportsCard onStatus={onStatus} />
         <RequestsCard onStatus={onStatus} />
         {at(role, "moderator") && (
           <section className="card keys-list">
@@ -132,6 +135,7 @@ export default function AccountsPage({ onStatus }: { onStatus: (s: string) => vo
           </section>
         )}
         {at(role, "admin") && <InvitesCard invites={invites.data ?? []} run={run} />}
+        <AuditCard onStatus={onStatus} />
         {role === "owner" && <IdentityCard onStatus={onStatus} />}
       </div>
     </div>
@@ -302,6 +306,36 @@ function SettingsCard({
                   disabled={!canEdit}
                   checked={s.request_users.includes(u.id)}
                   onChange={(e) => set({ request_users: e.target.checked ? [...s.request_users, u.id] : s.request_users.filter((x) => x !== u.id) })}
+                />
+                {u.name} <span className="muted small-note">({u.role})</span>
+              </label>
+            ))}
+          </div>
+        );
+      })()}
+      <h3>post review</h3>
+      <label>
+        reported posts are reviewed by
+        <Select disabled={!canEdit} value={s.report_role} onChange={(e) => set({ report_role: e.target.value as Role })}>
+          <option value="user">users and above</option>
+          <option value="moderator">moderators and above</option>
+          <option value="admin">admins and the owner</option>
+          <option value="owner">the owner only</option>
+        </Select>
+      </label>
+      {(() => {
+        const below = users.filter((u) => u.status === "active" && RANK[u.role] >= RANK.user && RANK[u.role] < RANK[s.report_role]);
+        if (below.length === 0) return null;
+        return (
+          <div className="request-users">
+            <span className="muted small-note">and these accounts as well:</span>
+            {below.map((u) => (
+              <label className="inline" key={u.id}>
+                <input
+                  type="checkbox"
+                  disabled={!canEdit}
+                  checked={s.report_users.includes(u.id)}
+                  onChange={(e) => set({ report_users: e.target.checked ? [...s.report_users, u.id] : s.report_users.filter((x) => x !== u.id) })}
                 />
                 {u.name} <span className="muted small-note">({u.role})</span>
               </label>

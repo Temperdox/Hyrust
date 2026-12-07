@@ -6046,3 +6046,146 @@ button.stream-profile-name {
 .search-panel.collapsed .search-fold-btn svg {
   transform: rotate(90deg);
 }
+
+/* ---- post review: accounts with reports, and what each reported ---- */
+.report-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.reported {
+  display: grid;
+  gap: 10px;
+}
+
+.reported-bar,
+.reported-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.reported-bar input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.reported-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  max-height: 520px;
+  overflow: auto;
+}
+
+.reported-grid:empty {
+  display: none;
+}
+
+.reported-post {
+  position: relative;
+  display: grid;
+  grid-template-rows: 150px auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.reported-post img {
+  width: 100%;
+  height: 150px;
+  object-fit: contain;
+  background: var(--card-soft);
+}
+
+.reported-post.picked {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.reported-why {
+  padding: 6px 8px;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reported-open {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--card) 85%, transparent);
+  color: inherit;
+  text-decoration: none;
+  opacity: 0;
+}
+
+.reported-post:hover .reported-open,
+.reported-open:focus {
+  opacity: 1;
+}
+
+/* ---- the audit log ---- */
+.audit-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0 8px;
+  display: grid;
+  gap: 4px;
+}
+
+.audit-rows li {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr) auto 56px;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--card-soft);
+  font-size: 12.5px;
+}
+
+.audit-rows li.undone .audit-what {
+  opacity: 0.6;
+}
+
+.audit-kind {
+  justify-self: start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.audit-kind.accounts {
+  background: color-mix(in srgb, #7c8cff 22%, transparent);
+}
+
+.audit-kind.requests {
+  background: color-mix(in srgb, #f0a94a 24%, transparent);
+}
+
+.audit-more {
+  margin: 8px;
+  justify-self: start;
+}

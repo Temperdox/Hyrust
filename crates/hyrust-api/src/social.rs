@@ -31,7 +31,7 @@ use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::Query;
-use hyrust_api_types::{CollectionBody, CollectionInfo, NewSubRequest, ProfilePatch, SubRequestDecision, SubRequestInfo, UserProfile};
+use hyrust_api_types::{AuditEntry, NewReport, ReportUser, ReportedPost, ResolveReportsBody, CollectionBody, CollectionInfo, NewSubRequest, ProfilePatch, SubRequestDecision, SubRequestInfo, UserProfile};
 use hyrust_core::{Permission, Role};
 use hyrust_library::Library;
 use roaring::RoaringBitmap;
@@ -58,6 +58,12 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/api/requests", get(requests).post(create_request))
         .route("/api/requests/{id}", axum::routing::delete(delete_request))
         .route("/api/requests/{id}/decide", post(decide_request))
+        .route("/api/post/{id}/report", put(report).delete(withdraw_report))
+        .route("/api/reports", get(report_users))
+        .route("/api/reports/{user}", get(reported_posts))
+        .route("/api/reports/{user}/resolve", post(resolve_reports))
+        .route("/api/audit", get(audit))
+        .route("/api/audit/{id}/undo", post(undo_audit))
 }
 
 /// Whose favourites, votes, picture and the rest these are: the caller's
@@ -103,7 +109,10 @@ async fn me(State(state): State<SharedState>, Extension(caller): Extension<Calle
         let name = if local { lib.local_name()? } else { name };
         let votes = lib.votes(id)?;
         let may_decide = lib.may_decide_requests(&actor)?;
+        let may_review = lib.may_review_reports(&actor)?;
         Ok(json!({
+            "may_review_reports": may_review,
+            "reported": lib.my_reports(id)?,
             "user": { "id": id, "name": name, "role": role, "local": local },
             "profile": lib.profile(id)?,
             "favourites": lib.favourites(id)?.iter().collect::<Vec<u32>>(),
@@ -475,6 +484,87 @@ async fn decide_request(
     let lib = Arc::clone(&state.library);
     let actor = crate::accounts::actor(&caller);
     Ok(Json(blocking(move || lib.decide_request(&actor, id, body)).await?))
+}
+
+// Reported posts
+
+/// Report a post: an approved account, of a post it can see.
+async fn report(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<u32>,
+    body: Option<Json<NewReport>>,
+) -> ApiResult<Json<Value>> {
+    let user = approved(&caller)?;
+    post_seen(&state, &caller, id).await?;
+    let reason = body.map(|b| b.0.reason).unwrap_or_default();
+    let lib = Arc::clone(&state.library);
+    blocking(move || lib.report_post(user, id, &reason)).await?;
+    Ok(Json(json!({ "reported": true })))
+}
+
+async fn withdraw_report(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u32>) -> ApiResult<Json<Value>> {
+    let user = signed_in(&caller)?;
+    let lib = Arc::clone(&state.library);
+    blocking(move || lib.withdraw_report(user, id)).await?;
+    Ok(Json(json!({ "reported": false })))
+}
+
+async fn report_users(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<Vec<ReportUser>>> {
+    let lib = Arc::clone(&state.library);
+    let actor = crate::accounts::actor(&caller);
+    Ok(Json(blocking(move || lib.report_users(&actor)).await?))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ReportedQuery {
+    /// Tags, as the booru's search takes them: narrows the reported posts.
+    q: String,
+}
+
+async fn reported_posts(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(user): Path<u32>,
+    Query(q): Query<ReportedQuery>,
+) -> ApiResult<Json<Vec<ReportedPost>>> {
+    let lib = Arc::clone(&state.library);
+    let actor = crate::accounts::actor(&caller);
+    let (terms, _, _) = crate::hybooru::translate(&q.q);
+    Ok(Json(
+        blocking(move || {
+            // A search that cannot be read finds nothing, as in the booru.
+            let within = if terms.is_empty() { None } else { Some(lib.search_bitmap(&terms, None, None).unwrap_or_default()) };
+            lib.reported_posts(&actor, user, within.as_ref())
+        })
+        .await?,
+    ))
+}
+
+async fn resolve_reports(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(user): Path<u32>,
+    Json(body): Json<ResolveReportsBody>,
+) -> ApiResult<Json<Value>> {
+    let lib = Arc::clone(&state.library);
+    let actor = crate::accounts::actor(&caller);
+    let n = blocking(move || lib.resolve_reports(&actor, user, &body.files, body.action)).await?;
+    Ok(Json(json!({ "files": n })))
+}
+
+async fn audit(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<Vec<AuditEntry>>> {
+    let lib = Arc::clone(&state.library);
+    let actor = crate::accounts::actor(&caller);
+    Ok(Json(blocking(move || lib.audit(&actor)).await?))
+}
+
+async fn undo_audit(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u64>) -> ApiResult<Json<Value>> {
+    let lib = Arc::clone(&state.library);
+    let actor = crate::accounts::actor(&caller);
+    blocking(move || lib.undo_audit(&actor, id)).await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn delete_request(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u64>) -> ApiResult<Json<Value>> {

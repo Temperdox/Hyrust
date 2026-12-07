@@ -1785,6 +1785,8 @@ pub(crate) fn event_stream(
                         Change::ContentRulesChanged => "content_rules_changed",
                         Change::AccountsChanged => "accounts_changed",
                         Change::RequestsChanged => "requests_changed",
+                        Change::ReportsChanged => "reports_changed",
+                        Change::AuditChanged => "audit_changed",
                         Change::DuplicatesChanged => "duplicates_changed",
             Change::TagRulesChanged { .. } => "tag_rules_changed",
                         Change::IndexRebuilt => "index_rebuilt",

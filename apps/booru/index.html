@@ -372,33 +372,33 @@
   #ss-dock.gone #ss-keys,#ss-dock.gone:not(.paused) #ss-go{opacity:0;pointer-events:none!important;transition:opacity 1.2s ease}
   #ss-go svg{width:13px;height:13px;fill:currentColor}
   #ss-panel{position:fixed;left:22px;top:84px;z-index:201;width:268px;max-height:calc(100vh - 190px);overflow:auto;display:none;
-    padding:0;border-radius:12px;background:rgba(12,14,20,.78);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(8px);color:#c9d1e0;font-size:12px;
+    padding:0;border-radius:12px;background:linear-gradient(120deg,var(--accent),var(--g1));border:0;box-shadow:0 6px 22px rgba(0,0,0,.45);color:var(--bg);font-size:12px;font-weight:600;
     opacity:1;transition:opacity .15s ease}
   #ss-panel.run{display:block} #ss-panel.gone{opacity:0;pointer-events:none;transition:opacity 1.2s ease}
   /* its heading stays where it is; the settings unfold downwards under it and fold back up */
-  #ssp-head{display:flex;align-items:center;gap:9px;width:100%;padding:12px 14px;border:0;background:transparent;color:#eef2f8;font-family:var(--mono);font-size:12px;font-weight:700;cursor:pointer}
+  #ssp-head{display:flex;align-items:center;gap:9px;width:100%;padding:12px 14px;border:0;background:transparent;color:var(--bg);font-family:var(--mono);font-size:12px;font-weight:700;cursor:pointer}
   #ssp-head svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
   /* the arrow points the way the panel will go: down to unfold, up to fold */
   #ssp-head .chev{margin-left:auto;transition:transform .25s ease} #ss-panel.open #ssp-head .chev{transform:rotate(180deg)}
-  #ssp-head:hover{color:var(--accent)}
+  #ssp-head:hover{filter:brightness(1.12)}
   #ssp-body{display:grid;grid-template-rows:0fr;transition:grid-template-rows .28s ease}
   #ss-panel.open #ssp-body{grid-template-rows:1fr}
   #ssp-in{min-height:0;overflow:hidden;padding:0 14px;visibility:hidden;transition:visibility 0s linear .28s}
   #ss-panel.open #ssp-in{visibility:visible;transition:visibility 0s;padding-bottom:14px}
-  #ss-panel h4{margin:14px 0 8px;font-size:11px;font-weight:700;color:#8e98ad;text-transform:lowercase} #ss-panel h4:first-of-type{margin-top:2px}
-  .ssp-row{display:flex;align-items:center;gap:8px;margin-bottom:6px} .ssp-row>span{flex:1;min-width:0} .ssp-row b{min-width:44px;text-align:center;color:#eef2f8}
-  .ssp-row button.st{width:26px;height:26px;border-radius:7px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.06);color:#eef2f8;
-    font-family:var(--mono);font-size:15px;line-height:1;cursor:pointer} .ssp-row button.st:hover{border-color:var(--accent);color:var(--accent)}
+  #ss-panel h4{margin:14px 0 8px;font-size:11px;font-weight:700;color:var(--bg);opacity:.72;text-transform:lowercase} #ss-panel h4:first-of-type{margin-top:2px}
+  .ssp-row{display:flex;align-items:center;gap:8px;margin-bottom:6px} .ssp-row>span{flex:1;min-width:0} .ssp-row b{min-width:44px;text-align:center;color:var(--bg)}
+  .ssp-row button.st{width:26px;height:26px;border-radius:7px;border:0;background:rgba(6,8,12,.82);color:#eef2f8;
+    font-family:var(--mono);font-size:15px;line-height:1;cursor:pointer} .ssp-row button.st:hover{color:var(--accent)}
   .ssp-tags{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px} .ssp-tags:empty{display:none}
-  .ssp-tags button{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:3px 8px;border-radius:999px;border:1px solid rgba(255,255,255,.2);
-    background:rgba(255,255,255,.06);color:#eef2f8;font-family:var(--mono);font-size:11.5px;cursor:pointer}
+  .ssp-tags button{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:3px 8px;border-radius:999px;border:1px solid transparent;
+    background:rgba(6,8,12,.82);color:#eef2f8;font-family:var(--mono);font-size:11.5px;cursor:pointer}
   .ssp-tags button.not{color:var(--g3)} .ssp-tags button:hover{border-color:var(--g3)} .ssp-tags button i{font-style:normal;opacity:.6}
-  #ss-panel .sform{margin:0;background:rgba(0,0,0,.35)} #ss-panel .chk{margin:0 0 6px;color:#dbe1ec;font-size:12px}
+  #ss-panel .sform{margin:0;background:rgba(6,8,12,.82)} #ss-panel .chk{margin:0 0 6px;color:var(--bg);font-size:12px}
   #ss-panel .chk span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  #ssp-places{max-height:170px;overflow:auto} #ssp-note{margin-top:10px;color:var(--g2);line-height:1.5} #ssp-note:empty{display:none}
+  #ssp-places{max-height:170px;overflow:auto} #ssp-note{margin-top:10px;color:var(--bg);line-height:1.5} #ssp-note:empty{display:none}
   #ss.paused{cursor:zoom-in} #ss.paused.zoomed{cursor:grab} #ss.paused.drag{cursor:grabbing}
-  #ss-keys{display:none;align-items:center;gap:16px;padding:8px 14px;border-radius:10px;background:rgba(12,14,20,.72);border:1px solid rgba(255,255,255,.14);
-    backdrop-filter:blur(6px);color:#c9d1e0;font-size:12px;white-space:nowrap}
+  #ss-keys{display:none;align-items:center;gap:16px;padding:8px 14px;border-radius:10px;background:linear-gradient(120deg,var(--accent),var(--g1));border:0;box-shadow:0 6px 22px rgba(0,0,0,.45);
+    color:var(--bg);font-size:12px;font-weight:700;white-space:nowrap}
   #ss-dock.run #ss-keys{display:flex}
   #ss-keys span{display:inline-flex;align-items:center;gap:7px}
   /* a key as it looks on a keyboard: a raised cap with a darker lower edge */
@@ -412,7 +412,7 @@
     transition:transform .06s}
   #ss-go:hover{color:var(--bg);border-color:transparent;background:linear-gradient(120deg,var(--accent),var(--g1));filter:brightness(1.12)}
   #ss-go.show{display:inline-flex} #ss-go:disabled{opacity:.6;cursor:default}
-  #ss-go.run{padding-top:0;padding-bottom:0}
+  #ss-go.run{padding:0;width:158px;justify-content:center;gap:7px}
   #ss{position:fixed;inset:0;z-index:200;background:#000;opacity:0;visibility:hidden;transition:opacity .9s ease,visibility 0s linear .9s;overflow:hidden}
   #ss.on{opacity:1;visibility:visible;transition:opacity .9s ease}
   #ss.idle{cursor:none}
@@ -1516,7 +1516,7 @@ applyLayout();
    look is new too, when that was longer ago. */
 const NEW_FOR_MS=24*60*60*1000;
 function isNew(p){const t=Date.parse(p.posted);return t>Date.now()-NEW_FOR_MS||(ME.seenWas>0&&t>ME.seenWas);}
-const ME={kind:'',name:'',user:null,approved:false,av:0,seenWas:0,fav:new Set(),up:new Set(),down:new Set(),
+const ME={kind:'',name:'',user:null,approved:false,reported:new Set(),av:0,seenWas:0,fav:new Set(),up:new Set(),down:new Set(),
   profile:{bio:'',blacklist:[],follows:[],follows_seen_ms:0,has_avatar:false}};
 /* what the grid lists: every post, the feed of followed searches, favourites, or a collection */
 const view={kind:'all',id:null,coll:null};
@@ -1552,7 +1552,7 @@ async function loadMe(){
   try{const a=await fetch('/auth/me').then(r=>r.ok?r.json():null);if(a){ME.kind=a.kind;ME.name=a.name||'';}}catch(e){}
   try{const m=await fetch('/api/me').then(r=>r.ok?r.json():null);
     if(m&&m.user){ME.user=m.user;ME.profile=m.profile;ME.fav=new Set(m.favourites);ME.up=new Set(m.up);ME.down=new Set(m.down);
-      ME.approved=!!m.approved;ME.hasRecovery=!!m.has_recovery_code;ME.seenWas=m.profile.follows_seen_ms||0;}}catch(e){}
+      ME.approved=!!m.approved;ME.reported=new Set(m.reported||[]);ME.hasRecovery=!!m.has_recovery_code;ME.seenWas=m.profile.follows_seen_ms||0;}}catch(e){}
   renderWho();renderNav();}
 const CHEV='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 /* the right of the top bar: sign in and sign up for a guest, otherwise the
@@ -1634,7 +1634,16 @@ function renderPacts(){const p=state.post,el=$('#pacts');if(!p){el.innerHTML='';
   el.innerHTML=`<button class="b pa${ME.fav.has(p.id)?' on':''}" onclick="toggleFav(${p.id})" title="favourite" aria-label="favourite">${HEART}</button>`+
     `<button class="b pa${v===1?' on':''}" onclick="vote(${p.id},${v===1?0:1})" title="vote up"${wait}>▲ ${p.up||0}</button>`+
     `<button class="b pa${v===-1?' on':''}" onclick="vote(${p.id},${v===-1?0:-1})" title="vote down"${wait}>▼ ${p.down||0}</button>`+
-    `<button class="b pa" onclick="collMenu(event,${p.id})" title="add to a collection">+ collection</button>`;}
+    `<button class="b pa" onclick="collMenu(event,${p.id})" title="add to a collection">+ collection</button>`+
+    (ME.approved?`<button class="b pa rep${ME.reported.has(p.id)?' on':''}" onclick="reportPost(${p.id})" title="${ME.reported.has(p.id)?'you reported this: click to take it back':'tell the staff this post should not be here'}">${FLAG}${ME.reported.has(p.id)?'reported':'report'}</button>`:'');}
+/* report a post to the staff, with a few words if you like; reporting again takes it back */
+const FLAG='<svg viewBox="0 0 24 24" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>';
+async function reportPost(id){
+  if(ME.reported.has(id)){const got=await ask({title:'Take the report back?',text:'The staff will no longer be asked to look at post #'+id+'.',ok:'take it back'});if(!got)return;
+    act(send('DELETE',`/api/post/${id}/report`).then(()=>{ME.reported.delete(id);renderPacts();toast('report taken back');}));return;}
+  const got=await ask({title:'Report post #'+id,text:'The staff will look at it. They can remove it, or hide it from you alone.',ok:'report',
+    fields:[{name:'reason',label:'why (optional)',placeholder:'what is wrong with it?',max:300}]});if(!got)return;
+  act(send('PUT',`/api/post/${id}/report`,{reason:got.reason||''}).then(()=>{ME.reported.add(id);renderPacts();toast('reported: the staff will look at it');}));}
 
 /* a small menu at the pointer: {title}, {label, on, act}, or null for a line */
 function showMenu(x,y,items){const m=$('#ctx');m.innerHTML='';
@@ -1661,7 +1670,8 @@ function postMenu(e,id){const p=state.posts.find(x=>x.id===id)||(state.post&&sta
     items.push(null,{label:ME.fav.has(id)?'take out of favourites':'favourite',act:()=>toggleFav(id)});
     if(ME.approved)items.push({label:v===1?'take back the vote up':'vote up',act:()=>vote(id,v===1?0:1)},{label:v===-1?'take back the vote down':'vote down',act:()=>vote(id,v===-1?0:-1)});
     items.push({label:'add to a collection…',act:()=>collDialog(id)});
-    if(!isBlurred(id))items.push(null,{label:'blacklist its tags…',act:()=>blacklistDialog(id)});}
+    if(!isBlurred(id))items.push(null,{label:'blacklist its tags…',act:()=>blacklistDialog(id)});
+    if(ME.approved)items.push({label:ME.reported.has(id)?'take the report back…':'report…',act:()=>reportPost(id)});}
   else if(ME.kind==='guest')items.push(null,{label:'sign in to favourite, collect and blacklist',act:toLogin});
   showMenu(e.clientX,e.clientY,items);}
 $('#grid').addEventListener('contextmenu',e=>{const c=e.target.closest('.cell');if(c)postMenu(e,+c.dataset.id);});

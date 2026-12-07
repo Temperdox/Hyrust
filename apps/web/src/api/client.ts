@@ -1,4 +1,8 @@
 // Typed client for /api/v1. The types are generated from hyrust-api-types.
+import type { AuditEntry } from "./bindings/AuditEntry";
+import type { ReportUser } from "./bindings/ReportUser";
+import type { ReportedPost } from "./bindings/ReportedPost";
+import type { ResolveReportsBody } from "./bindings/ResolveReportsBody";
 import type { AffectedResponse } from "./bindings/AffectedResponse";
 import type { SourceTags } from "./bindings/SourceTags";
 import type { SourceTagsApplied } from "./bindings/SourceTagsApplied";
@@ -407,6 +411,22 @@ export class Client {
   }
   decideRequest(id: number, body: SubRequestDecision) {
     return this.request<SubRequestInfo>("POST", `/hybooru/api/requests/${id}/decide`, body);
+  }
+  /// Accounts with reported posts waiting, for those who may review them.
+  reportUsers() {
+    return this.request<ReportUser[]>("GET", "/hybooru/api/reports");
+  }
+  reportedPosts(user: number, q: string) {
+    return this.request<ReportedPost[]>("GET", `/hybooru/api/reports/${user}`, undefined, q ? { q } : undefined);
+  }
+  resolveReports(user: number, body: ResolveReportsBody) {
+    return this.request<{ files: number }>("POST", `/hybooru/api/reports/${user}/resolve`, body);
+  }
+  audit() {
+    return this.request<AuditEntry[]>("GET", "/hybooru/api/audit");
+  }
+  undoAudit(id: number) {
+    return this.request<void>("POST", `/hybooru/api/audit/${id}/undo`);
   }
   deleteRequest(id: number) {
     return this.request<void>("DELETE", `/hybooru/api/requests/${id}`);

@@ -828,6 +828,22 @@ impl ReadTxn {
         Ok(out)
     }
 
+    /// The newest `limit` audit entries, newest first. A library made
+    /// before the log existed has none.
+    pub fn audit_newest(&self, limit: usize) -> Result<Vec<(u64, Vec<u8>)>> {
+        let t = match self.txn.open_table(tables::AUDIT) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut out = Vec::new();
+        for entry in t.iter()?.rev().take(limit) {
+            let (k, v) = entry?;
+            out.push((k.value(), v.value().to_vec()));
+        }
+        Ok(out)
+    }
+
     pub fn sub_request(&self, id: u64) -> Result<Option<Vec<u8>>> {
         let t = self.txn.open_table(tables::SUB_REQUESTS)?;
         Ok(t.get(id)?.map(|g| g.value().to_vec()))

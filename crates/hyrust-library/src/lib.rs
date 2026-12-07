@@ -25,6 +25,7 @@ pub mod notices;
 mod ops;
 mod pages;
 pub mod recover;
+pub mod reports;
 pub mod social;
 mod rules;
 mod search;

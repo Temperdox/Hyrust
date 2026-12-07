@@ -101,6 +101,8 @@ pub const POST_SCORES: TableDefinition<u32, (u32, u32)> = TableDefinition::new("
 pub const COLLECTIONS: TableDefinition<u64, &[u8]> = TableDefinition::new("collections");
 /// Accounts' requests for a subscription, as JSON.
 pub const SUB_REQUESTS: TableDefinition<u64, &[u8]> = TableDefinition::new("sub_requests");
+/// The audit log: what was done by whom, as JSON, in order.
+pub const AUDIT: TableDefinition<u64, &[u8]> = TableDefinition::new("audit");
 /// (tag service, bad tag) -> good tag: a sibling rule the service holds.
 pub const TAG_SIBLINGS: TableDefinition<(u16, u32), u32> = TableDefinition::new("tag_siblings");
 /// (tag service, child tag) -> postcard(Vec<u32>) parent tags the service holds.
@@ -142,6 +144,7 @@ pub const META_NEXT_NOTICE_ID: &str = "next_notice_id";
 pub const META_NEXT_USER_ID: &str = "next_user_id";
 pub const META_NEXT_COLLECTION_ID: &str = "next_collection_id";
 pub const META_NEXT_SUB_REQUEST_ID: &str = "next_sub_request_id";
+pub const META_NEXT_AUDIT_ID: &str = "next_audit_id";
 
 pub const INBOX_KEY: &str = "inbox";
 pub const FLAG_HAS_AUDIO: &str = "has_audio";
@@ -195,6 +198,7 @@ pub fn create_all(txn: &WriteTransaction) -> Result<()> {
     txn.open_table(POST_SCORES)?;
     txn.open_table(COLLECTIONS)?;
     txn.open_table(SUB_REQUESTS)?;
+    txn.open_table(AUDIT)?;
     create_derived(txn)
 }
 

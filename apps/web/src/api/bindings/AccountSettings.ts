@@ -33,4 +33,12 @@ request_role: Role,
 /**
  * Accounts that may as well, whatever their role (ids).
  */
-request_users: Array<number>, };
+request_users: Array<number>, 
+/**
+ * The least role that may review reported posts.
+ */
+report_role: Role, 
+/**
+ * Accounts that may as well, whatever their role (ids).
+ */
+report_users: Array<number>, };

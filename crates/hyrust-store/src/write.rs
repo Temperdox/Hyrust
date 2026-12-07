@@ -756,6 +756,23 @@ impl WriteTxn {
         Ok(())
     }
 
+    /// Add an entry to the audit log; returns its id.
+    pub fn add_audit(&mut self, bytes: &[u8]) -> Result<u64> {
+        let id = self.allocate(tables::META_NEXT_AUDIT_ID, 1)?;
+        self.txn.open_table(tables::AUDIT)?.insert(id, bytes)?;
+        Ok(id)
+    }
+
+    pub fn audit(&self, id: u64) -> Result<Option<Vec<u8>>> {
+        let t = self.txn.open_table(tables::AUDIT)?;
+        Ok(t.get(id)?.map(|g| g.value().to_vec()))
+    }
+
+    pub fn put_audit(&mut self, id: u64, bytes: &[u8]) -> Result<()> {
+        self.txn.open_table(tables::AUDIT)?.insert(id, bytes)?;
+        Ok(())
+    }
+
     pub fn allocate_sub_request_id(&mut self) -> Result<u64> {
         self.allocate(tables::META_NEXT_SUB_REQUEST_ID, 1)
     }

@@ -906,6 +906,10 @@ pub struct AccountSettings {
     pub request_role: Role,
     /// Accounts that may as well, whatever their role (ids).
     pub request_users: Vec<u32>,
+    /// The least role that may review reported posts.
+    pub report_role: Role,
+    /// Accounts that may as well, whatever their role (ids).
+    pub report_users: Vec<u32>,
 }
 
 impl Default for AccountSettings {
@@ -918,8 +922,82 @@ impl Default for AccountSettings {
             session_days: 30,
             request_role: Role::Moderator,
             request_users: Vec::new(),
+            report_role: Role::Moderator,
+            report_users: Vec::new(),
         }
     }
+}
+
+/// An account with reports waiting to be looked at.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ReportUser {
+    pub user: u32,
+    pub user_name: String,
+    /// Posts it has reported that nobody has dealt with yet.
+    pub count: u32,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub newest_ms: u64,
+}
+
+/// One post an account reported.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ReportedPost {
+    pub file: u32,
+    /// What the account wrote, if anything.
+    pub reason: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub at_ms: u64,
+    /// The file's content hash, for a link to it.
+    pub sha256: String,
+    pub mime: String,
+}
+
+/// What to do with reported posts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum ReportAction {
+    /// Send the posts to the trash: gone for everyone.
+    Remove,
+    /// Hide the posts from the account that reported them, and nobody else.
+    Blacklist,
+    /// Leave the posts as they are and clear the reports.
+    Dismiss,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ResolveReportsBody {
+    pub files: Vec<u32>,
+    pub action: ReportAction,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NewReport {
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// A line of the audit log: what was done, by whom, and whether it can be
+/// (or has been) undone.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct AuditEntry {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub at_ms: u64,
+    pub actor: String,
+    /// What kind of change: `reports`, `accounts`, `requests`.
+    pub kind: String,
+    pub summary: String,
+    pub can_undo: bool,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub undone_ms: Option<u64>,
+    pub undone_by: Option<String>,
 }
 
 /// What an account keeps about itself and its view of the booru.
@@ -1873,6 +1951,10 @@ pub enum Change {
     AccountsChanged,
     /// A request for a subscription was made, decided or withdrawn.
     RequestsChanged,
+    /// A post was reported, or reports were dealt with.
+    ReportsChanged,
+    /// A line was added to the audit log, or one was undone.
+    AuditChanged,
     /// Potential pairs, duplicate groups, alternates or false positives changed.
     DuplicatesChanged,
     /// A tag service's siblings or parents changed.

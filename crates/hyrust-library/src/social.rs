@@ -700,6 +700,8 @@ impl Library {
         r.reply = reply;
         r.subscription = decision.subscription.filter(|_| decision.accept);
         w.put_sub_request(id, Some(&encode_json(&r)?))?;
+        let whose = w.user(r.user)?.map(|u| u.name).unwrap_or_else(|| format!("account {}", r.user));
+        crate::reports::log(&mut w, actor, "requests", format!("{} {whose}'s request for a subscription", if decision.accept { "accepted" } else { "denied" }), None)?;
         w.commit()?;
         self.emit(Change::RequestsChanged);
         self.request_info(id, r)

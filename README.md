@@ -392,6 +392,22 @@ from addresses you trust), or a service pushing users and roles to `POST
 /api/v1/accounts/sync`. Groups map to roles; the owner sets this up on
 the accounts page.
 
+### Reported posts and the audit log
+
+Anyone with an approved account can report a post on the booru, with a
+few words about why. In the app, the accounts page has a post review card
+for those who may review (the account settings name the least role, and
+any accounts besides). It lists the accounts with reports waiting rather
+than the posts; opening one shows what that account reported as a grid
+that can be searched by tags. The picked posts are removed (sent to the
+trash), hidden from the account that reported them and nobody else, or
+the reports are dismissed.
+
+Each of those, and every change to accounts, invites, the account
+settings and subscription requests, is a line in the audit log on the
+same page. Report decisions, role changes and disabling an account can be
+undone from there.
+
 ## Bluesky and X
 
 Bluesky profiles, posts and the "bluesky user media" gallery generator

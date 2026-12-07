@@ -227,9 +227,15 @@ impl Library {
         }
         s.request_users.sort_unstable();
         s.request_users.dedup();
+        if !s.report_role.at_least(Role::User) {
+            s.report_role = Role::User;
+        }
+        s.report_users.sort_unstable();
+        s.report_users.dedup();
         let json = serde_json::to_string(&s).map_err(|e| invalid(e.to_string()))?;
         let mut w = self.store.write()?;
         w.put_setting(SETTINGS_KEY, &json)?;
+        crate::reports::log(&mut w, actor, "accounts", "changed the account settings".into(), None)?;
         w.commit()?;
         self.emit(Change::AccountsChanged);
         Ok(s)
@@ -552,9 +558,14 @@ impl Library {
         if !matches!(u.source, UserSource::Local) {
             return Err(invalid("this account's role comes from another service; change it there"));
         }
+        let was = u.role;
         u.role = role;
         let mut w = self.store.write()?;
         w.put_user(id, &u)?;
+        if was != role {
+            let undo = crate::reports::Undo { role: Some((id, was)), ..Default::default() };
+            crate::reports::log(&mut w, actor, "accounts", format!("made {} a {} (was a {})", u.name, role.name(), was.name()), Some(undo))?;
+        }
         w.commit()?;
         self.emit(Change::AccountsChanged);
         Ok(user_info(id, &u))
@@ -578,6 +589,7 @@ impl Library {
         u.role = Role::User;
         let mut w = self.store.write()?;
         w.put_user(id, &u)?;
+        crate::reports::log(&mut w, actor, "accounts", format!("approved {}'s sign-up", u.name), None)?;
         w.commit()?;
         self.emit(Change::AccountsChanged);
         Ok(user_info(id, &u))
@@ -595,6 +607,7 @@ impl Library {
         let mut w = self.store.write()?;
         w.delete_user(id)?;
         crate::social::forget_user(&mut w, id)?;
+        crate::reports::log(&mut w, actor, "accounts", format!("turned down {}'s sign-up", u.name), None)?;
         w.commit()?;
         self.emit(Change::AccountsChanged);
         Ok(())
@@ -609,11 +622,16 @@ impl Library {
         if u.status == UserStatus::Pending {
             return Err(invalid("approve or turn down a pending account instead"));
         }
+        let was = u.status == UserStatus::Disabled;
         u.status = if disabled { UserStatus::Disabled } else { UserStatus::Active };
         let mut w = self.store.write()?;
         w.put_user(id, &u)?;
         if disabled {
             w.delete_sessions_of(id)?;
+        }
+        if was != disabled {
+            let undo = crate::reports::Undo { disabled: Some((id, was)), ..Default::default() };
+            crate::reports::log(&mut w, actor, "accounts", format!("{} {}'s account", if disabled { "disabled" } else { "enabled" }, u.name), Some(undo))?;
         }
         w.commit()?;
         self.emit(Change::AccountsChanged);
@@ -628,6 +646,7 @@ impl Library {
         let mut w = self.store.write()?;
         w.delete_user(id)?;
         crate::social::forget_user(&mut w, id)?;
+        crate::reports::log(&mut w, actor, "accounts", format!("removed {}'s account", u.name), None)?;
         w.commit()?;
         self.emit(Change::AccountsChanged);
         Ok(())
@@ -649,6 +668,9 @@ impl Library {
         let mut w = self.store.write()?;
         w.put_user(id, &u)?;
         w.delete_sessions_of(id)?;
+        if !own {
+            crate::reports::log(&mut w, actor, "accounts", format!("reset {}'s password", u.name), None)?;
+        }
         w.commit()?;
         Ok(())
     }
@@ -676,6 +698,7 @@ impl Library {
             w.put_user(old_id, &o)?;
         }
         w.put_user(to, &new)?;
+        crate::reports::log(&mut w, actor, "accounts", format!("passed ownership to {}", new.name), None)?;
         w.commit()?;
         self.emit(Change::AccountsChanged);
         Ok(user_info(to, &new))
@@ -716,6 +739,7 @@ impl Library {
             code = new_invite_code();
         }
         w.put_invite(&code, &rec)?;
+        crate::reports::log(&mut w, actor, "accounts", "made an invite code".into(), None)?;
         w.commit()?;
         self.emit(Change::AccountsChanged);
         Ok(invite_info(&code, &rec, now))
@@ -727,6 +751,9 @@ impl Library {
         }
         let mut w = self.store.write()?;
         let gone = w.delete_invite(code.trim().to_ascii_uppercase().as_str())?;
+        if gone {
+            crate::reports::log(&mut w, actor, "accounts", "revoked an invite code".into(), None)?;
+        }
         w.commit()?;
         if gone {
             self.emit(Change::AccountsChanged);
