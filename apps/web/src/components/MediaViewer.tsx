@@ -194,7 +194,7 @@ export default function MediaViewer({
 const STAGED_FROM = 768 * 1024;
 
 /// Whether a file is a still picture big enough to be worth showing in steps.
-function staged(f: FileSummary): boolean {
+export function staged(f: FileSummary): boolean {
   return f.mime.startsWith("image/") && f.size >= STAGED_FROM && (f.num_frames ?? 0) <= 1 && !f.duration_ms;
 }
 

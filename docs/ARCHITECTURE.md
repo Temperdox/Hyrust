@@ -55,6 +55,7 @@ crates/
   hyrust-cli         the `hyrust` command-line tool
   hyrust-mcp         Model Context Protocol server for AI agents
   hyrust-desktop     tray app that runs the daemon (Windows, macOS, Linux)
+  hyrust-connect     one window onto a Hyrust elsewhere and its booru, with saved connections (Windows); no daemon, no new dependencies (wry and windows-sys as hyrust-desktop)
 apps/
   web                management app (Vite, React, TypeScript)
   booru              booru front end, built into hyrustd

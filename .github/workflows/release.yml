@@ -5,6 +5,7 @@
 # Each carries:
 #   - hyrust-<v>-windows-x64-setup.exe   installer (tray app + daemon + CLI + MCP + web app)
 #   - hyrust-<v>-windows-x64.zip         the same, unpacked
+#   - hyrust-connect-<v>-windows-x64.exe Hyrust Connect: the app for somebody else's Hyrust (one file)
 #   - hyrust-<v>-macos-universal.dmg     Hyrust.app (Apple silicon and Intel)
 #   - hyrust-<v>-linux-x64-desktop.tar.gz  tray app and the rest, with install-desktop.sh
 #   - hyrust-<v>-linux-x64-server.tar.gz   static daemon, CLI and MCP server only
@@ -58,7 +59,7 @@ jobs:
       - name: Toolchain
         run: rustup update stable --no-self-update && rustup default stable
       - name: Build
-        run: cargo build --release --locked -p hyrustd -p hyrust-cli -p hyrust-mcp -p hyrust-desktop
+        run: cargo build --release --locked -p hyrustd -p hyrust-cli -p hyrust-mcp -p hyrust-desktop -p hyrust-connect
       - name: Version
         id: v
         shell: bash
@@ -71,6 +72,8 @@ jobs:
           cp target/release/{hyrust-desktop,hyrustd,hyrust,hyrust-mcp}.exe dist/windows/
           cp -r web-dist dist/windows/web
           cp README.md dist/windows/
+          # Hyrust Connect goes out by itself: it is for people who run no Hyrust of their own
+          cp target/release/hyrust-connect.exe "dist/hyrust-connect-${{ steps.v.outputs.version }}-windows-x64.exe"
       - name: Installer
         shell: pwsh
         run: |

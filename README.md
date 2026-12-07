@@ -57,6 +57,7 @@ the Tauri desktop shell.
 | `hyrust-api` | Native HTTP API (axum) with Hydrus-style permissions |
 | `hyrust-client` | Blocking Rust client for the API |
 | `hyrustd` | Headless daemon serving the API |
+| `hyrust-connect` | Hyrust Connect: one window onto somebody else's Hyrust and booru, with saved connections (Windows) |
 | `hyrust-cli` | The `hyrust` binary; runs against a local library or a daemon (`--server`) |
 
 ## Install
@@ -93,6 +94,20 @@ once as `hyrust-desktop --server http://your-nas:8787` (add
 that, starts nothing on this computer, and its tray menu opens that
 server's Hyrust and booru, which ask for a sign-in themselves.
 `--server none` goes back to a library on this computer.
+
+### Hyrust Connect: an app for somebody else's Hyrust
+
+`hyrust-connect.exe` (Windows; one file, nothing to install) is for a person
+who uses a Hyrust that somebody else runs. It starts no library of its own.
+It is one window: a bar along the top switches between **Hyrust** and the
+**Booru** of the connection in use (each keeps its place while the other is
+shown), and carries one button for every saved connection, so going to
+another is one click. The **+** opens the connections page, where a
+connection is added (a name, the Hyrust address as it would be typed into a
+browser, and the booru's address if it is not the same computer on port
+8872), changed or removed. The first time it opens there is only that page.
+Each server asks for its own sign-in and the app remembers it. Connections
+are kept in `%APPDATA%\Hyrust Connect\connections.toml`.
 
 **Coming from Hydrus?** The first time Hyrust opens, it asks how to start:
 
@@ -355,7 +370,9 @@ the booru's viewer and post page (not its slideshow): the thumbnail at once,
 then a smaller copy (1600 pixels on its long side), then the picture itself,
 each in the same place so nothing moves. The smaller copy is made the first
 time a picture is opened and kept beside its thumbnail; the next picture's
-is fetched ahead. Moving on drops whatever was still on its way.
+is fetched ahead. Moving on drops whatever was still on its way. The preview
+box under the tag list shows the smaller copy and never fetches the picture
+itself.
 
 ## File details
 

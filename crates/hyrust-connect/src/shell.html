@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hyrust Connect</title>
+<style>
+  :root{--canvas:#0b0c14;--rail:#121327;--card:#171930;--card-2:#1e2140;--line:#2a2d4d;--text:#eceefb;--soft:#b4b7d3;--muted:#8587a6;
+    --accent:#ff4f93;--accent-2:#ff8a5c;--danger:#ff6b8f;
+    --grad:linear-gradient(135deg,color-mix(in srgb,var(--accent-2) 72%,#000),color-mix(in srgb,var(--accent) 76%,#000))}
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{background:var(--rail);color:var(--text);font:13px/1.35 "Segoe UI",system-ui,sans-serif;overflow:hidden;user-select:none}
+  button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;border-radius:999px}
+  button:focus-visible,input:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 70%,transparent);outline-offset:1px}
+
+  /* ---- the bar ---- */
+  #bar{height:46px;display:flex;align-items:center;gap:10px;padding:0 12px;background:var(--rail)}
+  .mark{width:24px;height:24px;border-radius:7px;background:var(--grad);display:grid;place-items:center;font-weight:800;font-size:14px;flex:none}
+  .seg{display:flex;background:#0d0e1d;border-radius:999px;padding:3px;flex:none}
+  .seg button{padding:5px 16px;color:var(--soft);font-weight:600}
+  .seg button:hover{color:var(--text)}
+  .seg button.on{background:var(--grad);color:#fff;box-shadow:0 2px 10px color-mix(in srgb,var(--accent) 35%,transparent)}
+  .conns{flex:1;min-width:0;display:flex;gap:6px;justify-content:flex-end;overflow:hidden}
+  .conn{padding:5px 12px;color:var(--soft);background:var(--card);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px;flex:0 1 auto;display:flex;align-items:center;gap:7px}
+  .conn::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--muted);flex:none}
+  .conn:hover{background:var(--card-2);color:var(--text)}
+  .conn.on{color:#fff;background:color-mix(in srgb,var(--accent) 22%,var(--card))}
+  .conn.on::before{background:var(--accent-2);box-shadow:0 0 8px var(--accent-2)}
+  .tool{width:30px;height:30px;display:grid;place-items:center;color:var(--soft);background:var(--card);flex:none}
+  .tool:hover{background:var(--card-2);color:var(--text)}
+  .tool svg{width:15px;height:15px}
+
+  /* ---- the connections page ---- */
+  #manage{display:none;height:100%;overflow:auto;background:
+    radial-gradient(900px 500px at 15% -10%,color-mix(in srgb,var(--accent) 16%,transparent),transparent 70%),
+    radial-gradient(800px 500px at 100% 0,color-mix(in srgb,var(--accent-2) 12%,transparent),transparent 70%),var(--canvas)}
+  body.managing #bar{display:none} body.managing #manage{display:block}
+  .wrap{max-width:640px;margin:0 auto;padding:46px 24px 60px}
+  h1{margin:0 0 4px;font-size:24px;display:flex;align-items:center;gap:12px}
+  h1 .mark{width:34px;height:34px;border-radius:10px;font-size:19px}
+  .lede{color:var(--soft);margin:0 0 24px}
+  .card{background:var(--card);border-radius:18px;padding:8px;margin-bottom:18px;box-shadow:0 14px 40px rgba(0,0,0,.35)}
+  .row{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:12px}
+  .row + .row{margin-top:2px}
+  .row:hover{background:var(--card-2)}
+  .row.on{background:color-mix(in srgb,var(--accent) 14%,var(--card))}
+  .row .who{flex:1;min-width:0}
+  .row .nm{font-weight:650;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .row .at{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .row .in-use{color:var(--accent-2);font-size:12px;font-weight:600}
+  .btn{padding:7px 16px;font-weight:600;background:var(--card-2);color:var(--text)}
+  .btn:hover{filter:brightness(1.2)}
+  .btn.go{background:var(--grad);color:#fff}
+  .btn.quiet{background:none;color:var(--soft)} .btn.quiet:hover{color:var(--text)}
+  .btn.bad{background:none;color:var(--danger)}
+  .empty{padding:22px 14px;color:var(--soft)}
+  form{padding:14px}
+  form h2{margin:0 0 12px;font-size:15px}
+  label{display:block;color:var(--soft);font-size:12px;margin:12px 0 5px}
+  input{width:100%;font:inherit;color:var(--text);background:#0d0e1d;border:1px solid var(--line);border-radius:10px;padding:9px 12px;user-select:text}
+  input::placeholder{color:#5c5f80}
+  .hint{color:var(--muted);font-size:12px;margin-top:5px}
+  .acts{display:flex;gap:8px;margin-top:18px;align-items:center}
+  .trouble{color:var(--danger);margin-left:6px}
+  .foot{display:flex;justify-content:space-between;align-items:center}
+</style>
+</head>
+<body>
+<div id="bar">
+  <div class="mark" aria-hidden="true">H</div>
+  <div class="seg" role="tablist" aria-label="what to look at">
+    <button id="v-hyrust" role="tab">Hyrust</button>
+    <button id="v-booru" role="tab">Booru</button>
+  </div>
+  <div class="conns" id="conns" aria-label="saved connections"></div>
+  <button class="tool" id="reload" title="load this page again" aria-label="load this page again">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/></svg>
+  </button>
+  <button class="tool" id="open-manage" title="connections: add, change or remove" aria-label="connections: add, change or remove">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+</div>
+
+<div id="manage">
+  <div class="wrap">
+    <h1><span class="mark" aria-hidden="true">H</span>Connections</h1>
+    <p class="lede">Each one is a Hyrust somewhere: yours, a friend's, a server's. Pick one to use it; switch whenever you like.</p>
+    <div class="card" id="list"></div>
+    <div class="card">
+      <form id="form">
+        <h2 id="form-title">Add a connection</h2>
+        <label for="f-name">Name</label>
+        <input id="f-name" maxlength="40" placeholder="a friend's library" autocomplete="off">
+        <label for="f-hyrust">Hyrust address</label>
+        <input id="f-hyrust" placeholder="192.168.1.20:8787" autocomplete="off" spellcheck="false">
+        <div class="hint">What you would type into a browser to open their Hyrust.</div>
+        <label for="f-booru">Booru address (optional)</label>
+        <input id="f-booru" placeholder="leave empty for the same computer, port 8872" autocomplete="off" spellcheck="false">
+        <div class="acts">
+          <button class="btn go" type="submit" id="f-save">Save</button>
+          <button class="btn quiet" type="button" id="f-cancel" hidden>Cancel</button>
+          <span class="trouble" id="trouble" role="alert"></span>
+        </div>
+      </form>
+    </div>
+    <div class="foot"><span></span><button class="btn" id="back" hidden>Back</button></div>
+  </div>
+</div>
+
+<script>
+const $ = (q) => document.querySelector(q);
+const say = (m) => window.ipc.postMessage(JSON.stringify(m));
+let S = { connections: [], active: null, view: "hyrust", managing: true, trouble: "" };
+let editing = null; // the position of the connection in the form, or null for a new one
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+function setState(s) {
+  const saved = s.connections.length > S.connections.length || (editing != null && !s.trouble && JSON.stringify(s.connections) !== JSON.stringify(S.connections));
+  S = s;
+  document.body.classList.toggle("managing", s.managing);
+  $("#v-hyrust").classList.toggle("on", s.view === "hyrust"); $("#v-hyrust").setAttribute("aria-selected", s.view === "hyrust");
+  $("#v-booru").classList.toggle("on", s.view === "booru"); $("#v-booru").setAttribute("aria-selected", s.view === "booru");
+  // the bar's pills
+  const conns = $("#conns"); conns.replaceChildren();
+  s.connections.forEach((c, i) => {
+    const b = el("button", "conn" + (i === s.active ? " on" : ""), c.name);
+    b.title = i === s.active ? c.name + ": in use" : "switch to " + c.name;
+    b.onclick = () => { if (i !== s.active) say({ t: "use", i }); };
+    conns.append(b);
+  });
+  // the connections page
+  const list = $("#list"); list.replaceChildren();
+  if (!s.connections.length) list.append(el("div", "empty", "No connections yet. Add the first one below."));
+  s.connections.forEach((c, i) => {
+    const row = el("div", "row" + (i === s.active ? " on" : ""));
+    const who = el("div", "who"); who.append(el("div", "nm", c.name), el("div", "at", c.hyrust + (c.booru ? "  ·  booru " + c.booru : "")));
+    row.append(who);
+    if (i === s.active) row.append(el("span", "in-use", "in use"));
+    const use = el("button", "btn go", i === s.active ? "Open" : "Use"); use.onclick = () => say({ t: "use", i });
+    const edit = el("button", "btn quiet", "Change"); edit.onclick = () => fill(i);
+    const rm = el("button", "btn bad", "Remove"); rm.onclick = () => { if (rm.dataset.sure) say({ t: "remove", i }); else { rm.dataset.sure = 1; rm.textContent = "Remove?"; setTimeout(() => { delete rm.dataset.sure; rm.textContent = "Remove"; }, 3000); } };
+    row.append(use, edit, rm); list.append(row);
+  });
+  $("#back").hidden = s.active == null;
+  $("#trouble").textContent = s.trouble || "";
+  if (saved) fill(null);
+}
+
+function fill(i) {
+  editing = i; const c = i == null ? { name: "", hyrust: "", booru: "" } : S.connections[i];
+  $("#f-name").value = c.name; $("#f-hyrust").value = c.hyrust; $("#f-booru").value = c.booru;
+  $("#form-title").textContent = i == null ? "Add a connection" : "Change " + c.name;
+  $("#f-cancel").hidden = i == null; $("#trouble").textContent = "";
+  if (i != null) $("#f-name").focus();
+}
+
+$("#form").onsubmit = (e) => { e.preventDefault(); say({ t: "save", i: editing, name: $("#f-name").value, hyrust: $("#f-hyrust").value, booru: $("#f-booru").value }); };
+$("#f-cancel").onclick = () => fill(null);
+$("#v-hyrust").onclick = () => say({ t: "view", v: "hyrust" });
+$("#v-booru").onclick = () => say({ t: "view", v: "booru" });
+$("#reload").onclick = () => say({ t: "reload" });
+$("#open-manage").onclick = () => say({ t: "manage", on: true });
+$("#back").onclick = () => say({ t: "manage", on: false });
+addEventListener("keydown", (e) => { if (e.key === "Escape" && S.managing && S.active != null) say({ t: "manage", on: false }); });
+addEventListener("contextmenu", (e) => { if (e.target.tagName !== "INPUT") e.preventDefault(); });
+say({ t: "ready" });
+</script>
+</body>
+</html>
