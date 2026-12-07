@@ -496,6 +496,23 @@
   button.b:disabled{color:var(--ink);border-color:transparent}
   .pacts .pa.on,button.b.on{background:linear-gradient(135deg,var(--g2),var(--g3));color:var(--ink);border-color:transparent}
   button.b.danger{background:linear-gradient(135deg,var(--g3),color-mix(in srgb,var(--g3) 55%,var(--g2)))}
+  /* a dialog: a question, or a few fields, over everything else */
+  .dlg{position:fixed;inset:0;z-index:130;display:grid;place-items:center;padding:20px;background:color-mix(in srgb,var(--ink) 72%,transparent);
+    -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
+  .dlg.hidden{display:none}
+  .dlg form{width:min(440px,100%);padding:20px;border-radius:16px;box-shadow:0 18px 60px rgba(0,0,0,.55);
+    background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 9%,var(--bg2)),var(--bg2) 140px)}
+  .dlg h3{margin:0 0 6px;font-size:16px;color:var(--accent)}
+  .dlg p{margin:0 0 12px;font-size:12.5px;line-height:1.6;color:color-mix(in srgb,var(--fg) 78%,var(--dim))}
+  .dlg label{display:block;margin:12px 0 0;font-size:11.5px;font-weight:700;color:var(--fg)}
+  .dlg label input:not([type=checkbox]),.dlg label textarea{display:block;width:100%;margin-top:6px;padding:9px 11px;border-radius:9px;border:1px solid var(--line);
+    background:var(--bg);color:var(--fg);font-family:var(--mono);font-size:13px;font-weight:400}
+  .dlg label input:focus,.dlg label textarea:focus{outline:none;border-color:var(--accent)}
+  .dlg label.chk{display:flex;align-items:center;gap:9px;font-weight:600} .dlg label.chk input{width:17px;height:17px;margin:0;accent-color:var(--accent)}
+  .dlg .acts{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
+  .dlg .acts button.b{padding:9px 18px;font-size:13px;border-radius:10px}
+  .dlg .acts button.b.quiet{background:color-mix(in srgb,var(--fg) 10%,var(--bg2));color:var(--fg)}
+  .dlg .acts button.b.quiet:hover{background:color-mix(in srgb,var(--fg) 18%,var(--bg2));color:var(--fg);filter:none}
   /* your collections: the button to make one, then the list in its box */
   .cnew{display:flex;justify-content:center;margin:14px 0 12px}
   .cnew button.b{padding:10px 20px;font-size:13px;border-radius:10px}
@@ -770,6 +787,7 @@ dog</code><span>two lines: two searches; a post <b>any line</b> catches</span></
 <div id="ctx" class="ctx hidden"></div>
 <div id="hovtip" class="hidden"></div>
 <div id="toast"></div>
+<div id="dlg" class="dlg hidden" role="dialog" aria-modal="true" aria-labelledby="dlg-title"></div>
 <div id="ac" class="ac hidden"></div>
 
 <script>
@@ -880,7 +898,7 @@ function appendCell(p){const i=state.posts.length; // index BEFORE push happens 
   const im=new Image();im.alt=postAlt(p);im.loading='lazy';im.onload=()=>{im.classList.add('on');ambSample(im,c);};im.onerror=()=>c.remove();im.src=thumb(p);
   c.appendChild(im);
   if(ME.user)c.appendChild(favBtn(p));
-  if(view.kind==='feed'&&ME.seenWas&&Date.parse(p.posted)>ME.seenWas)c.classList.add('fresh');
+  if(view.kind==='feed'&&isNew(p))c.classList.add('fresh');
   if(isMoving(p)){const f=document.createElement('span');f.className='badge fmt';
     f.innerHTML=esc((p.extension||'').replace(/^\./,'').toUpperCase()||'VIDEO')+(p.has_audio?'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>':'');c.appendChild(f);
     if(p.duration>0){const l=document.createElement('span');l.className='badge len';l.textContent=clockTime(p.duration);c.appendChild(l);}}c.onclick=()=>openViewer(state.posts.indexOf(p));$('#grid').appendChild(c);}
@@ -1173,8 +1191,8 @@ function editProfile(id){stEditing=id;renderProfiles();fillEditor();}
 function addProfile(){const id=Math.random().toString(36).slice(2,10),taken=new Set(stream.profiles.map(p=>p.name));
   let n=stream.profiles.length+1;while(taken.has('profile '+n))n++;
   setStream({profiles:[...stream.profiles,{id,name:'profile '+n,blur:[],hide:[]}]});editProfile(id);}
-function deleteProfile(){const p=stProfile();if(stream.profiles.length<=1)return;
-  if(!confirm(`Delete the profile "${p.name}"? Its blur and hide lists are deleted with it.`))return;
+async function deleteProfile(){const p=stProfile();if(stream.profiles.length<=1)return;
+  if(!await ask({title:'Delete this profile?',text:`"${p.name}" and its blur and hide lists will be gone.`,ok:'delete',danger:true}))return;
   setStream({profiles:stream.profiles.filter(x=>x.id!==p.id),active:stream.active.filter(a=>a!==p.id)});
   editProfile(stream.active[0]??stream.profiles[0].id);}
 $('#st-profiles').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
@@ -1251,6 +1269,11 @@ applyLayout();
 
 /* ---------- who is browsing ---------- */
 /* who is asking, and what their account keeps: profile, favourites, votes */
+/* On the home page a post is new for a day after it arrives, however often
+   the page is opened in that day; and anything that came since the last
+   look is new too, when that was longer ago. */
+const NEW_FOR_MS=24*60*60*1000;
+function isNew(p){const t=Date.parse(p.posted);return t>Date.now()-NEW_FOR_MS||(ME.seenWas>0&&t>ME.seenWas);}
 const ME={kind:'',name:'',user:null,approved:false,av:0,seenWas:0,fav:new Set(),up:new Set(),down:new Set(),
   profile:{bio:'',blacklist:[],follows:[],follows_seen_ms:0,has_avatar:false}};
 /* what the grid lists: every post, the feed of followed searches, favourites, or a collection */
@@ -1387,14 +1410,35 @@ async function collMenu(e,id){const r=e.currentTarget.getBoundingClientRect();
   catch(err){toast(err.message,1);}}
 function collToggle(c,id){const has=c.files.includes(id);act(send('POST',`/api/collections/${c.id}/files`,has?{remove:[id]}:{add:[id]})
   .then(n=>{c.files=n.files;toast(has?'taken out of '+c.name:'added to '+c.name);}));}
-function newCollection(id){const name=prompt('Name the new collection');if(!name||!name.trim())return;
+/* A dialog in the page's own look, in place of the browser's prompt and
+   confirm. Resolves to null when it is cancelled (Escape, the cancel
+   button, a click outside), else to the fields' values by name ({} when
+   there are none). o: {title, text, ok, danger, fields:[{name,label,value,placeholder,check}]} */
+function ask(o){return new Promise(done=>{const d=$('#dlg'),was=document.activeElement,fields=o.fields||[];
+  d.innerHTML=`<form><h3 id="dlg-title">${esc(o.title)}</h3>${o.text?`<p>${esc(o.text)}</p>`:''}`+
+    fields.map(f=>f.check?`<label class="chk"><input type="checkbox" name="${f.name}"${f.value?' checked':''}>${esc(f.label)}</label>`:
+      `<label>${esc(f.label)}<input name="${f.name}" value="${esc(f.value||'')}" placeholder="${esc(f.placeholder||'')}" maxlength="${f.max||200}" autocomplete="off"></label>`).join('')+
+    `<div class="acts"><button type="button" class="b quiet" data-no>cancel</button><button type="submit" class="b${o.danger?' danger':''}">${esc(o.ok||'ok')}</button></div></form>`;
+  const form=d.firstChild,end=v=>{d.classList.add('hidden');d.innerHTML='';d.onmousedown=d.onkeydown=null;try{was&&was.focus();}catch(e){}done(v);};
+  form.onsubmit=e=>{e.preventDefault();const v={};for(const f of fields)v[f.name]=f.check?form.elements[f.name].checked:form.elements[f.name].value.trim();end(v);};
+  form.querySelector('[data-no]').onclick=()=>end(null);
+  d.onmousedown=e=>{if(e.target===d)end(null);};
+  /* keys stay in the dialog: the page's own shortcuts are not for it */
+  d.onkeydown=e=>{e.stopPropagation();if(e.key==='Escape'){e.preventDefault();end(null);}};
+  d.classList.remove('hidden');const first=form.querySelector('label input:not([type=checkbox])');
+  if(first){first.focus();first.select();}else form.querySelector(o.danger?'[data-no]':'[type=submit]').focus();});}
+async function newCollection(id){const got=await ask({title:'New collection',text:'Private until you make it public.',ok:'make it',
+    fields:[{name:'name',label:'name',placeholder:'what is it for?'}]});
+  const name=got&&got.name;if(!name)return;
   act(send('POST','/api/collections',{name}).then(async c=>{COLLS=null;
     if(id!=null){await send('POST',`/api/collections/${c.id}/files`,{add:[id]});toast('added to '+c.name);}else{toast('collection made');(PAGE.again||openCollections)();}}));}
-function editCollection(row){const c=row||view.coll,name=prompt('Collection name',c.name);if(name==null)return;
-  const description=prompt('A line about it (optional)',c.description||'');if(description==null)return;
-  act(send('PATCH','/api/collections/'+c.id,{name,description}).then(n=>{COLLS=null;if(row){toast('collection changed');PAGE.again&&PAGE.again();}else{view.coll=n;renderViewHead();}}));}
+async function editCollection(row){const c=row||view.coll,got=await ask({title:'Edit collection',ok:'save',fields:[{name:'name',label:'name',value:c.name},
+    {name:'description',label:'a line about it (optional)',value:c.description||'',max:400},{name:'public',label:'public: anyone here can see it',value:c.public,check:true}]});
+  if(!got)return;if(!got.name){toast('a collection needs a name',1);return;}
+  act(send('PATCH','/api/collections/'+c.id,got).then(n=>{COLLS=null;if(row){toast('collection changed');PAGE.again&&PAGE.again();}else{view.coll=n;renderViewHead();}}));}
 function toggleCollPublic(){const c=view.coll;act(send('PATCH','/api/collections/'+c.id,{public:!c.public}).then(n=>{view.coll=n;renderViewHead();}));}
-function removeCollection(row){const c=row||view.coll;if(!confirm(`Delete the collection "${c.name}"? Its posts stay where they are.`))return;
+async function removeCollection(row){const c=row||view.coll;
+  if(!await ask({title:'Delete this collection?',text:`"${c.name}" will be gone. Its posts stay where they are.`,ok:'delete',danger:true}))return;
   act(send('DELETE','/api/collections/'+c.id).then(()=>{COLLS=null;toast('collection deleted');if(row)PAGE.again&&PAGE.again();else setView('all');}));}
 async function openColl(id){try{setView('coll',await send('GET','/api/collections/'+id));}catch(e){toast(e.message,1);}}
 /* your own collections, as rows: open on a click, with edit and delete at the right */
