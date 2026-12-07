@@ -83,7 +83,9 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
   const pausedTogether = useQuery({ queryKey: ["subscriptions", "paused-together"], queryFn: () => client.subscriptionsPausedTogether(), retry: false });
   const openRailMenu = (which: "trash" | "inbox" | "subscriptions") => (e: React.MouseEvent) => {
     e.preventDefault();
-    setRailMenu({ x: e.clientX, y: e.clientY, which });
+    // Beside the button, not under the pointer: its top level with the button's.
+    const r = e.currentTarget.getBoundingClientRect();
+    setRailMenu({ x: r.right + 8, y: r.top, which });
   };
   /// Every file of a search, ids only, a few thousand at a time.
   const allIds = async (scope: "all" | "inbox", fileDomain: string) => {
