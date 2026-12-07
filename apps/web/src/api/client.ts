@@ -549,6 +549,10 @@ export class Client {
     }
     return out;
   }
+  /** A smaller copy of a picture, to show while the picture itself loads. */
+  previewUrl(id: number) {
+    return this.mediaUrl(`/files/${id}/preview`);
+  }
   thumbnailUrl(id: number) {
     return this.mediaUrl(`/files/${id}/thumbnail`);
   }

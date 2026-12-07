@@ -995,6 +995,23 @@ const full =p=>`/files/f${p.hash}${p.extension||''}`;
 const isMoving=p=>isVid(p)||(p.frames||0)>1||(p.duration||0)>0;
 function clockTime(sec){let t=Math.max(1,Math.round(sec));const h=Math.floor(t/3600),m=Math.floor(t%3600/60),s=t%60;
   return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(s).padStart(2,'0');}
+/* a big still picture is shown in two steps: a smaller copy first, drawn at the size the real one
+   will have, then the real one once it is ready. Not the slideshow, which fades whole pictures in. */
+const STAGED_FROM=768*1024,preview=p=>`/files/p${p.hash}.preview`;
+const staged=p=>!isMoving(p)&&(p.size||0)>=STAGED_FROM&&p.width>0&&p.height>0;
+/* forget what a picture element was waiting for: the real picture still on its way is dropped, so that
+   pictures nobody is looking at do not hold the few connections a browser keeps to one server */
+function dropPic(img){img._tok=(img._tok||0)+1;if(img._big){img._big.src='';img._big=null;}img.style.width=img.style.height='';delete img.dataset.low;return img._tok;}
+function showPic(img,p,box){const tok=dropPic(img),b=staged(p)?box():null;
+  if(!b||b.w<=0||b.h<=0){img.src=full(p);return;}
+  const k=Math.min(1,b.w/p.width,b.h/p.height);img.style.width=Math.round(p.width*k)+'px';img.style.height=Math.round(p.height*k)+'px';
+  img.dataset.low='1';img.src=preview(p);
+  const big=img._big=new Image(),swap=()=>{if(img._tok!==tok)return;img._big=null;img.src=full(p);img.style.width=img.style.height='';delete img.dataset.low;};
+  /* the real one is asked for once the smaller copy is in */
+  const pre=new Image();pre.onload=pre.onerror=()=>{if(img._tok!==tok)return;big.src=full(p);big.decode().then(swap,swap);};pre.src=preview(p);}
+let aheadPic=null;
+const stageBox=()=>{const c=getComputedStyle(stage);return{w:stage.clientWidth-parseFloat(c.paddingLeft)-parseFloat(c.paddingRight),h:stage.clientHeight-parseFloat(c.paddingTop)-parseFloat(c.paddingBottom)};};
+const postBox=()=>{const m=$('.post-main');return{w:m.clientWidth-40,h:innerHeight-40};};
 const isVid=p=>/\.(mp4|webm|mkv|mov|m4v|avi)$/i.test(p.extension||'')||String(p.mime||'').startsWith('video');
 
 /* ---------- grid + search ---------- */
@@ -1149,10 +1166,12 @@ async function openViewer(i){if(i<0)return;state.idx=i;viewer.classList.add('on'
 function closeViewer(){viewer.classList.remove('on');document.body.style.overflow='';$('#s-mode').textContent=gridWord();
   const c=$('#grid').children[state.idx];if(c)c.scrollIntoView({block:'center'});}
 async function showCurrent(){const p=state.posts[state.idx];if(!p)return;sawPost(p.id);resetZoom();const vv=$('#vvid');blurMedia();
-  if(isVid(p)){vimg.style.display='none';vimg.removeAttribute('src');vv.style.display='';vv.src=full(p);}
-  else{try{vv.pause()}catch(e){}vv.removeAttribute('src');vv.style.display='none';vimg.style.display='';vimg.classList.add('settle');vimg.alt=postAlt(p);vimg.src=full(p);}
+  if(isVid(p)){dropPic(vimg);vimg.style.display='none';vimg.removeAttribute('src');vv.style.display='';vv.src=full(p);}
+  else{try{vv.pause()}catch(e){}vv.removeAttribute('src');vv.style.display='none';vimg.style.display='';vimg.classList.add('settle');vimg.alt=postAlt(p);showPic(vimg,p,stageBox);}
   setTimeout(()=>vimg.classList.remove('settle'),200);
   if(state.idx>state.posts.length-8)loadPage(); // preload more as you approach the end
+  if(aheadPic&&!aheadPic.complete)aheadPic.src='';aheadPic=null; // the next one, ahead of time; dropped if you have moved on before it came
+  const nx=state.posts[state.idx+1];if(nx&&!isVid(nx)){aheadPic=new Image();aheadPic.src=staged(nx)?preview(nx):full(nx);}
   centerStrip();}
 function nav(d){const ni=state.idx+d;if(ni<0||ni>=state.posts.length)return;state.idx=ni;
   if(state.mode==='zoom')setMode(state.prevMode||'chrome');showCurrent();markStrip();}
@@ -1164,7 +1183,7 @@ async function copyCurrentImage(){const p=state.posts[state.idx];if(!p)return;
   catch(err){toast('copy failed: '+(err&&err.message||err),1,1);}}
 function currentPng(){return (async()=>{
   let im=vimg;                                             // the viewer image is already loaded same-origin
-  if(!(im.complete&&im.naturalWidth))im=await new Promise((res,rej)=>{const x=new Image();x.onload=()=>res(x);x.onerror=rej;x.src=full(state.posts[state.idx]);});
+  if(im.dataset.low||!(im.complete&&im.naturalWidth))im=await new Promise((res,rej)=>{const x=new Image();x.onload=()=>res(x);x.onerror=rej;x.src=full(state.posts[state.idx]);});
   const cv=document.createElement('canvas');cv.width=im.naturalWidth;cv.height=im.naturalHeight;
   cv.getContext('2d').drawImage(im,0,0);
   return await new Promise((res,rej)=>cv.toBlob(b=>b?res(b):rej(new Error('encode failed')),'image/png'));
@@ -1285,13 +1304,13 @@ const NS_ORDER=[['creator','artist'],['character'],['series','copyright'],['meta
 function nsClass(ns){if(ns==='creator'||ns==='artist')return'k-creator';if(ns==='character')return'k-character';
   if(ns==='series'||ns==='copyright')return'k-series';if(ns==='meta'||ns==='medium')return'k-meta';return'';}
 async function openPost(){const p=state.posts[state.idx];if(!p)return;
-  try{const d=await api(`/api/post/${p.id}`);state.postId=p.id;sawPost(p.id);renderPost(d.post||d);$('#psearch').value=state.q;$('#post').classList.add('on');$('#post').scrollTop=0;$('#s-mode').textContent='post';}
+  try{const d=await api(`/api/post/${p.id}`);state.postId=p.id;sawPost(p.id);$('#post').classList.add('on');renderPost(d.post||d);$('#psearch').value=state.q;$('#post').scrollTop=0;$('#s-mode').textContent='post';}
   catch(e){toast('post load failed',1);}}
 function closePost(){$('#post').classList.remove('on');$('#s-mode').textContent=viewer.classList.contains('on')?'image':gridWord();}
 function viewFromPost(){/* clicking the post image opens the viewer */ closePost(); if(!viewer.classList.contains('on'))openViewer(state.idx);}
 function renderPost(post){const pv=$('#pvid');blurMedia(post.id);
-  if(isVid(post)){$('#pimg').style.display='none';$('#pimg').removeAttribute('src');pv.style.display='';pv.src=full(post);}
-  else{try{pv.pause()}catch(e){}pv.removeAttribute('src');pv.style.display='none';$('#pimg').style.display='';$('#pimg').alt=postAlt(post);$('#pimg').src=full(post);}
+  if(isVid(post)){dropPic($('#pimg'));$('#pimg').style.display='none';$('#pimg').removeAttribute('src');pv.style.display='';pv.src=full(post);}
+  else{try{pv.pause()}catch(e){}pv.removeAttribute('src');pv.style.display='none';$('#pimg').style.display='';$('#pimg').alt=postAlt(post);showPic($('#pimg'),post,postBox);}
   renderPostInfo(post);}
 /* the post page's tags and details, apart from its picture (so a live update leaves a playing video alone) */
 function renderPostInfo(post){state.post=post;renderPacts();

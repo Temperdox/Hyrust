@@ -348,6 +348,15 @@ that is soft everywhere (fog, a blurred photo, a soft painting) can read
 as enlarged. Only scanned files are listed; files added later are looked
 at by the next scan.
 
+## Large pictures open in steps
+
+A still picture of 768 kB or more opens in steps, in the app's viewer and in
+the booru's viewer and post page (not its slideshow): the thumbnail at once,
+then a smaller copy (1600 pixels on its long side), then the picture itself,
+each in the same place so nothing moves. The smaller copy is made the first
+time a picture is opened and kept beside its thumbnail; the next picture's
+is fetched ahead. Moving on drops whatever was still on its way.
+
 ## File details
 
 F2 on a selected file (or `i` in the viewer) opens its details: hashes,

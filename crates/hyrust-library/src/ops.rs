@@ -47,6 +47,29 @@ impl Library {
         Ok(Some((thumb.bytes, thumb.mime)))
     }
 
+    /// The smaller copy of a picture for a viewer to show first. Made the
+    /// first time it is asked for and kept. `None` for what is not a picture.
+    pub fn preview(&self, id: FileId) -> Result<Option<(Vec<u8>, Mime)>> {
+        let read = self.store.read()?;
+        let Some(rec) = read.file(id)? else {
+            return Ok(None);
+        };
+        drop(read);
+        if !rec.meta.mime.is_image_like() {
+            return Ok(None);
+        }
+        let path = self.layout.preview_path(&rec.meta.sha256);
+        if let Ok(bytes) = std::fs::read(&path) {
+            let mime = detect_mime(&bytes);
+            return Ok(Some((bytes, mime)));
+        }
+        let source = self.layout.file_path(&rec.meta.sha256, rec.meta.mime);
+        let bytes = std::fs::read(&source)?;
+        let made = hyrust_media::thumb::make_preview(&bytes, rec.meta.mime)?;
+        let _ = crate::write::write_atomic(&path, &made.bytes);
+        Ok(Some((made.bytes, made.mime)))
+    }
+
     /// A video's thumbnail through ffmpeg, cached at `thumb_path`; the
     /// probe it takes fills in the size, duration and audio the import could
     /// not read. `None` without ffmpeg or when the video will not decode.
@@ -326,6 +349,7 @@ impl Library {
             for p in [
                 self.layout.file_path(&v.meta.sha256, v.meta.mime),
                 self.layout.thumbnail_path(&v.meta.sha256),
+                self.layout.preview_path(&v.meta.sha256),
             ] {
                 if std::fs::remove_file(&p).is_ok() {
                     report.paths_removed += 1;
@@ -390,6 +414,7 @@ impl Library {
             for p in [
                 self.layout.file_path(&v.meta.sha256, v.meta.mime),
                 self.layout.thumbnail_path(&v.meta.sha256),
+                self.layout.preview_path(&v.meta.sha256),
             ] {
                 if std::fs::remove_file(&p).is_ok() {
                     report.paths_removed += 1;

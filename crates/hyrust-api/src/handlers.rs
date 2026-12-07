@@ -301,6 +301,35 @@ pub async fn file_thumbnail(
         .into_response())
 }
 
+/// A smaller copy of a picture, for a viewer to show while the picture itself
+/// loads.
+pub async fn file_preview(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<u32>,
+) -> ApiResult<Response> {
+    caller.require(Permission::SearchForAndFetchFiles)?;
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    if crate::visibility::is_hidden(&hidden, id) {
+        return Err(ApiError::not_found(format!("no preview for file {id}")));
+    }
+    let lib = Arc::clone(&state.library);
+    let Some((bytes, mime)) = blocking(move || lib.preview(file_id(id))).await? else {
+        return Err(ApiError::not_found(format!("no preview for file {id}")));
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime.mime_type().to_string()),
+            (
+                header::CACHE_CONTROL,
+                "public, max-age=31536000, immutable".to_string(),
+            ),
+        ],
+        Body::from(bytes),
+    )
+        .into_response())
+}
+
 #[derive(Deserialize)]
 pub struct ThumbnailPackQuery {
     /// Comma-separated file ids, at most 200.

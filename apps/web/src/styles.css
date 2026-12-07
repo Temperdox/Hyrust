@@ -1335,6 +1335,10 @@ body,
   user-select: none;
 }
 
+.viewer .transform img.waiting {
+  opacity: 0;
+}
+
 .viewer-bar {
   height: var(--bar-h);
   display: flex;

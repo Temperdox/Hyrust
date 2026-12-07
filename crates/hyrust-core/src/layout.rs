@@ -59,6 +59,15 @@ impl FileStoreLayout {
             .join(format!("{hex}.thumbnail"))
     }
 
+    /// The smaller copy of a large picture that a viewer shows while the
+    /// picture itself is still on its way. Kept beside the thumbnail.
+    pub fn preview_path(&self, hash: &Sha256) -> PathBuf {
+        let hex = hash.to_hex();
+        self.thumbs_root
+            .join(format!("t{}", &hex[..2]))
+            .join(format!("{hex}.preview"))
+    }
+
     /// All 256 file prefixes, `f00` to `fff`.
     pub fn file_prefixes() -> impl Iterator<Item = String> {
         (0u16..256).map(|i| format!("f{i:02x}"))

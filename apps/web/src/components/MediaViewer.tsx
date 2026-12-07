@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FileSummary } from "../api/bindings/FileSummary";
 import { useClient } from "../api/context";
 import { useBlurred } from "../state/streamMode";
@@ -98,6 +98,24 @@ export default function MediaViewer({
     return () => el.removeEventListener("wheel", handler);
   }, []);
 
+  // The picture after this one, in the direction of travel, is fetched ahead
+  // (its smaller copy when it is a big one), so moving on shows it at once.
+  const last = useRef(index);
+  const ahead = useRef<HTMLImageElement | null>(null);
+  useEffect(() => {
+    const step = index >= last.current ? 1 : -1;
+    last.current = index;
+    const next = files[index + step];
+    if (!next || !next.mime.startsWith("image/")) return;
+    const img = new Image();
+    img.src = staged(next) ? client.previewUrl(next.id) : client.contentUrl(next.id);
+    ahead.current = img;
+    // Dropped if the viewer has moved on before it arrived.
+    return () => {
+      if (!img.complete) img.src = "";
+    };
+  }, [index, files, client]);
+
   const isImage = file.mime.startsWith("image/");
   const isVideo = file.mime.startsWith("video/");
   const isAudio = file.mime.startsWith("audio/");
@@ -133,7 +151,15 @@ export default function MediaViewer({
           className={"transform" + (blurred(file.id) ? " stream-blur" : "")}
           style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }}
         >
-          {isImage && <img src={client.contentUrl(file.id)} alt="" draggable={false} />}
+          {isImage && staged(file) && (
+            <StagedPicture
+              key={file.id}
+              thumb={file.has_thumbnail ? client.thumbnailUrl(file.id) : null}
+              preview={client.previewUrl(file.id)}
+              full={client.contentUrl(file.id)}
+            />
+          )}
+          {isImage && !staged(file) && <img src={client.contentUrl(file.id)} alt="" draggable={false} />}
           {isVideo && <video src={client.contentUrl(file.id)} controls autoPlay loop controlsList="nofullscreen" onDoubleClick={(e) => e.preventDefault()} />}
           {isAudio && <audio src={client.contentUrl(file.id)} controls autoPlay />}
           {!isImage && !isVideo && !isAudio && (
@@ -161,5 +187,57 @@ export default function MediaViewer({
         <button onClick={onClose}>back (Esc)</button>
       </div>
     </div>
+  );
+}
+
+/// A still picture this big or bigger is shown in steps.
+const STAGED_FROM = 768 * 1024;
+
+/// Whether a file is a still picture big enough to be worth showing in steps.
+function staged(f: FileSummary): boolean {
+  return f.mime.startsWith("image/") && f.size >= STAGED_FROM && (f.num_frames ?? 0) <= 1 && !f.duration_ms;
+}
+
+/// A big picture, shown in steps: its thumbnail at once, a smaller copy as
+/// soon as that arrives, and the picture itself when it is ready. The steps
+/// lie on top of one another in the same box, so nothing moves between them.
+/// The picture itself is asked for once the smaller copy is in, and whatever
+/// is still on its way when the viewer moves on is dropped: a browser keeps
+/// only a few connections to one server, and pictures nobody is looking at
+/// must not hold them.
+function StagedPicture({ thumb, preview, full }: { thumb: string | null; preview: string; full: string }) {
+  const [got, setGot] = useState<"none" | "preview" | "full">("none");
+  const previewEl = useRef<HTMLImageElement>(null);
+  const fullEl = useRef<HTMLImageElement>(null);
+  useLayoutEffect(() => {
+    const els = [previewEl.current, fullEl.current];
+    return () => {
+      for (const el of els) if (el && !el.complete) el.removeAttribute("src");
+    };
+  }, []);
+  const previewDone = () => setGot((g) => (g === "none" ? "preview" : g));
+  return (
+    <>
+      {got !== "full" && thumb && <img src={thumb} alt="" draggable={false} />}
+      {got !== "full" && (
+        <img
+          ref={previewEl}
+          className={got === "none" ? "waiting" : undefined}
+          src={preview}
+          alt=""
+          draggable={false}
+          onLoad={previewDone}
+          onError={previewDone}
+        />
+      )}
+      <img
+        ref={fullEl}
+        className={got === "full" ? undefined : "waiting"}
+        src={got === "none" ? undefined : full}
+        alt=""
+        draggable={false}
+        onLoad={() => setGot("full")}
+      />
+    </>
   );
 }

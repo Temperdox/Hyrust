@@ -29,6 +29,7 @@
 //!   `crate::social`.
 //! * `GET /files/f<sha256>.<ext>` the file (byte ranges, so videos seek)
 //! * `GET /files/t<sha256>.thumbnail` its thumbnail
+//! * `GET /files/p<sha256>.preview` a smaller copy to show while it loads
 //!
 //! Hybooru writes tags with underscores for spaces, so a tag is one word in a
 //! space-separated query; tags go out that way and queries come back in.
@@ -456,15 +457,24 @@ async fn tags(
     Ok(Json(json!({ "tags": tags })))
 }
 
-/// `f<sha256>.<ext>` or `t<sha256>.thumbnail`.
-fn parse_file_name(name: &str) -> Option<(bool, &str)> {
-    let thumb = match name.as_bytes().first()? {
-        b'f' => false,
-        b't' => true,
+/// Which copy of a file a name asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Which {
+    Full,
+    Thumbnail,
+    Preview,
+}
+
+/// `f<sha256>.<ext>`, `t<sha256>.thumbnail` or `p<sha256>.preview`.
+fn parse_file_name(name: &str) -> Option<(Which, &str)> {
+    let copy = match name.as_bytes().first()? {
+        b'f' => Which::Full,
+        b't' => Which::Thumbnail,
+        b'p' => Which::Preview,
         _ => return None,
     };
     let hash = name.get(1..65)?;
-    hash.bytes().all(|b| b.is_ascii_hexdigit()).then_some((thumb, hash))
+    hash.bytes().all(|b| b.is_ascii_hexdigit()).then_some((copy, hash))
 }
 
 async fn file(
@@ -474,7 +484,7 @@ async fn file(
     req: Request,
 ) -> ApiResult<Response> {
     caller.require(Permission::SearchForAndFetchFiles)?;
-    let (thumb, hash) = parse_file_name(&name).ok_or_else(|| ApiError::not_found("no such file"))?;
+    let (copy, hash) = parse_file_name(&name).ok_or_else(|| ApiError::not_found("no such file"))?;
     let hash = hash.to_ascii_lowercase();
     let hidden = crate::visibility::hidden_booru(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
@@ -483,9 +493,10 @@ async fn file(
         return Err(ApiError::not_found("no such file"));
     }
     let lib = Arc::clone(&state.library);
-    if thumb {
-        let Some((bytes, mime)) = blocking(move || lib.thumbnail(id)).await? else {
-            return Err(ApiError::not_found("no thumbnail"));
+    if copy != Which::Full {
+        let made = blocking(move || if copy == Which::Preview { lib.preview(id) } else { lib.thumbnail(id) }).await?;
+        let Some((bytes, mime)) = made else {
+            return Err(ApiError::not_found("no such copy"));
         };
         return Ok(([(header::CONTENT_TYPE, mime.mime_type())], bytes).into_response());
     }
@@ -521,8 +532,8 @@ mod tests {
     #[test]
     fn file_names_parse() {
         let h = "a".repeat(64);
-        assert_eq!(parse_file_name(&format!("f{h}.jpg")), Some((false, h.as_str())));
-        assert_eq!(parse_file_name(&format!("t{h}.thumbnail")), Some((true, h.as_str())));
+        assert_eq!(parse_file_name(&format!("f{h}.jpg")), Some((Which::Full, h.as_str())));
+        assert_eq!(parse_file_name(&format!("t{h}.thumbnail")), Some((Which::Thumbnail, h.as_str())));
         assert_eq!(parse_file_name("fabc.jpg"), None);
         assert_eq!(parse_file_name(&format!("x{h}")), None);
         assert_eq!(parse_file_name(&format!("f{}", "g".repeat(64))), None);

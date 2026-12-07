@@ -245,6 +245,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/files/{id}", get(handlers::file_detail))
         .route("/files/{id}/content", get(handlers::file_content))
         .route("/files/{id}/thumbnail", get(handlers::file_thumbnail))
+        .route("/files/{id}/preview", get(handlers::file_preview))
         .route("/files/{id}/similar", get(handlers::file_similar))
         .route("/files/{id}/tags", post(handlers::file_tags))
         .route("/files/{id}/notes", put(handlers::file_notes_put))

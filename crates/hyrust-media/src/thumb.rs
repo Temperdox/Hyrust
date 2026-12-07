@@ -42,6 +42,18 @@ pub struct ThumbnailOptions {
     pub background: [u8; 3],
 }
 
+impl ThumbnailOptions {
+    /// A copy to look at while the full picture loads: big enough to fill
+    /// most screens, a fraction of the bytes.
+    pub fn preview() -> Self {
+        Self {
+            max_dimension: 1600,
+            quality: 78,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for ThumbnailOptions {
     fn default() -> Self {
         Self {
@@ -227,6 +239,29 @@ pub fn make_thumbnail(bytes: &[u8], mime: Mime, opts: &ThumbnailOptions) -> Resu
     thumbnail_from_image(image::load_from_memory(bytes)?, opts)
 }
 
+/// The smaller copy of a picture that a viewer shows while the picture itself
+/// loads. A picture with nothing see-through in it becomes a JPEG, which is
+/// several times quicker to make; one with transparency keeps it.
+pub fn make_preview(bytes: &[u8], mime: Mime) -> Result<Thumbnail> {
+    if !mime.is_image_like() {
+        return Err(MediaError::Unsupported(mime));
+    }
+    let opts = ThumbnailOptions::preview();
+    let resized = resize_to_fit(image::load_from_memory(bytes)?, opts.max_dimension)?;
+    let (width, height) = resized.dimensions();
+    let opaque = resized.pixels().all(|p| p[3] == 255);
+    let jpeg = JpegThumbnailEncoder;
+    let other = encoder_for(opts.format);
+    let encoder: &dyn ThumbnailEncoder = if opaque { &jpeg } else { other.as_ref() };
+    let bytes = encoder.encode(&resized, opts.quality, opts.background)?;
+    Ok(Thumbnail {
+        bytes,
+        mime: encoder.mime(),
+        width,
+        height,
+    })
+}
+
 /// A thumbnail of decoded pixels (a video frame, say).
 pub fn thumbnail_from_image(
     img: image::DynamicImage,
@@ -247,6 +282,29 @@ pub fn thumbnail_from_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn png_of(img: &RgbaImage) -> Vec<u8> {
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img.clone())
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        png
+    }
+
+    #[test]
+    fn a_preview_is_smaller_and_keeps_transparency_only_where_there_is_some() {
+        let solid = png_of(&RgbaImage::from_pixel(3200, 1200, image::Rgba([200, 100, 50, 255])));
+        let made = make_preview(&solid, Mime::ImagePng).unwrap();
+        assert_eq!((made.width, made.height, made.mime), (1600, 600, Mime::ImageJpeg));
+        let glass = png_of(&RgbaImage::from_pixel(800, 2000, image::Rgba([200, 100, 50, 90])));
+        let made = make_preview(&glass, Mime::ImagePng).unwrap();
+        assert_eq!((made.width, made.height), (640, 1600));
+        assert_ne!(made.mime, Mime::ImageJpeg);
+        // A picture already small enough keeps its size.
+        let small = png_of(&RgbaImage::from_pixel(300, 200, image::Rgba([1, 2, 3, 255])));
+        let made = make_preview(&small, Mime::ImagePng).unwrap();
+        assert_eq!((made.width, made.height), (300, 200));
+    }
 
     fn source_png() -> Vec<u8> {
         let img = RgbaImage::from_pixel(640, 480, image::Rgba([200, 100, 50, 128]));
