@@ -13,6 +13,7 @@ import ThumbnailGrid from "./ThumbnailGrid";
 import ConfirmDialog from "./ConfirmDialog";
 import ContextMenu, { type MenuSection } from "./ContextMenu";
 import ManageTagsDialog from "./ManageTagsDialog";
+import { copyText } from "./clipboard";
 import FileDetailsDialog from "./FileDetailsDialog";
 import MediaViewer from "./MediaViewer";
 
@@ -46,6 +47,8 @@ export default function SearchPage({
   const [anchor, setAnchor] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [manageTags, setManageTags] = useState(false);
+  /// Clipboard text for the tag manager to offer ("paste tags…"); null when it was opened plainly.
+  const [pasteTags, setPasteTags] = useState<string | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   // Permanent deletion asks first; `next` moves the viewer on afterwards.
   const [confirmPurge, setConfirmPurge] = useState<{ ids: number[]; next?: boolean } | null>(null);
@@ -339,16 +342,34 @@ export default function SearchPage({
         {
           label: "copy sha256",
           action: () => {
-            if (one) void navigator.clipboard.writeText(one.sha256);
+            if (one) copyText(one.sha256);
           },
           disabled: n !== 1,
         },
         {
+          // every tag of the selection, from every tag service, one per line
           label: "copy tags",
           action: () => {
-            if (one) void navigator.clipboard.writeText(one.creators.map((c) => `creator:${c}`).join("\n"));
+            void client
+              .tagsSummary(selectedIds, null, 5000)
+              .then((tags) => copyText([...new Set(tags.map((t) => t.tag))].join("\n")))
+              .catch(() => {});
           },
-          disabled: n !== 1,
+          disabled: n === 0,
+        },
+        {
+          // opens the tag manager with what was copied, to choose the service they go to
+          label: "paste tags…",
+          action: () => {
+            const open = (text: string) => {
+              setPasteTags(text);
+              setManageTags(true);
+            };
+            // a browser that will not hand over the clipboard: the dialog takes a ctrl+V instead
+            if (navigator.clipboard?.readText) navigator.clipboard.readText().then(open, () => open(""));
+            else open("");
+          },
+          disabled: n === 0,
         },
         { label: "open file in new tab", action: () => one && window.open(client.contentUrl(one.id), "_blank"), disabled: n !== 1 },
       ],
@@ -498,7 +519,15 @@ export default function SearchPage({
         />
       )}
       {details !== null && <FileDetailsDialog id={details} onClose={() => setDetails(null)} />}
-      {manageTags && selectedIds.length > 0 && <ManageTagsDialog ids={selectedIds} onClose={() => setManageTags(false)} onChanged={refresh} />}
+      {manageTags && selectedIds.length > 0 && <ManageTagsDialog
+          ids={selectedIds}
+          paste={pasteTags}
+          onClose={() => {
+            setManageTags(false);
+            setPasteTags(null);
+          }}
+          onChanged={refresh}
+        />}
     </div>
   );
 }

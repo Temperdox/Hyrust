@@ -1184,6 +1184,60 @@ body,
   gap: 4px;
 }
 
+/* "paste tags…": what was copied, looked over before it is added to the open service */
+.paste-tags {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--card-soft);
+}
+
+.paste-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.paste-head strong,
+.paste-head button {
+  white-space: nowrap;
+}
+
+.paste-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 140px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.paste-list li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 9px;
+  border-radius: 999px;
+  background: var(--card);
+  font-size: 12px;
+}
+
+.paste-list .x {
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  opacity: 0.6;
+  cursor: pointer;
+}
+
+.paste-tags textarea {
+  width: 100%;
+  resize: vertical;
+}
+
 /* The dialog's tag list: a fixed-height listbox that scrolls, each row
    the tag, its coverage count and a remove button in a line. */
 .dialog .taglist.tall {

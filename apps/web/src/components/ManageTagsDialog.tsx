@@ -5,8 +5,20 @@ import { namespaceClass } from "./tags";
 
 /// The Hydrus "manage tags" dialog for a selection: one tab per tag service,
 /// tags with how many of the selected files carry them, add to all, remove
-/// from all.
-export default function ManageTagsDialog({ ids, onClose, onChanged }: { ids: number[]; onClose: () => void; onChanged: () => void }) {
+/// from all. Opened by "paste tags…" it also holds the pasted tags, to be
+/// looked over and added to whichever service's tab is open.
+export default function ManageTagsDialog({
+  ids,
+  paste = null,
+  onClose,
+  onChanged,
+}: {
+  ids: number[];
+  /// Clipboard text to offer as tags; "" when the browser would not give it (the box takes a ctrl+V); null for a plain open.
+  paste?: string | null;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
   const client = useClient();
   const qc = useQueryClient();
   const services = useQuery({ queryKey: ["services"], queryFn: () => client.services(), staleTime: 60_000 });
@@ -16,6 +28,8 @@ export default function ManageTagsDialog({ ids, onClose, onChanged }: { ids: num
   const [input, setInput] = useState("");
   const [highlight, setHighlight] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [pasting, setPasting] = useState(paste !== null);
+  const [pasted, setPasted] = useState<string[]>(() => parseTags(paste ?? ""));
 
   const summary = useQuery({
     queryKey: ["tags-summary", ids.join(","), current, "dialog"],
@@ -34,7 +48,10 @@ export default function ManageTagsDialog({ ids, onClose, onChanged }: { ids: num
   });
   const hits = prefix ? (suggestions.data ?? []) : [];
   useEffect(() => setHighlight(0), [prefix]);
-  useEffect(() => inputRef.current?.focus(), []);
+  useEffect(() => {
+    // with nothing read from the clipboard the paste box has the cursor, for the ctrl+V
+    if (paste !== "") inputRef.current?.focus();
+  }, [paste]);
 
   const edit = useMutation({
     mutationFn: (body: { add?: string[]; remove?: string[] }) =>
@@ -73,6 +90,65 @@ export default function ManageTagsDialog({ ids, onClose, onChanged }: { ids: num
             </button>
           ))}
         </div>
+        {pasting && (
+          <div className="paste-tags">
+            <div className="paste-head">
+              <strong>{pasted.length > 0 ? `${pasted.length} pasted tag${pasted.length === 1 ? "" : "s"}` : "paste tags"}</strong>
+              <span className="spacer" />
+              {pasted.length > 0 && (
+                <button
+                  className="small primary"
+                  disabled={edit.isPending}
+                  title="the tabs above choose which tag service they go to"
+                  onClick={() =>
+                    edit.mutate(
+                      { add: pasted },
+                      {
+                        onSuccess: () => {
+                          setPasted([]);
+                          setPasting(false);
+                        },
+                      },
+                    )
+                  }
+                >
+                  add to {current}
+                </button>
+              )}
+              <button
+                className="small"
+                onClick={() => {
+                  setPasted([]);
+                  setPasting(false);
+                }}
+              >
+                discard
+              </button>
+            </div>
+            {pasted.length > 0 ? (
+              <ul className="paste-list">
+                {pasted.map((t) => (
+                  <li key={t} className={namespaceClass(t)}>
+                    <span className="tag">{t}</span>
+                    <button className="x" onClick={() => setPasted((p) => p.filter((x) => x !== t))} title="leave this one out">
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <textarea
+                autoFocus
+                rows={3}
+                placeholder="press ctrl+V here: one tag per line, or separated by commas"
+                onPaste={(e) => {
+                  e.preventDefault();
+                  setPasted(parseTags(e.clipboardData.getData("text")));
+                }}
+              />
+            )}
+          </div>
+        )}
         <ul className="listbox taglist tall">
           {(summary.data ?? []).map((t) => (
             <li key={t.tag} className={namespaceClass(t.tag) + (t.count < ids.length ? " partial" : "")}>
@@ -133,4 +209,11 @@ export default function ManageTagsDialog({ ids, onClose, onChanged }: { ids: num
       </div>
     </div>
   );
+}
+
+/// Tags out of copied text: one per line; a single line is split at commas.
+function parseTags(text: string): string[] {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim());
+  const parts = lines.length > 1 ? lines : text.split(",");
+  return [...new Set(parts.map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0 && t.length <= 300))];
 }
