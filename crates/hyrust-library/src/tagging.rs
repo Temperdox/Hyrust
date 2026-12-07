@@ -46,7 +46,22 @@ pub fn site_name(url: &str) -> Option<String> {
         1
     };
     let name = if n > ending { labels[n - ending - 1] } else { labels[0] };
+    // A site's file host and its other names are the site.
+    let name = match name {
+        "twimg" | "twitter" | "fxtwitter" | "vxtwitter" | "fixupx" | "fixvx" => "x",
+        "pximg" => "pixiv",
+        "facdn" => "furaffinity",
+        other => other,
+    };
     (!name.is_empty()).then(|| name.to_string())
+}
+
+/// A site that collects pictures from elsewhere and names where each came
+/// from (a booru). A file with a booru's address was downloaded from the
+/// booru: the other sites among its urls are the sources the booru names.
+pub fn collects_from_elsewhere(site: &str) -> bool {
+    site.ends_with("booru")
+        || ["e621", "e926", "rule34", "paheal", "yande", "konachan", "sankakucomplex", "tbib", "hypnohub", "rule34hentai"].contains(&site)
 }
 
 const SOURCE_TAGS_KEY: &str = "source_tags";
@@ -310,6 +325,9 @@ mod tests {
             ("https://e621.net/posts/1", "e621"),
             ("https://static1.e621.net/data/ab/cd.png", "e621"),
             ("https://www.Example.co.uk/a", "example"),
+            ("https://pbs.twimg.com/media/a.jpg", "x"),
+            ("https://twitter.com/a/status/1", "x"),
+            ("https://i.pximg.net/img/1.png", "pixiv"),
             ("rule34.xxx/index.php?page=post", "rule34"),
             ("http://127.0.0.1:8080/posts/2", "127.0.0.1"),
             ("http://localhost/x", "localhost"),

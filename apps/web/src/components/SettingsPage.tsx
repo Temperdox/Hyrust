@@ -539,8 +539,8 @@ function SourceTagsCard({ active }: { active: boolean }) {
         </span>
       </label>
       <p className="muted small-note">
-        Files already here can get the tag too. A file counts for every site it has an address on, so a site that another names as the source of its posts is
-        listed as well: tick only the sites you want.
+        Files already here can get the tag too. A file that has any <code>source:</code> tag is left alone, and each of the others counts once: for the
+        booru when it has a booru&apos;s address (the other sites are the sources the booru names), otherwise for the site most of its addresses are on.
       </p>
       <div className="source-actions">
         <button className="small" disabled={missing.isPending || apply.isPending} onClick={() => missing.mutate()}>

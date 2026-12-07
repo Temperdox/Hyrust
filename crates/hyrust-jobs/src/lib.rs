@@ -1090,25 +1090,32 @@ impl Runner {
         ))
     }
 
-    /// Files in "my files" that came from a site and do not carry its
-    /// `source:` tag, by site. A file is from a site when one of its urls
-    /// is a post page a downloader knows, or any address (a post, or the
-    /// file itself on the site's file host) of a site a downloader reads
-    /// posts from. Urls on a host no downloader knows (a file host with a
-    /// name of its own) say nothing.
+    /// Files in "my files" without any `source:` tag, by the one site each
+    /// came from. A file is from a site when one of its urls is a post page
+    /// a downloader knows, or any address (a post, or the file itself on
+    /// the site's file host) of a site a downloader reads posts from; urls
+    /// on a host no downloader knows say nothing. With urls on several
+    /// sites the file is a booru's when a booru is among them (the rest are
+    /// the sources the booru names), and otherwise the site most of its
+    /// urls are on.
     fn source_tags_missing_sync(lib: &Library, downloaders: &RwLock<DownloaderSet>) -> hyrust_library::Result<Vec<(String, Vec<u32>)>> {
+        use hyrust_library::tagging::collects_from_elsewhere;
         let set = downloaders.read().expect("downloader lock poisoned");
         let mut by_domain: HashMap<String, Vec<&hyrust_downloader::UrlClass>> = HashMap::new();
         let mut by_site: HashMap<String, Vec<u32>> = HashMap::new();
         let post_sites: HashSet<String> =
             set.url_classes.iter().filter(|c| c.is_post()).flat_map(|c| c.domain_mask.raw_domains.iter()).filter_map(|d| site_name(d)).collect();
         let files = lib.search_bitmap(&["system:everything".to_string()], None, None)?;
+        // A file that says where it is from, in whatever words, is left alone.
+        let sourced = lib.search_bitmap(&["source:*".to_string()], None, None)?;
         let read = lib.store.read().map_err(LibraryError::from)?;
-        for id in files.iter() {
-            let mut sites: Vec<String> = Vec::new();
+        for id in files.iter().filter(|id| !sourced.contains(*id)) {
+            // (site, how many of the file's urls are on it)
+            let mut sites: Vec<(String, u32)> = Vec::new();
             for url in read.file_urls(FileId::new(id)).map_err(LibraryError::from)? {
                 let Some(site) = site_name(&url) else { continue };
-                if sites.contains(&site) {
+                if let Some(seen) = sites.iter_mut().find(|(s, _)| *s == site) {
+                    seen.1 += 1;
                     continue;
                 }
                 let from = post_sites.contains(&site) || {
@@ -1117,22 +1124,18 @@ impl Runner {
                     classes.iter().find(|c| c.matches(&url)).is_some_and(|c| c.is_post())
                 };
                 if from {
-                    sites.push(site);
+                    sites.push((site, 1));
                 }
             }
-            for site in sites {
+            if sites.iter().any(|(s, _)| collects_from_elsewhere(s)) {
+                sites.retain(|(s, _)| collects_from_elsewhere(s));
+            }
+            sites.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            if let Some((site, _)) = sites.into_iter().next() {
                 by_site.entry(site).or_default().push(id);
             }
         }
-        drop(read);
-        let mut out = Vec::new();
-        for (site, ids) in by_site {
-            let have = lib.search_bitmap(&[format!("source:{site}")], None, None)?;
-            let missing: Vec<u32> = ids.into_iter().filter(|id| !have.contains(*id)).collect();
-            if !missing.is_empty() {
-                out.push((site, missing));
-            }
-        }
+        let mut out: Vec<(String, Vec<u32>)> = by_site.into_iter().collect();
         out.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
         Ok(out)
     }
@@ -2428,8 +2431,9 @@ mod tests {
         assert_eq!((done.state, done.files), (JobState::Done, 3), "{done:?}");
         assert!(lib.search_bitmap(&["source:127.0.0.1".to_string()], None, None).unwrap().is_empty());
         // The pass over files already here still knows where they came
-        // from, and lists the site their posts name as a source as well.
-        assert_eq!(runner.source_tags_missing().await.unwrap(), vec![("127.0.0.1".to_string(), 3), ("fake".to_string(), 3)]);
+        // from: each counts once, for the site most of its urls are on,
+        // not for the site its post names as a source too.
+        assert_eq!(runner.source_tags_missing().await.unwrap(), vec![("127.0.0.1".to_string(), 3)]);
     }
 
     #[tokio::test]
@@ -2481,7 +2485,7 @@ mod tests {
         // files already here finds nothing to do.
         let sourced = || lib.search_bitmap(&["source:127.0.0.1".to_string()], None, None).unwrap().len();
         assert_eq!(sourced(), 3);
-        let missing = || async { runner.source_tags_missing().await.unwrap().into_iter().filter(|(s, _)| s != "fake").collect::<Vec<_>>() };
+        let missing = || async { runner.source_tags_missing().await.unwrap() };
         assert!(missing().await.is_empty());
         // The tag taken off: the pass names the site, and puts the tag
         // back on the sites asked for and no other.
@@ -2490,6 +2494,11 @@ mod tests {
         lib.edit_tags_many(&files, service, &hyrust_library::TagEdit { add: Vec::new(), remove: vec![tag] }).unwrap();
         assert_eq!(sourced(), 0);
         assert_eq!(missing().await, vec![("127.0.0.1".to_string(), 3)]);
+        // A file that already says where it is from, in other words, is left alone.
+        let other = hyrust_core::Tag::parse("source:a scan").unwrap();
+        lib.edit_tags_many(&files[..1], service, &hyrust_library::TagEdit { add: vec![other.clone()], remove: Vec::new() }).unwrap();
+        assert_eq!(missing().await, vec![("127.0.0.1".to_string(), 2)]);
+        lib.edit_tags_many(&files[..1], service, &hyrust_library::TagEdit { add: Vec::new(), remove: vec![other] }).unwrap();
         assert_eq!(runner.source_tags_apply(vec!["elsewhere".into()]).await.unwrap(), 0);
         assert_eq!(runner.source_tags_apply(vec!["127.0.0.1".into()]).await.unwrap(), 3);
         assert_eq!(sourced(), 3);

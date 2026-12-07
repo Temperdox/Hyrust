@@ -211,8 +211,12 @@ or `no audio`.
 
 Every download is tagged with the site it was read from: a file from e621
 gets `source:e621`. The settings page has the switch, and can give the tag
-to files already in the library: it lists, per site, how many files lack
-the tag, and tags those of the sites you tick.
+to files already in the library that have no `source:` tag yet: it lists
+how many there are per site and tags those of the sites you tick. Each
+file counts for one site: the booru when it has a booru's address (the
+other sites among its urls are the sources the booru names), otherwise
+the site most of its urls are on. A site's file host is the site
+(`twimg` and `twitter` are `x`).
 
 ## Network routes, cookies, FlareSolverr
 
