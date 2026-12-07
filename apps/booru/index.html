@@ -2192,7 +2192,7 @@ async function openSlideshow(){closeSettings();PAGE.again=openSlideshow;let cs=[
       `<div class="ss-sub">collections</div><div class="ss-colls" id="ss-colls">${cs.map(c=>chk('c'+c.id,esc(c.name),c.count)).join('')||'<span class="hint">no collections yet</span>'}</div></section>`+
     `<section class="card"><h3>frequency</h3><p class="hint">How often pictures with a tag come up, against the rest: <b>high</b> shows them more, <b>low</b> less, <b>rare</b> once in a long while. A picture goes by the first line it matches; everything else counts as medium.</p>`+
       `<div id="ss-freq"></div><button class="b" id="ss-fadd">+ add a tag</button></section>`+
-    `<section class="card ss-time"><h3>timing</h3><p class="hint">How long each picture stays, and how it leaves and arrives. Skipping with the arrow keys fades in half the time.</p>`+
+    `<section class="card ss-time"><h3>timing</h3><p class="hint">How long each picture stays, and how long the old one takes to fade out and the new one to fade in over it. Skipping with the arrow keys fades in half the time.</p>`+
       slider('interval','cycle interval',2,120,1)+slider('fadeOut','fade out',0,10,.1)+slider('fadeIn','fade in',0,10,.1)+
       `<label class="chk"><input type="checkbox" data-b="moving"${ss.moving?' checked':''}> videos and animations too (videos play without sound)</label>`+
       `<label class="chk"><input type="checkbox" data-b="fill"${ss.fill?' checked':''}> fill the screen (the edges of a picture may be cut)</label></section>`,'slideshow');
@@ -2257,13 +2257,14 @@ function ssLoad(p){return new Promise(done=>{const vid=isVid(p),el=document.crea
   if(vid){el.muted=true;el.loop=true;el.playsInline=true;el.preload='auto';el.onloadeddata=ok;el.onerror=bad;}else{el.alt='';el.onload=ok;el.onerror=bad;}
   el.src=full(p);});}
 function ssAhead(){const gen=SS.gen;SS.ahead=(async()=>{for(let n=0;n<4;n++){const p=await ssPick();if(!p||gen!==SS.gen)return null;const el=await ssLoad(p);if(el)return{p,el};SS.shown.add(p.id);}return null;})().catch(()=>null);}
-/* what is on the screen fades out, then the new one fades in; a skip by hand takes half the time */
-function ssShow(el,manual){const gen=++SS.gen,k=manual?.5:1,out=ss.fadeOut*1000*k,inn=ss.fadeIn*1000*k,stage=$('#ss');
+/* a crossfade: the new picture fades in over the one on the screen while that one fades out, never by way of
+   black; a skip by hand takes half the time */
+function ssShow(el,manual){++SS.gen;const k=manual?.5:1,out=ss.fadeOut*1000*k,inn=ss.fadeIn*1000*k,stage=$('#ss');
   const old=[...stage.querySelectorAll('.ss-el')];
   for(const o of old){o.style.transition=`opacity ${out}ms ease`;o.style.opacity='0';setTimeout(()=>{if(o.pause)o.pause();o.remove();},out+60);}
   stage.appendChild(el);if(el.play)el.play().catch(()=>{});
-  setTimeout(()=>{if(gen!==SS.gen)return;el.style.transition=`opacity ${inn}ms ease`;void el.offsetWidth;el.style.opacity='1';},old.length?out:0);
-  clearTimeout(SS.timer);SS.timer=setTimeout(()=>ssNext(false),(old.length?out:0)+inn+ss.interval*1000);ssAhead();}
+  el.style.transition=`opacity ${inn}ms ease`;void el.offsetWidth;el.style.opacity='1';
+  clearTimeout(SS.timer);SS.timer=setTimeout(()=>ssNext(false),Math.max(inn,old.length?out:0)+ss.interval*1000);ssAhead();}
 async function ssNext(manual){if(!SS.on)return;const gen=SS.gen;clearTimeout(SS.timer);
   if(SS.at<SS.hist.length-1){const p=SS.hist[SS.at+1],el=await ssLoad(p);if(gen!==SS.gen)return;SS.at++;if(el)ssShow(el,manual);else ssNext(manual);return;}
   if(!SS.ahead)ssAhead();const got=await SS.ahead;if(gen!==SS.gen||!SS.on)return;
