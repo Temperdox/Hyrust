@@ -1,4 +1,5 @@
 import ListInput from "./ListInput";
+import TagListInput from "./TagListInput";
 import Select from "./Select";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -337,8 +338,8 @@ function ContentRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
             </button>
           </div>
           <label>
-            hide files tagged (comma separated)
-            <ListInput value={r.tags} placeholder="e.g. female, rating:explicit" onChange={(tags) => update(i, { tags })} />
+            hide files tagged (tags separated by spaces; a tag's own spaces as underscores)
+            <TagListInput value={r.tags} placeholder="e.g. female rating:explicit red_fox" onChange={(tags) => update(i, { tags })} />
           </label>
           <label>
             applies to
@@ -506,8 +507,8 @@ function TaggingRulesCard({ keys }: { keys: AccessKeyInfo[] }) {
             </div>
           </div>
           <label>
-            or files tagged (comma separated)
-            <ListInput value={r.tags} placeholder="e.g. tagged by hand" onChange={(tags) => update(i, { tags })} />
+            or files tagged (tags separated by spaces; a tag's own spaces as underscores)
+            <TagListInput value={r.tags} placeholder="e.g. tagged_by_hand" onChange={(tags) => update(i, { tags })} />
           </label>
           <label>
             applies to
