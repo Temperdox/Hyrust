@@ -297,6 +297,15 @@ and add more from the collection's follow line. Timing defaults to automatic,
 Hydrus style: checked daily when a query finds a lot, monthly when it
 finds little, dormant after three months of nothing new.
 
+A collection can be sent to somebody: **export** on its row saves a file
+with the site and what it follows there (and its limits and tags; nothing
+of the library, no history, no network route). **import**, beside "new
+collection", reads such a file. The file says which site it is for,
+whatever it was named, so the import offers the collections already kept
+for that site to add it to (only what is not followed yet is added, and
+that collection's settings stay), or makes it a new collection, under the
+name it came with or another, paused unless said otherwise.
+
 Desktop VPN apps (Bitdefender, Proton, …) have no proxy: make a route with
 an empty proxy and an expected exit country. Jobs on it go out through the
 VPN and refuse to start when the exit is somewhere else.

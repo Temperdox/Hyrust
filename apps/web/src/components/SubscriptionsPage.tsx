@@ -10,6 +10,7 @@ import type { SubscriptionQuery } from "../api/bindings/SubscriptionQuery";
 import type { SubscriptionRun } from "../api/bindings/SubscriptionRun";
 import { useClient } from "../api/context";
 import ConfirmDialog from "./ConfirmDialog";
+import ImportCollectionDialog, { exportCollection, parseCollection, type SharedCollection } from "./CollectionShare";
 import ContextMenu from "./ContextMenu";
 import { ChevronIcon, DotsIcon, PauseIcon, PlayIcon } from "./Icons";
 import RouteSelect from "./RouteSelect";
@@ -71,6 +72,19 @@ export default function SubscriptionsPage({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // A collection somebody sent, read from its file and waiting for a decision.
+  const [shared, setShared] = useState<SharedCollection | null>(null);
+  const filePick = useRef<HTMLInputElement>(null);
+  const readShared = (file: File | undefined) => {
+    if (!file) return;
+    file
+      .text()
+      .then((raw) => {
+        setShared(parseCollection(raw));
+        setError(null);
+      })
+      .catch((e) => setError((e as Error).message));
+  };
   const [discarding, setDiscarding] = useState<{
     jobId: number;
     label: string;
@@ -186,17 +200,34 @@ export default function SubscriptionsPage({
         />
       </aside>
       <div className="subs-inner">
-        {list.length > 0 && (
+        {subs.data !== undefined && (
           <div className="subs-bar">
             <span className="muted">
               {list.length} collection{list.length === 1 ? "" : "s"} · {queries} quer{queries === 1 ? "y" : "ies"}
             </span>
-            <button className="small" onClick={() => setOpen(new Set(open.size === list.length ? [] : list.map((s) => s.id)))}>
-              {open.size === list.length ? "collapse all" : "expand all"}
+            {list.length > 0 && (
+              <button className="small" onClick={() => setOpen(new Set(open.size === list.length ? [] : list.map((s) => s.id)))}>
+                {open.size === list.length ? "collapse all" : "expand all"}
+              </button>
+            )}
+            <button className="small" onClick={() => filePick.current?.click()} title="bring in a collection somebody exported and sent you">
+              import
             </button>
-            <button className="small primary" onClick={() => setCreating(true)} disabled={showNew}>
-              + new collection
-            </button>
+            <input
+              ref={filePick}
+              type="file"
+              accept=".json,application/json"
+              hidden
+              onChange={(e) => {
+                readShared(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+            {list.length > 0 && (
+              <button className="small primary" onClick={() => setCreating(true)} disabled={showNew}>
+                + new collection
+              </button>
+            )}
           </div>
         )}
         {error && <p className="error">{error}</p>}
@@ -226,6 +257,35 @@ export default function SubscriptionsPage({
           />
         ))}
       </div>
+      {shared && (
+        <ImportCollectionDialog
+          shared={shared}
+          list={list}
+          gugs={gugs}
+          pending={create.isPending || update.isPending}
+          onCancel={() => setShared(null)}
+          onMerge={(id, body, added) =>
+            update.mutate(
+              { id, body },
+              {
+                onSuccess: () => {
+                  setShared(null);
+                  setOpen((o) => new Set(o).add(id));
+                  setNotice(`added ${added.toLocaleString()} quer${added === 1 ? "y" : "ies"} from "${shared.name}" to "${body.name}"`);
+                },
+              },
+            )
+          }
+          onCreate={(body) =>
+            create.mutate(body, {
+              onSuccess: () => {
+                setShared(null);
+                setNotice(`imported "${body.name}"${body.paused ? ": it is paused, resume it when you want it to start" : ""}`);
+              },
+            })
+          }
+        />
+      )}
       {discarding && (
         <ConfirmDialog
           title={`remove the files from "${discarding.label}"?`}
@@ -700,6 +760,9 @@ function CollectionPanel({
           )}
           <button className={"small" + (settings ? " on" : "")} onClick={() => setSettings((v) => !v)}>
             settings
+          </button>
+          <button className="small" onClick={() => exportCollection(s)} title="save this collection as a file to send to somebody: the site and what it follows, nothing of your library">
+            export
           </button>
         </div>
       </header>

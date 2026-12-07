@@ -6340,3 +6340,89 @@ button.stream-profile-name {
   display: flex;
   gap: 8px;
 }
+
+/* Importing a collection somebody sent: join one of mine, or a new one. */
+.share-dialog {
+  width: min(540px, 94vw);
+}
+
+.share-dialog p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.share-site {
+  color: var(--accent);
+}
+
+.share-choice {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--card-soft);
+}
+
+.share-choice.on {
+  background: var(--accent-soft);
+}
+
+.share-how {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.share-paused {
+  font-weight: 400;
+}
+
+.share-list {
+  display: grid;
+  gap: 4px;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.share-pick {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.share-pick:hover {
+  background: var(--card-hover);
+}
+
+.share-pick.on {
+  background: var(--accent-grad);
+  color: #fff;
+}
+
+.share-pick.on .muted {
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.share-pick-name {
+  font-weight: 650;
+}
+
+.share-field {
+  display: grid;
+  gap: 4px;
+}
+
+.share-note {
+  font-size: 12px;
+}
