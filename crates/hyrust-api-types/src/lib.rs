@@ -1483,6 +1483,9 @@ pub struct SubscriptionRun {
     /// Why a failed check failed: the job's error, or the first item's.
     #[serde(default)]
     pub error: Option<String>,
+    /// A failed check someone has cleared from "needs attention".
+    #[serde(default)]
+    pub cleared: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

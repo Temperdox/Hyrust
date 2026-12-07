@@ -337,6 +337,10 @@ export class Client {
   deleteSubscription(id: number) {
     return this.request<DeletedResponse>("DELETE", `/subscriptions/${id}`);
   }
+  /// Clear failed checks from "needs attention": one (by when it started) or all of a subscription's.
+  clearSubscriptionFailures(id: number, startedMs?: number) {
+    return this.request<SubscriptionInfo>("POST", `/subscriptions/${id}/clear-failures`, undefined, startedMs !== undefined ? { started_ms: startedMs } : undefined);
+  }
   subscriptionAction(id: number, action: "run" | "pause" | "resume", query?: number) {
     return this.request<SubscriptionInfo>("POST", `/subscriptions/${id}/${action}`, undefined, action === "run" && query !== undefined ? { query } : undefined);
   }

@@ -3534,6 +3534,13 @@ button.link-text {
   gap: 8px;
 }
 
+.log-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .log-card h3 {
   margin: 0;
   font-size: 13px;

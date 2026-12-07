@@ -1586,6 +1586,24 @@ pub async fn subscription_run(
     Ok(Json(state.jobs.run_subscription_now(id, q.query).await?))
 }
 
+#[derive(Deserialize)]
+pub struct ClearFailuresQuery {
+    /// The one failed check to clear, by when it started; none: all.
+    pub started_ms: Option<u64>,
+}
+
+/// Clear failed checks from "needs attention".
+pub async fn subscription_clear_failures(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<u64>,
+    Query(q): Query<ClearFailuresQuery>,
+) -> ApiResult<Json<SubscriptionInfo>> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.clear_subscription_failures(id, q.started_ms)).await?))
+}
+
 pub async fn subscription_pause(
     State(state): State<SharedState>,
     Extension(caller): Extension<Caller>,

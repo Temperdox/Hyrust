@@ -2566,6 +2566,15 @@ mod tests {
         }
         assert!(!lib.subscription_behind(sub.id, 0).unwrap(), "it got to the end: caught up again");
 
+        // A failed check can be cleared from "needs attention": one, or all.
+        let failed = lib.subscription_check_not_started(sub.id, 0, "no such downloader").unwrap();
+        let at = failed.history[0].started_ms;
+        assert!(failed.history[0].status == "failed" && !failed.history[0].cleared);
+        assert!(!lib.clear_subscription_failures(sub.id, Some(at + 1)).unwrap().history[0].cleared, "another time: another check");
+        let cleared = lib.clear_subscription_failures(sub.id, None).unwrap();
+        assert!(cleared.history[0].cleared);
+        assert!(cleared.history.iter().all(|r| r.status == "failed" || !r.cleared), "only failed checks are cleared");
+
         // Deleting the subscription clears its seen set.
         assert!(lib.delete_subscription(sub.id).unwrap());
         assert!(lib.subscription_seen_urls(sub.id).unwrap().is_empty());

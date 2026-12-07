@@ -176,6 +176,12 @@ export default function SubscriptionsPage({
           jobs={jobs.data}
           onReveal={reveal}
           onOpenRun={(jobId, name) => onOpenSearch({ terms: [`system:job=${jobId}`], fileDomain: "my files" }, name)}
+          onClear={(sub, startedMs) =>
+            void client
+              .clearSubscriptionFailures(sub, startedMs)
+              .then(() => qc.invalidateQueries({ queryKey: ["subscriptions"] }))
+              .catch((e) => setError((e as Error).message))
+          }
         />
       </aside>
       <div className="subs-inner">
@@ -522,11 +528,14 @@ function ActivityLog({
   jobs,
   onReveal,
   onOpenRun,
+  onClear,
 }: {
   list: SubscriptionInfo[];
   jobs: JobInfo[] | undefined;
   onReveal: (sub: number, query: string) => void;
   onOpenRun: (jobId: number, name: string) => void;
+  /// Clear failed checks from "needs attention": one of a subscription's, or (no time given) all of them.
+  onClear: (sub: number, startedMs?: number) => void;
 }) {
   const entries = useMemo(() => {
     const all = list.flatMap((s) => s.history.map((r) => ({ r, s })));
@@ -534,7 +543,17 @@ function ActivityLog({
     return all;
   }, [list]);
   const errors = useMemo(() => new Map((jobs ?? []).filter((j) => j.error).map((j) => [j.id, j.error!])), [jobs]);
-  const failures = entries.filter((e) => e.r.status === "failed").slice(0, 10);
+  // A failure needs attention until someone clears it or the same query has
+  // a later check that went through: then it is settled and leaves by itself.
+  const failures = entries
+    .filter(
+      (e) =>
+        e.r.status === "failed" &&
+        !e.r.cleared &&
+        !e.s.history.some((o) => o.query === e.r.query && o.started_ms > e.r.started_ms && (o.status === "done" || o.status === "bandwidth")),
+    )
+    .slice(0, 10);
+  const failedSubs = [...new Set(failures.map((e) => e.s.id))];
   const recent = entries.slice(0, 40);
   const label = (s: SubscriptionInfo, r: SubscriptionRun) => {
     const q = s.queries.find((x) => x.text === r.query);
@@ -566,12 +585,24 @@ function ActivityLog({
       <button className="link small" onClick={() => onOpenRun(r.job_id, label(s, r))} title="open this run's files as a page">
         open
       </button>
+      {withError && (
+        <button className="link small" onClick={() => onClear(s.id, r.started_ms)} title="take this off the list">
+          clear
+        </button>
+      )}
     </li>
   );
   return (
     <>
       <section className="card log-card attention">
-        <h3>needs attention</h3>
+        <div className="log-head">
+          <h3>needs attention</h3>
+          {failures.length > 0 && (
+            <button className="link small" onClick={() => failedSubs.forEach((id) => onClear(id))} title="take every failed check off the list">
+              clear all
+            </button>
+          )}
+        </div>
         {failures.length === 0 ? <p className="log-empty">no failed checks</p> : <ul className="log-list">{failures.map((e) => entry(e, true))}</ul>}
       </section>
       <section className="card log-card">

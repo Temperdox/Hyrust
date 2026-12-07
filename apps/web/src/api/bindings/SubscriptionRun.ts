@@ -7,4 +7,8 @@ export type SubscriptionRun = { started_ms: number, finished_ms: number | null, 
 /**
  * Why a failed check failed: the job's error, or the first item's.
  */
-error: string | null, };
+error: string | null, 
+/**
+ * A failed check someone has cleared from "needs attention".
+ */
+cleared: boolean, };

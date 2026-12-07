@@ -283,6 +283,7 @@ impl Library {
                     new_files: 0,
                     status: "running".into(),
                     error: None,
+                    cleared: false,
                 },
             );
         })
@@ -366,9 +367,20 @@ impl Library {
                     new_files: 0,
                     status: "failed".into(),
                     error: Some(error.to_string()),
+                    cleared: false,
                 },
             );
             s.history.truncate(200);
+        })
+    }
+
+    /// Clear failed checks from "needs attention": the one that started
+    /// at `started_ms`, or all of the subscription's.
+    pub fn clear_subscription_failures(&self, id: u64, started_ms: Option<u64>) -> Result<SubscriptionInfo> {
+        self.modify_subscription(id, |s| {
+            for r in s.history.iter_mut().filter(|r| r.status == "failed" && started_ms.is_none_or(|t| r.started_ms == t)) {
+                r.cleared = true;
+            }
         })
     }
 
@@ -482,6 +494,7 @@ mod tests {
             new_files: files,
             status: "done".into(),
             error: None,
+            cleared: false,
         };
         let mut s = SubscriptionInfo {
             history: vec![
