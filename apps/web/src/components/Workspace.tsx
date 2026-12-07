@@ -305,7 +305,8 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
 
   return (
     <div className="app">
-      <nav className="rail" aria-label="main">
+      {/* no browser menu anywhere on the rail: the buttons with a menu of their own open that instead */}
+      <nav className="rail" aria-label="main" onContextMenu={(e) => e.preventDefault()}>
         <div className="logo" title="hyrust">
           <LogoMark />
         </div>
