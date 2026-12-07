@@ -915,8 +915,8 @@ pub async fn autocomplete(
     let hits = blocking(move || {
         let service = lib.tag_service_for_read(q.service.as_deref())?;
         let hidden_tags = lib.hidden_tags_for(role, prefix.as_deref())?;
-        let hidden = if hidden_tags.is_empty() { None } else { Some(lib.hidden_files(&hidden_tags)?) };
-        lib.autocomplete_visible(service, &q.prefix, q.limit.unwrap_or(20), q.display, &hidden_tags, hidden.as_ref())
+        let hidden = if hidden_tags.is_empty() { None } else { Some(lib.hidden_files_cached(&hidden_tags)?) };
+        lib.autocomplete_visible(service, &q.prefix, q.limit.unwrap_or(20), q.display, &hidden_tags, hidden.as_deref())
     })
     .await?;
     Ok(Json(

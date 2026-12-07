@@ -12,7 +12,7 @@ pub async fn hidden(state: &SharedState, caller: &Caller) -> Result<Option<Arc<R
     let lib = Arc::clone(&state.library);
     let role = caller.role;
     let prefix = caller.key_prefix.clone();
-    Ok(blocking(move || lib.hidden_for(role, prefix.as_deref())).await?.map(Arc::new))
+    Ok(blocking(move || lib.hidden_for(role, prefix.as_deref())).await?)
 }
 
 pub fn is_hidden(hidden: &Option<Arc<RoaringBitmap>>, id: u32) -> bool {

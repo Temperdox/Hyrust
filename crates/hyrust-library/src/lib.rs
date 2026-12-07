@@ -125,6 +125,9 @@ pub struct Library {
     /// Videos ffmpeg could not make a thumbnail of (by sha256), so they are
     /// not retried on every request until the daemon restarts.
     video_failed: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The files some lists of tags hide, as last worked out: see
+    /// `hidden_files_cached`.
+    hidden_cache: std::sync::Mutex<Vec<visibility::HiddenEntry>>,
 }
 
 impl Library {
@@ -163,6 +166,7 @@ impl Library {
             layout,
             video: hyrust_media::VideoTools::locate(config.ffmpeg.as_deref()).map(Arc::new),
             video_failed: Default::default(),
+            hidden_cache: Default::default(),
             config,
             events: EventBus::new(),
         })

@@ -51,6 +51,9 @@ pub struct Store {
     path: PathBuf,
     /// The file redb has open (and locked), for `copy_to`.
     file: backend::SharedFile,
+    /// Counts commits, twice each: odd while one is being made, even
+    /// between them. See [`Store::generation`].
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Open a database file through a backend the store keeps a handle on.
@@ -73,6 +76,7 @@ impl Store {
             db,
             path: path.to_path_buf(),
             file,
+            generation: Default::default(),
         };
         store.init_schema()?;
         Ok(store)
@@ -86,6 +90,7 @@ impl Store {
             db,
             path: path.to_path_buf(),
             file,
+            generation: Default::default(),
         };
         let version = store
             .read()?
@@ -143,7 +148,16 @@ impl Store {
     }
 
     pub fn write(&self) -> Result<WriteTxn> {
-        WriteTxn::new(self.db.begin_write()?)
+        WriteTxn::new(self.db.begin_write()?, std::sync::Arc::clone(&self.generation))
+    }
+
+    /// A number that changes with every commit, for caches of things
+    /// derived from the store. It is odd while a commit is being made
+    /// (what a reader sees is then about to change) and even otherwise:
+    /// something read while it held one even value throughout is the
+    /// store's state for that value.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn init_schema(&self) -> Result<()> {

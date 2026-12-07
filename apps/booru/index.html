@@ -31,8 +31,43 @@
   @supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--box) transparent}}
 
   /* ---- shell: e621-style sidebar (search + tags) beside the grid ---- */
-  .shell{display:grid;grid-template-columns:270px minmax(0,1fr);min-height:100vh}
-  #side{position:sticky;top:0;height:100vh;overflow-y:auto;padding:14px 14px 44px;background:var(--bg2);
+  /* ---- the bar across the top: name, pages, and who is signed in ---- */
+  :root{--top:50px}
+  #top{position:sticky;top:0;z-index:80;height:var(--top);display:flex;align-items:center;gap:18px;padding:0 16px;
+    background:color-mix(in srgb,var(--bg2) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--box-soft)}
+  body:has(#viewer.on) #top{display:none}
+  .tbrand{color:var(--accent);font-weight:700;letter-spacing:.14em;font-size:14px;white-space:nowrap;cursor:pointer;user-select:none}
+  .tbrand b{color:var(--fg)}
+  #top .nav{display:flex;flex-wrap:nowrap;gap:4px;margin:0;min-width:0;overflow-x:auto;scrollbar-width:none} #top .nav::-webkit-scrollbar{display:none}
+  #top .nav a{padding:6px 11px;font-size:13px;white-space:nowrap} #top .nav .n{margin-left:0}
+  .who{margin-left:auto;display:flex;align-items:center;gap:8px;white-space:nowrap;flex:0 0 auto}
+  .tb{display:inline-flex;align-items:center;height:32px;padding:0 14px;border-radius:9px;font-size:12.5px;font-weight:700;cursor:pointer;
+    color:var(--fg);background:none;border:1px solid var(--box);text-decoration:none;font-family:inherit;transition:border-color .12s,color .12s,background .12s}
+  .tb:hover{border-color:var(--accent);color:var(--accent)}
+  .tb.pri{background:var(--accent);border-color:var(--accent);color:var(--bg)} .tb.pri:hover{filter:brightness(1.1);color:var(--bg)}
+  .tb:focus-visible,.acct:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .acct{display:inline-flex;align-items:center;gap:9px;height:36px;padding:0 10px 0 4px;border-radius:19px;cursor:pointer;font-family:inherit;
+    font-size:13px;font-weight:700;color:var(--fg);background:var(--box-soft);border:1px solid transparent;max-width:240px}
+  .acct:hover,.acct.open{border-color:var(--accent)} .acct .nm{overflow:hidden;text-overflow:ellipsis}
+  .acct svg{width:13px;height:13px;color:var(--dim);flex:0 0 auto;transition:transform .15s} .acct.open svg{transform:rotate(180deg)}
+  .acct.plain{padding-left:12px}
+  .acctm{position:fixed;z-index:121;width:250px;padding:6px;border-radius:12px;background:var(--bg2);border:1px solid var(--box);
+    box-shadow:0 14px 40px rgba(0,0,0,.5);display:grid;gap:1px}
+  .acctm.hidden{display:none}
+  .acctm .hd{display:flex;align-items:center;gap:11px;padding:9px 9px 11px}
+  .acctm .hd b{display:block;color:var(--fg);font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .acctm .hd span{font-size:11px;color:var(--dim)} .acctm .hd div{min-width:0}
+  .acctm button{display:flex;align-items:center;gap:8px;background:none;border:0;color:var(--fg);font:inherit;font-size:13px;text-align:left;
+    padding:8px 10px;border-radius:7px;cursor:pointer;width:100%}
+  .acctm button:hover,.acctm button:focus-visible{background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);outline:none}
+  .acctm button .n{margin-left:auto;font-size:11px;color:var(--dim)}
+  .acctm .sep{height:1px;background:var(--box-soft);margin:5px 2px}
+  .acctm button.out{color:var(--g3)} .acctm button.out:hover{background:color-mix(in srgb,var(--g3) 14%,transparent);color:var(--g3)}
+  #post,#settings,#page{top:var(--top)!important}
+  @media(max-width:720px){#top{gap:10px;padding:0 10px} .tbrand{display:none} .tb{padding:0 10px} .acct .nm{max-width:90px}}
+
+  .shell{display:grid;grid-template-columns:270px minmax(0,1fr);min-height:calc(100vh - var(--top))}
+  #side{position:sticky;top:var(--top);height:calc(100vh - var(--top));overflow-y:auto;padding:14px 14px 44px;background:var(--bg2);
     border-right:1px solid var(--box-soft)}
   .brand{color:var(--accent);font-weight:700;letter-spacing:.14em;font-size:13px;white-space:nowrap;margin-bottom:14px}
   .brand b{color:var(--fg)}
@@ -136,7 +171,6 @@
     padding:6px 14px;background:color-mix(in srgb,var(--bg2) 80%, transparent);backdrop-filter:blur(8px);
     border-top:1px solid var(--box-soft);font-size:11px;color:var(--dim)}
   .status .sep{color:var(--faint)} .status .clock{margin-left:auto;color:var(--fg)}
-  .who{white-space:nowrap} .who b{color:var(--fg);font-weight:600} .who a{color:var(--accent);cursor:pointer}
   .spill{font-family:var(--mono);font-size:11px;color:var(--dim);background:transparent;border:1px solid var(--box);
     border-radius:999px;padding:2px 10px;cursor:pointer;white-space:nowrap}
   .spill:hover{color:var(--accent);border-color:var(--accent)}
@@ -340,7 +374,6 @@
   #page.on{display:block}
   .avatar{border-radius:50%;object-fit:cover;background:var(--box-soft);flex:none;display:inline-grid;place-items:center;vertical-align:middle}
   .avatar.ph{color:var(--accent);font-weight:700;border:1px solid var(--box)}
-  .who .me{display:inline-flex;align-items:center;gap:6px}
   .uhead{display:flex;gap:18px;align-items:flex-start}
   .uhead>div{min-width:0;flex:1}
   .card.uhead h3{font-size:17px}
@@ -372,10 +405,14 @@
   .card h3.sub{margin-top:18px}
 </style>
 
+<header id="top">
+  <a class="tbrand" onclick="goHome()" title="all posts">booru<b>·</b></a>
+  <nav class="nav" id="nav" aria-label="pages"></nav>
+  <div id="who" class="who"></div>
+</header>
+<div id="acctm" class="acctm hidden" role="menu"></div>
 <div class="shell">
 <aside id="side">
-  <div class="brand">booru<b>·</b></div>
-  <nav class="nav" id="nav" aria-label="pages"></nav>
   <div class="side-h">Posts <span class="count" id="count"></span></div>
   <form class="sform" onsubmit="event.preventDefault();doSearch()">
     <input id="search" placeholder="search tags…" autocomplete="off" spellcheck="false">
@@ -397,7 +434,6 @@
   <span id="s-total">—</span><span class="sep">│</span>
   <span id="s-mode">grid</span><span class="sep">│</span>
   <button class="spill" id="spill" onclick="toggleStream()"></button>
-  <span class="sep">│</span><span id="who" class="who"></span>
   <span style="margin-left:auto;display:flex;gap:5px;align-items:center" id="themes"></span>
   <span class="sep">│</span><button class="gear" title="settings" onclick="openSettings()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
   <span class="sep">│</span><span class="clock" id="clock">--:--:--</span>
@@ -1030,16 +1066,41 @@ async function loadMe(){
     if(m&&m.user){ME.user=m.user;ME.profile=m.profile;ME.fav=new Set(m.favourites);ME.up=new Set(m.up);ME.down=new Set(m.down);
       ME.approved=!!m.approved;ME.seenWas=m.profile.follows_seen_ms||0;}}catch(e){}
   renderWho();renderNav();}
-function renderWho(){const w=$('#who');
-  if(ME.kind==='guest')w.innerHTML='guest · <a href="/login">sign in</a> · <a href="/login?signup=1">sign up</a>';
-  else if(ME.user)w.innerHTML=`<a class="me" onclick="openUser(${ME.user.id})" title="your page">${avatarOf(ME.user.id,ME.profile.has_avatar,ME.user.name,18)}<b>${esc(ME.user.name)}</b></a>`+
-    `${ME.user.role!=='user'?' · '+esc(ME.user.role):''} · <a href="/logout">sign out</a>`;
-  else if(ME.name)w.innerHTML=`<b>${esc(ME.name)}</b>`;   /* an access key, or the daemon without auth */}
+const CHEV='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+/* the right of the top bar: sign in and sign up for a guest, otherwise the
+   account's picture and name, which open its menu */
+function renderWho(){const w=$('#who');closeAcct();
+  if(ME.user)w.innerHTML=`<button class="acct" id="acct-btn" aria-haspopup="menu" aria-expanded="false" title="your account">${avatarOf(ME.user.id,ME.profile.has_avatar,ME.user.name,28)}<span class="nm">${esc(ME.user.name)}</span>${CHEV}</button>`;
+  else if(ME.kind==='guest')w.innerHTML='<a class="tb" href="/login">sign in</a><a class="tb pri" href="/login?signup=1">sign up</a>';
+  else w.innerHTML=`<button class="acct plain" id="acct-btn" aria-haspopup="menu" aria-expanded="false"><span class="nm">${esc(ME.name||'menu')}</span>${CHEV}</button>`;   /* an access key, or the daemon without auth */
+  const b=$('#acct-btn');if(b)b.onclick=e=>{e.stopPropagation();$('#acctm').classList.contains('hidden')?openAcct():closeAcct();};}
+function openAcct(){const m=$('#acctm'),b=$('#acct-btn');if(!b)return;m.innerHTML='';
+  const row=(label,act,n,cls)=>{const x=document.createElement('button');x.setAttribute('role','menuitem');if(cls)x.className=cls;x.textContent=label;
+    if(n){const c=document.createElement('span');c.className='n';c.textContent=n;x.appendChild(c);}x.onclick=()=>{closeAcct();act();};m.appendChild(x);};
+  const sep=()=>{const d=document.createElement('div');d.className='sep';m.appendChild(d);};
+  if(ME.user){const h=document.createElement('div');h.className='hd';
+    h.innerHTML=`${avatarOf(ME.user.id,ME.profile.has_avatar,ME.user.name,42)}<div><b>${esc(ME.user.name)}</b><span>${esc(ME.user.role)}</span></div>`;m.appendChild(h);sep();
+    row('my page',()=>openUser(ME.user.id));row('home',()=>setView('feed'));row('favourites',()=>setView('favs'),ME.fav.size||'');
+    row('my collections',()=>openCollections());sep();}
+  row('settings',()=>openSettings());
+  if(ME.user){sep();row('sign out',()=>{location.href='/logout';},'','out');}
+  m.classList.remove('hidden');const r=b.getBoundingClientRect(),w=m.getBoundingClientRect().width;
+  m.style.top=(r.bottom+8)+'px';m.style.left=clamp(r.right-w,8,innerWidth-w-8)+'px';
+  b.classList.add('open');b.setAttribute('aria-expanded','true');const f=m.querySelector('button');if(f)f.focus();}
+function closeAcct(){const m=$('#acctm');if(!m||m.classList.contains('hidden'))return;m.classList.add('hidden');
+  const b=$('#acct-btn');if(b){b.classList.remove('open');b.setAttribute('aria-expanded','false');}}
+addEventListener('mousedown',e=>{if(!$('#acctm').contains(e.target)&&!e.target.closest('#acct-btn'))closeAcct();});
+addEventListener('resize',closeAcct);
+addEventListener('keydown',e=>{const m=$('#acctm');if(m.classList.contains('hidden'))return;
+  if(e.key==='Escape'){e.stopImmediatePropagation();closeAcct();const b=$('#acct-btn');if(b)b.focus();}
+  else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const bs=[...m.querySelectorAll('button')],i=bs.indexOf(document.activeElement);
+    bs[(i+(e.key==='ArrowDown'?1:-1)+bs.length)%bs.length].focus();}},true);
+function goHome(){setView('all');}
 
 /* the pages: home (the feed), every post, favourites, collections, one's own page */
 function renderNav(){const it=(k,label,on,n)=>`<a class="${on?'cur':''}" data-k="${k}">${label}${n?`<span class="n">${n}</span>`:''}</a>`;
   $('#nav').innerHTML=(ME.user?it('feed','home',view.kind==='feed'):'')+it('all','posts',view.kind==='all')+
-    (ME.user?it('favs','favourites',view.kind==='favs',ME.fav.size):'')+it('colls','collections',view.kind==='coll')+(ME.user?it('me','my page'):'');}
+    (ME.user?it('favs','favourites',view.kind==='favs',ME.fav.size):'')+it('colls','collections',view.kind==='coll');}
 $('#nav').onclick=e=>{const a=e.target.closest('a');if(!a)return;const k=a.dataset.k;
   if(k==='colls')openCollections();else if(k==='me')openUser(ME.user.id);else setView(k);};
 function setView(kind,coll){view.kind=kind;view.id=coll?coll.id:null;view.coll=coll||null;closePage();closePost();closeViewer();

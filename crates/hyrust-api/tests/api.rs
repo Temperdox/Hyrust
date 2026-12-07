@@ -1733,6 +1733,25 @@ async fn content_rules_hide_files_from_users() {
     let visible = fx.state.library.visible_subset(&many, hyrust_core::Role::User, None).unwrap();
     assert!(!visible.contains(&1) && visible.contains(&2), "{visible:?}");
 
+    // The hidden set is remembered between requests, and worked out again
+    // the moment anything is written: a file that gains the tag is hidden
+    // at once, and shown again when it loses it.
+    let lib = &fx.state.library;
+    let cat = vec!["species:cat".to_string()];
+    let first = lib.hidden_files_cached(&cat).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &lib.hidden_files_cached(&cat).unwrap()), "kept while nothing changes");
+    let (s, v, _) = call(&fx, "POST", "/api/v1/files/tags", admin, Some(serde_json::json!({ "ids": [2], "add": ["species:cat"] }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v, _) = call(&fx, "POST", "/api/v1/search", Some(&user_key), Some(serde_json::json!({ "terms": [], "ids_only": true }))).await;
+    assert!(!all_ids(&v).contains(&2), "newly tagged, hidden at once: {v}");
+    let (s, _, _) = call(&fx, "GET", "/api/v1/files/2/thumbnail", Some(&user_key), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert!(!std::sync::Arc::ptr_eq(&first, &lib.hidden_files_cached(&cat).unwrap()));
+    let (s, v, _) = call(&fx, "POST", "/api/v1/files/tags", admin, Some(serde_json::json!({ "ids": [2], "remove": ["species:cat"] }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v, _) = call(&fx, "POST", "/api/v1/search", Some(&user_key), Some(serde_json::json!({ "terms": [], "ids_only": true }))).await;
+    assert!(all_ids(&v).contains(&2) && !all_ids(&v).contains(&1), "{v}");
+
     // Promote the friend to moderator: the rule no longer applies.
     let prefix: String = user_key.chars().take(8).collect();
     let (s, v, _) = call(&fx, "PUT", &format!("/api/v1/access-keys/{prefix}/role"), admin, Some(serde_json::json!({ "role": "moderator" }))).await;

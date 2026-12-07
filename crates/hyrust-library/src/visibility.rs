@@ -5,9 +5,22 @@
 
 use hyrust_api_types::{Change, ContentRules, RuleScope};
 use hyrust_core::{FileId, Role};
+use std::sync::Arc;
+
 use roaring::RoaringBitmap;
 
 use crate::{Library, LibraryError, Result};
+
+/// What one list of hidden tags hid when the store was at `generation`.
+pub(crate) struct HiddenEntry {
+    tags: Vec<String>,
+    generation: u64,
+    files: Arc<RoaringBitmap>,
+}
+
+/// Lists of hidden tags remembered at once: one per kind of caller a rule
+/// can name, with room to spare.
+const HIDDEN_CACHE: usize = 16;
 
 const SETTINGS_KEY: &str = "content_rules";
 
@@ -109,17 +122,47 @@ impl Library {
         Ok(hidden)
     }
 
+    /// [`Library::hidden_files`], remembered until the store next changes.
+    /// Every request of a caller under a rule needs this set, a page of
+    /// thumbnails asks for it dozens of times at once, and working it out
+    /// is a search per tag and file domain. One caller works it out at a
+    /// time and the rest wait for that answer. An answer is kept only when
+    /// no commit was made or under way while it was worked out, so a file
+    /// that has just come in is never missing from it.
+    pub fn hidden_files_cached(&self, tags: &[String]) -> Result<Arc<RoaringBitmap>> {
+        if tags.is_empty() {
+            return Ok(Arc::new(RoaringBitmap::new()));
+        }
+        let mut cache = self.hidden_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let generation = self.store.generation();
+        let settled = generation % 2 == 0;
+        if settled
+            && let Some(e) = cache.iter().find(|e| e.generation == generation && e.tags == tags)
+        {
+            return Ok(Arc::clone(&e.files));
+        }
+        let files = Arc::new(self.hidden_files(tags)?);
+        if settled && self.store.generation() == generation {
+            cache.retain(|e| e.generation == generation && e.tags != tags);
+            if cache.len() >= HIDDEN_CACHE {
+                cache.remove(0);
+            }
+            cache.push(HiddenEntry { tags: tags.to_vec(), generation, files: Arc::clone(&files) });
+        }
+        Ok(files)
+    }
+
     /// Hidden files for a caller, or None when nothing is hidden from them.
     pub fn hidden_for(
         &self,
         role: Role,
         key_prefix: Option<&str>,
-    ) -> Result<Option<RoaringBitmap>> {
+    ) -> Result<Option<Arc<RoaringBitmap>>> {
         let tags = self.hidden_tags_for(role, key_prefix)?;
         if tags.is_empty() {
             return Ok(None);
         }
-        Ok(Some(self.hidden_files(&tags)?))
+        Ok(Some(self.hidden_files_cached(&tags)?))
     }
 }
 
@@ -139,7 +182,7 @@ impl Library {
             return Ok(ids.to_vec());
         }
         if ids.len() > 32 {
-            let hidden = self.hidden_files(&tags)?;
+            let hidden = self.hidden_files_cached(&tags)?;
             return Ok(ids
                 .iter()
                 .copied()

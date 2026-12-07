@@ -176,8 +176,8 @@ pub async fn search_tags(State(state): State<SharedState>, Extension(caller): Ex
     let (role, key_prefix) = (caller.role, caller.key_prefix.clone());
     let hits = blocking(move || {
         let hidden_tags = lib.hidden_tags_for(role, key_prefix.as_deref())?;
-        let hidden = if hidden_tags.is_empty() { None } else { Some(lib.hidden_files(&hidden_tags)?) };
-        lib.autocomplete_visible(service, &prefix, 100, display, &hidden_tags, hidden.as_ref())
+        let hidden = if hidden_tags.is_empty() { None } else { Some(lib.hidden_files_cached(&hidden_tags)?) };
+        lib.autocomplete_visible(service, &prefix, 100, display, &hidden_tags, hidden.as_deref())
     })
     .await?;
     let tags: Vec<Value> = hits.iter().map(|h| json!({ "value": h.tag.to_string(), "count": h.count })).collect();

@@ -383,8 +383,8 @@ async fn tags(
     let (role, key) = (caller.role, caller.key_prefix.clone());
     let hits = blocking(move || {
         let hidden_tags = lib.hidden_tags_for(role, key.as_deref())?;
-        let hidden = if hidden_tags.is_empty() { None } else { Some(lib.hidden_files(&hidden_tags)?) };
-        lib.autocomplete_visible(None, &prefix, 50, true, &hidden_tags, hidden.as_ref())
+        let hidden = if hidden_tags.is_empty() { None } else { Some(lib.hidden_files_cached(&hidden_tags)?) };
+        lib.autocomplete_visible(None, &prefix, 50, true, &hidden_tags, hidden.as_deref())
     })
     .await?;
     let tags: BTreeMap<String, u64> = hits.into_iter().map(|h| (out_tag(&h.tag.to_string()), h.count)).collect();

@@ -37,15 +37,22 @@ impl AddFileOutcome {
 
 pub struct WriteTxn {
     txn: WriteTransaction,
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl WriteTxn {
-    pub(crate) fn new(txn: WriteTransaction) -> Result<Self> {
-        Ok(Self { txn })
+    pub(crate) fn new(txn: WriteTransaction, generation: std::sync::Arc<std::sync::atomic::AtomicU64>) -> Result<Self> {
+        Ok(Self { txn, generation })
     }
 
     pub fn commit(self) -> Result<()> {
-        self.txn.commit()?;
+        use std::sync::atomic::Ordering::SeqCst;
+        // Odd while the commit is made, even again after (there is one
+        // writer at a time): see `Store::generation`.
+        self.generation.fetch_add(1, SeqCst);
+        let done = self.txn.commit();
+        self.generation.fetch_add(1, SeqCst);
+        done?;
         Ok(())
     }
 

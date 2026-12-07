@@ -127,7 +127,11 @@ impl Store {
             report.files_indexed += 1;
         }
 
-        txn.commit()?;
+        use std::sync::atomic::Ordering::SeqCst;
+        self.generation.fetch_add(1, SeqCst);
+        let done = txn.commit();
+        self.generation.fetch_add(1, SeqCst);
+        done?;
         report.elapsed_ms = started.elapsed().as_millis();
         Ok(report)
     }
