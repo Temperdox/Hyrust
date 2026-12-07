@@ -25,6 +25,17 @@
 //! away from the default whose drive is not plugged in is never replaced by
 //! a new empty one: the tray says so and offers to try again.
 //!
+//! On Windows the pages open in the app's own windows (see `window`), not
+//! in the browser; `window = false` in the settings goes back to the
+//! browser. Elsewhere the browser is used.
+//!
+//! **A Hyrust that runs somewhere else** (a NAS, a server): set
+//! `server = "http://nas:8787"` in the settings, or start this once as
+//! `hyrust-desktop --server http://nas:8787`. Then no daemon is started
+//! here: the tray only opens that server's management app and booru
+//! (`booru_server`, by default the same host on the booru's port), which
+//! ask for a sign-in themselves.
+//!
 //! Servers do not use this: run `hyrustd` directly (see the README).
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -40,6 +51,9 @@ use serde::{Deserialize, Serialize};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIconBuilder};
 
+#[cfg(windows)]
+mod window;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
@@ -53,15 +67,44 @@ struct Settings {
     hydrus_port: u16,
     /// Start the booru with Hyrust.
     booru: bool,
+    /// Open the pages in the app's own windows (Windows), not the browser.
+    window: bool,
+    /// A Hyrust running somewhere else (`http://nas:8787`): nothing is
+    /// started here, the tray opens that one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
+    /// That server's booru, when it is not the same host on port 8872.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    booru_server: Option<String>,
 }
 
 impl Settings {
     fn defaults(data: &Path) -> Self {
-        Self { library: data.join("library"), host: "127.0.0.1".into(), api_port: 8787, booru_port: 8872, hydrus_port: 45869, booru: true }
+        Self { library: data.join("library"), host: "127.0.0.1".into(), api_port: 8787, booru_port: 8872, hydrus_port: 45869, booru: true, window: true, server: None, booru_server: None }
     }
 
     fn loopback(&self) -> bool {
         self.host.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(self.host == "localhost")
+    }
+
+    /// The two pages of a Hyrust running somewhere else, if one is set.
+    fn remote(&self) -> Option<(String, String)> {
+        let server = self.server.as_deref().map(str::trim).filter(|s| s.starts_with("http://") || s.starts_with("https://"))?;
+        let manage = format!("{}/", server.trim_end_matches('/'));
+        let booru = match self.booru_server.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(b) => format!("{}/", b.trim_end_matches('/')),
+            None => {
+                // the same host, on the booru's port
+                let (scheme, rest) = server.split_once("://")?;
+                let host = rest.split('/').next().unwrap_or(rest);
+                let host = match host.rsplit_once(':') {
+                    Some((h, port)) if port.bytes().all(|b| b.is_ascii_digit()) => h,
+                    _ => host,
+                };
+                format!("{scheme}://{host}:8872/")
+            }
+        };
+        Some((manage, booru))
     }
 
     /// The address a browser on this computer uses.
@@ -102,7 +145,9 @@ fn save_settings(data: &Path, s: &Settings) -> Result<()> {
     let text = format!(
         "# Hyrust desktop settings. Restart Hyrust after changing them.\n\
          # host = \"127.0.0.1\" keeps everything on this computer, with no sign-in.\n\
-         # host = \"0.0.0.0\" lets other devices in; then keys and accounts are needed.\n{}",
+         # host = \"0.0.0.0\" lets other devices in; then keys and accounts are needed.\n\
+         # server = \"http://nas:8787\" shows a Hyrust that runs somewhere else: nothing is started here.\n\
+         # window = false opens the pages in the browser, not in the app's own windows.\n{}",
         toml::to_string_pretty(s)?
     );
     std::fs::write(data.join("desktop.toml"), text)?;
@@ -324,8 +369,29 @@ fn open_url(url: &str) {
     let _ = Command::new("xdg-open").arg(url).spawn();
 }
 
+/// Show a page: in the app's own window where there is one (Windows, unless
+/// the settings say otherwise), else in the browser.
+fn show(settings: &Settings, data: &Path, key: &str, title: &str, url: &str) {
+    #[cfg(windows)]
+    if settings.window {
+        let (rgba, n) = icon_rgba();
+        match window::open(key, title, url, data, &rgba, n) {
+            Ok(()) => return,
+            // no WebView2 on this machine: the browser still works
+            Err(e) => eprintln!("hyrust-desktop: {e:#}; opening the browser instead"),
+        }
+    }
+    let _ = (settings, data, key, title);
+    open_url(url);
+}
+
 /// The tray icon, drawn here: a rounded pink square with a white "H".
 fn icon() -> Icon {
+    let (rgba, n) = icon_rgba();
+    Icon::from_rgba(rgba, n, n).expect("a 32x32 icon")
+}
+
+fn icon_rgba() -> (Vec<u8>, u32) {
     const N: u32 = 32;
     let mut rgba = Vec::with_capacity((N * N * 4) as usize);
     let r = 7.0f32;
@@ -344,7 +410,7 @@ fn icon() -> Icon {
             rgba.extend_from_slice(&[cr, cg, cb, (alpha * 255.0) as u8]);
         }
     }
-    Icon::from_rgba(rgba, N, N).expect("a 32x32 icon")
+    (rgba, N)
 }
 
 /// Let the platform's events through for up to `wait`: the tray's menu
@@ -407,8 +473,44 @@ fn main() -> Result<()> {
     let data = data_dir();
     std::fs::create_dir_all(&data)?;
     let mut settings = load_settings(&data)?;
+    // `--server http://nas:8787 [--booru http://nas:8872]`: remembered.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    if let Some(server) = flag("--server") {
+        settings.server = Some(server).filter(|s| !s.is_empty() && s != "none");
+        settings.booru_server = flag("--booru");
+        save_settings(&data, &settings)?;
+    }
     #[cfg(target_os = "macos")]
     mac::init();
+    #[cfg(windows)]
+    window::dpi_aware();
+
+    // A Hyrust that runs somewhere else: nothing to start, only to show.
+    if let Some((manage_url, booru_url)) = settings.remote() {
+        let open_hyrust = MenuItem::new("Open Hyrust", true, None);
+        let open_booru = MenuItem::new("Open booru", true, None);
+        let quit = MenuItem::new("Quit", true, None);
+        let menu = Menu::new();
+        menu.append_items(&[&open_hyrust, &open_booru, &PredefinedMenuItem::separator(), &quit])?;
+        let tray = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip(format!("Hyrust: {manage_url}")).with_icon(icon()).build()?;
+        show(&settings, &data, "hyrust", "Hyrust", &manage_url);
+        loop {
+            pump(Duration::from_millis(50));
+            while let Ok(ev) = MenuEvent::receiver().try_recv() {
+                if ev.id == open_hyrust.id() {
+                    show(&settings, &data, "hyrust", "Hyrust", &manage_url);
+                } else if ev.id == open_booru.id() {
+                    show(&settings, &data, "booru", "Hyrust booru", &booru_url);
+                } else if ev.id == quit.id() {
+                    let _ = tray.set_visible(false);
+                    #[cfg(windows)]
+                    window::close_all();
+                    return Ok(());
+                }
+            }
+        }
+    }
 
     let host = settings.local_host().to_string();
     let scheme = "http";
@@ -487,7 +589,7 @@ fn main() -> Result<()> {
                     if daemon.is_none() {
                         alert(&missing_text(&settings));
                     } else if ev.id == open_hyrust.id() {
-                        open_url(&manage_url);
+                        show(&settings, &data, "hyrust", "Hyrust", &manage_url);
                     }
                     (started, restarts, shown) = (Instant::now(), 0, None);
                 } else if ev.id == use_local.id() {
@@ -495,7 +597,7 @@ fn main() -> Result<()> {
                     save_settings(&data, &settings)?;
                     daemon = start(&settings)?;
                     (started, restarts, shown) = (Instant::now(), 0, None);
-                    open_url(&manage_url);
+                    show(&settings, &data, "hyrust", "Hyrust", &manage_url);
                 } else if ev.id == quit.id() {
                     let _ = tray.set_visible(false);
                     return Ok(());
@@ -507,12 +609,12 @@ fn main() -> Result<()> {
                 if !up.hyrust {
                     d.send("start hyrust");
                 }
-                open_url(&manage_url);
+                show(&settings, &data, "hyrust", "Hyrust", &manage_url);
             } else if ev.id == open_booru.id() {
                 if !up.booru {
                     d.send("start booru");
                 }
-                open_url(&booru_url);
+                show(&settings, &data, "booru", "Hyrust booru", &booru_url);
             } else if ev.id == toggle_booru.id() {
                 d.send(if up.booru { "stop booru" } else { "start booru" });
             } else if ev.id == toggle_hyrust.id() {
@@ -525,6 +627,8 @@ fn main() -> Result<()> {
                 }
             } else if ev.id == quit.id() {
                 let _ = tray.set_visible(false);
+                #[cfg(windows)]
+                window::close_all();
                 if let Some(d) = daemon.take() {
                     d.quit();
                 }

@@ -84,6 +84,16 @@ this computer (127.0.0.1) and needs no sign-in; set `host = "0.0.0.0"` in
 then asks for keys and accounts (the first admin key is written to
 `admin-key.txt` beside it).
 
+On Windows, Hyrust and the booru open in the app's own windows, not in a
+browser tab (they are the same pages, shown by the webview that is part of
+Windows; `window = false` in `desktop.toml` goes back to the browser). To
+use the app for a Hyrust that runs somewhere else, such as a NAS, start it
+once as `hyrust-desktop --server http://your-nas:8787` (add
+`--booru http://your-nas:8872` if the booru is elsewhere): it remembers
+that, starts nothing on this computer, and its tray menu opens that
+server's Hyrust and booru, which ask for a sign-in themselves.
+`--server none` goes back to a library on this computer.
+
 **Coming from Hydrus?** The first time Hyrust opens, it asks how to start:
 
 1. Close Hydrus, for good: Hyrust takes its place rather than running

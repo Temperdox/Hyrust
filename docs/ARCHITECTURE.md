@@ -359,6 +359,14 @@ the management app or the booru and stops either or both. By default
 everything stays on 127.0.0.1 without sign-in. The tray uses `tray-icon` on
 all three systems (its pure-Rust `ksni` backend on Linux).
 
+On Windows the pages open in the app's own windows (`window.rs`): a Win32
+window per page filled by a WebView2 child, driven by the message pump the
+tray already has, with what the pages remember kept in `webview` in the
+data folder. The page is the web app itself, so there is one interface to
+keep, and it looks the same as in a browser. With `server = "http://…"` in
+`desktop.toml` (or `--server` once) nothing is started locally: the tray
+and its windows show a Hyrust that runs elsewhere.
+
 Stopping a listener gives open requests three seconds and then closes what
 is left: a browser tab's event stream never ends by itself, and graceful
 shutdown alone would wait for it.
@@ -650,6 +658,22 @@ work on bytes; `postcard` builds without default features, dropping
   55 crates in all. Build scripts only probe the compiler or set cfgs;
   network and process use is where each crate's job puts it. No C on any
   target. **Accepted.**
+- `wry =0.58.2` (tauri-apps: the Tauri team's webview library, the one
+  inside Tauri), Windows only, with `default-features = false`: the app's
+  own windows are the system webview (WebView2) in a plain Win32 window
+  this app makes itself, so no windowing library comes with it. Brings
+  `webview2-com`, `webview2-com-sys` and `webview2-com-macros` 0.39.1
+  (wravery/webview2-rs, the bindings Tauri uses), `windows` 0.62 and its
+  family (Microsoft), `cookie`, `http`, `time`, `dunce`, `dpi`,
+  `raw-window-handle`. Build scripts: `wry`'s only sets link flags for
+  macOS and writes Android files when asked to; `webview2-com-sys`'s adds a
+  link search path. No C is compiled. **One prebuilt binary is linked**:
+  Microsoft's `WebView2LoaderStatic.lib`, shipped inside
+  `webview2-com-sys`. Checked: its x64 loader files are byte for byte those
+  of Microsoft's own NuGet package `Microsoft.Web.WebView2` 1.0.3800.47
+  (SHA-256 of the static library `89c6b872…f25d8`), and the DLL beside it
+  carries Microsoft's signature. Not used on Linux, where the system
+  webview is GTK's (C): the browser is opened there. **Accepted.**
 
 ### Accounts
 
