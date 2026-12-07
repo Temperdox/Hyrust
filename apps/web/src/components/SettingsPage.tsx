@@ -25,7 +25,7 @@ import {
 } from "../state/streamMode";
 import { formatSize } from "./tags";
 import { LibraryCard } from "./LibrarySetup";
-import TagInput from "./TagInput";
+import TagListInput from "./TagListInput";
 
 /// "8 GB", "512 MB" from a byte count (null: not set).
 function gb(bytes: bigint | number | null | undefined): string {
@@ -666,7 +666,27 @@ function CookiesCard({
 
 /// Tag siblings and parents of one tag service: siblings collapse a tag
 /// onto another for display and search, parents add a tag whenever its
-/// child is present. Edited as plain pairs and saved whole.
+/// child is present. Edited as rows and saved whole. A row holds several
+/// tags on a side, separated by spaces (a tag's own spaces typed as
+/// underscores), and stands for a rule from each tag on the left to each
+/// on the right: several tags that all show as one, or several children
+/// of one parent, are one row.
+type RuleRow = [string[], string[]];
+
+/// Rules as rows: the ones with the same right-hand tag share a row.
+function toRows(pairs: [string, string][]): RuleRow[] {
+  const rows: RuleRow[] = [];
+  for (const [left, right] of pairs) {
+    const row = rows.find((r) => r[1][0] === right);
+    if (row) row[0].push(left);
+    else rows.push([[left], [right]]);
+  }
+  return rows;
+}
+
+function toPairs(rows: RuleRow[]): [string, string][] {
+  return rows.flatMap((r) => r[0].flatMap((left) => r[1].map((right): [string, string] => [left, right])));
+}
 function TagRulesCard() {
   const client = useClient();
   const qc = useQueryClient();
@@ -675,19 +695,21 @@ function TagRulesCard() {
   const [service, setService] = useState<string | null>(null);
   const current = service ?? tagServices[0]?.name ?? null;
   const rules = useQuery({ queryKey: ["tag-rules", current], queryFn: () => client.tagRules(current), enabled: current !== null });
-  const [siblings, setSiblings] = useState<[string, string][] | null>(null);
-  const [parents, setParents] = useState<[string, string][] | null>(null);
+  const [siblings, setSiblings] = useState<RuleRow[] | null>(null);
+  const [parents, setParents] = useState<RuleRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const sib = siblings ?? rules.data?.siblings ?? [];
-  const par = parents ?? rules.data?.parents ?? [];
+  const savedSib = useMemo(() => toRows(rules.data?.siblings ?? []), [rules.data]);
+  const savedPar = useMemo(() => toRows(rules.data?.parents ?? []), [rules.data]);
+  const sib = siblings ?? savedSib;
+  const par = parents ?? savedPar;
   const dirty = siblings !== null || parents !== null;
   const save = useMutation({
-    mutationFn: () =>
-      client.setTagRules(current, {
-        siblings: sib.filter((p) => p[0].trim() && p[1].trim()),
-        parents: par.filter((p) => p[0].trim() && p[1].trim()),
-        sources: rules.data?.sources ?? [],
-      }),
+    mutationFn: () => {
+      // A tag shows as one other tag, never several.
+      const many = sib.find((r) => r[1].length > 1);
+      if (many) throw new Error(`a sibling shows as one tag, and "${many[1].map((t) => t.replace(/ /g, "_")).join(" ")}" is ${many[1].length} tags. Put one tag on the right, or use a parent rule to add several.`);
+      return client.setTagRules(current, { siblings: toPairs(sib), parents: toPairs(par), sources: rules.data?.sources ?? [] });
+    },
     onSuccess: () => {
       setSiblings(null);
       setParents(null);
@@ -696,13 +718,13 @@ function TagRulesCard() {
     },
     onError: (e) => setError((e as Error).message),
   });
-  const pairRows = (pairs: [string, string][], set: (p: [string, string][]) => void, left: string, right: string) => (
+  const pairRows = (pairs: RuleRow[], set: (p: RuleRow[]) => void, left: string, right: string) => (
     <>
       {pairs.map((p, i) => (
         <div className="pair-row" key={i}>
-          <TagInput value={p[0]} placeholder={left} onChange={(t) => set(pairs.map((x, j) => (j === i ? [t, x[1]] : x)))} />
+          <TagListInput stored value={p[0]} placeholder={left} onChange={(t) => set(pairs.map((x, j) => (j === i ? [t, x[1]] : x)))} />
           <span className="muted">→</span>
-          <TagInput value={p[1]} placeholder={right} onChange={(t) => set(pairs.map((x, j) => (j === i ? [x[0], t] : x)))} />
+          <TagListInput stored value={p[1]} placeholder={right} onChange={(t) => set(pairs.map((x, j) => (j === i ? [x[0], t] : x)))} />
           <button className="small danger" onClick={() => set(pairs.filter((_, j) => j !== i))}>
             remove
           </button>
@@ -737,29 +759,29 @@ function TagRulesCard() {
       <div className="sub-box">
         <div className="sub-box-head">
           <strong>siblings</strong>
-          <span className="count">{sib.length}</span>
+          <span className="count">{toPairs(sib).length}</span>
           <span className="spacer" />
-          <button className="small" onClick={() => setSiblings([...sib, ["", ""]])}>
+          <button className="small" onClick={() => setSiblings([...sib, [[], []]])}>
             add sibling
           </button>
         </div>
         <div className="sub-box-body">
           {sib.length === 0 && <p className="muted small-note">none</p>}
-          {pairRows(sib, setSiblings, "this tag", "shows as this tag")}
+          {pairRows(sib, setSiblings, "these tags (separate with spaces, use _ inside a tag)", "show as this tag")}
         </div>
       </div>
       <div className="sub-box">
         <div className="sub-box-head">
           <strong>parents</strong>
-          <span className="count">{par.length}</span>
+          <span className="count">{toPairs(par).length}</span>
           <span className="spacer" />
-          <button className="small" onClick={() => setParents([...par, ["", ""]])}>
+          <button className="small" onClick={() => setParents([...par, [[], []]])}>
             add parent
           </button>
         </div>
         <div className="sub-box-body">
           {par.length === 0 && <p className="muted small-note">none</p>}
-          {pairRows(par, setParents, "child tag", "also gets this tag")}
+          {pairRows(par, setParents, "child tags (separate with spaces, use _ inside a tag)", "also get these tags")}
         </div>
       </div>
       {error && <p className="error">{error}</p>}

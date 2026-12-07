@@ -17,7 +17,20 @@ const parse = (text: string) =>
 /// search (a tag's own spaces are typed as underscores), with the same
 /// suggestions the search box gives for the word being typed. Arrows
 /// pick one, enter or tab takes it, escape puts the list away.
-export default function TagListInput({ value, onChange, placeholder }: { value: string[]; onChange: (tags: string[]) => void; placeholder?: string }) {
+///
+/// `stored` suggests tags as they are stored rather than as they are shown,
+/// so one that already has a sibling can still be picked.
+export default function TagListInput({
+  value,
+  onChange,
+  placeholder,
+  stored,
+}: {
+  value: string[];
+  onChange: (tags: string[]) => void;
+  placeholder?: string;
+  stored?: boolean;
+}) {
   const client = useClient();
   const ref = useRef<HTMLInputElement>(null);
   const [text, setText] = useState(() => show(value));
@@ -39,8 +52,8 @@ export default function TagListInput({ value, onChange, placeholder }: { value: 
   const end = caret + (text.slice(caret).match(/^\S*/)?.[0].length ?? 0);
   const prefix = text.slice(start, caret).replace(/_/g, " ").toLowerCase();
   const suggestions = useQuery({
-    queryKey: ["autocomplete", prefix, null, "display"],
-    queryFn: () => client.autocomplete(prefix, null, 20, true),
+    queryKey: ["autocomplete", prefix, null, stored ? "stored" : "display"],
+    queryFn: () => client.autocomplete(prefix, null, 20, !stored),
     enabled: focused && prefix.length >= 1,
     placeholderData: (prev) => prev,
   });
