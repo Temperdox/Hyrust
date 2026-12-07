@@ -227,7 +227,7 @@ pub struct NetConfig {
 impl Default for NetConfig {
     fn default() -> Self {
         Self {
-            user_agent: format!("Hyrust/{} (by temperdox)", env!("CARGO_PKG_VERSION")),
+            user_agent: format!("Hyrust/{} (by temperdox)", hyrust_core::VERSION),
             per_domain_concurrency: 1,
             // Slower than Hydrus's one request a second.
             per_domain_min_delay_ms: 1500,

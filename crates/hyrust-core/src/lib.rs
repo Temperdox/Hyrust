@@ -24,3 +24,8 @@ pub use model::{
     InviteRecord, SessionRecord, UserRecord, UserSource, UserStatus,
 };
 pub use tag::{Tag, TagError};
+
+/// The version this build calls itself, in the user agent and wherever a
+/// version is reported: the release line of Cargo.toml and the day of the
+/// commit it was built from (see build.rs).
+pub const VERSION: &str = env!("HYRUST_VERSION");

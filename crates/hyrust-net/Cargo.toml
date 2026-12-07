@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+hyrust-core = { workspace = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "cookies", "gzip", "json", "charset", "socks"] }
 # rustls without its default aws-lc-rs provider (that one compiles C). The
 # RustCrypto provider is pure Rust. Pinned: pre-release.

@@ -10,7 +10,7 @@ use hyrust_api::{ApiConfig, AppState};
 use hyrust_library::Library;
 
 #[derive(Parser)]
-#[command(name = "hyrustd", version, about = "Hyrust headless server")]
+#[command(name = "hyrustd", version = hyrust_core::VERSION, about = "Hyrust headless server")]
 struct Args {
     /// Library root directory.
     #[arg(long, env = "HYRUST_ROOT", default_value = "hyrust-data")]

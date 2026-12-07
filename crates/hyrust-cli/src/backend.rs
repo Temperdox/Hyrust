@@ -540,7 +540,7 @@ pub struct RemoteBackend {
 impl RemoteBackend {
     pub fn connect(server: &str, key: Option<&str>) -> Result<Self> {
         let client = Client::new(server, key)?
-            .with_agent(&format!("hyrust-cli/{}", env!("CARGO_PKG_VERSION")));
+            .with_agent(&format!("hyrust-cli/{}", hyrust_core::VERSION));
         // Fail early with a clear message rather than on the first command.
         client.version()?;
         Ok(Self { client })

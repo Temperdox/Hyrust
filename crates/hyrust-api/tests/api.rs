@@ -1771,6 +1771,28 @@ async fn content_rules_hide_files_from_users() {
     assert_eq!(v["role"], "moderator");
 }
 
+/// A tag a rule hides is not suggested even when the library still knows
+/// it for a file that is gone (in no file domain), which no rule can hide.
+#[tokio::test]
+async fn a_hidden_tag_is_not_suggested_on_the_strength_of_files_that_are_gone() {
+    let fx = fixture(false);
+    let admin = Some(fx.key.as_str());
+    let user_key = fx.state.library.create_access_key("friend", &Permission::ALL, hyrust_core::Role::User).unwrap();
+    let (s, _, _) = call(&fx, "PUT", "/api/v1/content-rules", admin, Some(serde_json::json!({ "rules": [{ "id": 0, "name": "no cats", "tags": ["species:cat"], "scope": { "kind": "users" } }] }))).await;
+    assert_eq!(s, StatusCode::OK);
+    call(&fx, "POST", "/api/v1/files/trash", admin, Some(serde_json::json!({ "ids": [1] }))).await;
+    let (s, v, _) = call(&fx, "POST", "/api/v1/files/purge", admin, Some(serde_json::json!({ "ids": [1], "confirm": true }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let offered = |v: &serde_json::Value, tag: &str| v.as_array().unwrap().iter().any(|t| t["tag"] == tag);
+    // The library still knows the tag for the purged file: the admin is offered it.
+    let (_, a, _) = call(&fx, "GET", "/api/v1/tags/autocomplete?prefix=species:", admin, None).await;
+    assert!(offered(&a, "species:cat"), "{a}");
+    for prefix in ["species:", "re"] {
+        let (_, u, _) = call(&fx, "GET", &format!("/api/v1/tags/autocomplete?prefix={prefix}"), Some(&user_key), None).await;
+        assert!(!offered(&u, "species:cat") && !offered(&u, "red"), "{u}");
+    }
+}
+
 /// Notes, urls and ratings of a file can be changed from the native API
 /// and show in the detail; a rating must fit its service.
 #[tokio::test]

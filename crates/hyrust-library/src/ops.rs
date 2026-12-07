@@ -425,12 +425,30 @@ impl Library {
         hidden_tags: &[String],
         hidden: Option<&roaring::RoaringBitmap>,
     ) -> Result<Vec<AutocompleteEntry>> {
+        // Under a rule, only files that are somewhere count: the rule hides
+        // every such file with its tags, so a hidden tag (or one only hidden
+        // files carry) comes to nothing and is not offered. Counting tags
+        // known for files that are in no file domain would bring it back.
+        let within = match hidden {
+            Some(_) => {
+                let read = self.store.read()?;
+                let mut all = roaring::RoaringBitmap::new();
+                for s in self.services()? {
+                    if matches!(s.kind, hyrust_core::ServiceKind::LocalFiles | hyrust_core::ServiceKind::Trash | hyrust_core::ServiceKind::FileRepository) {
+                        all |= read.domain_bitmap(s.id)?;
+                    }
+                }
+                Some(all)
+            }
+            None => None,
+        };
         let mut hits = self.index.autocomplete_excluding(
             service,
             prefix,
             limit + hidden_tags.len(),
             display,
             hidden,
+            within.as_ref(),
         )?;
         hits.retain(|h| !hidden_tags.iter().any(|t| *t == h.tag.to_string()));
         hits.truncate(limit);

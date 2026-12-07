@@ -261,7 +261,7 @@ fn tools() -> Vec<Tool> {
 impl Server {
     /// Connect and learn the key's permissions.
     pub fn connect(server: &str, key: Option<&str>) -> anyhow::Result<Self> {
-        let client = Client::new(server, key)?.with_agent(&format!("hyrust-mcp/{}", env!("CARGO_PKG_VERSION")));
+        let client = Client::new(server, key)?.with_agent(&format!("hyrust-mcp/{}", hyrust_core::VERSION));
         let v = client.verify()?;
         Ok(Self {
             client,
@@ -290,7 +290,7 @@ impl Server {
             "initialize" => Ok(json!({
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "hyrust", "version": env!("CARGO_PKG_VERSION") },
+                "serverInfo": { "name": "hyrust", "version": hyrust_core::VERSION },
                 "instructions": format!(
                     "Hyrust media library. This connection uses access key {:?} with permissions: {}. Files are referred to by integer id. Tags look like \"creator:name\" or \"blue sky\". Deleting is two steps: trash_files, then purge_files.",
                     self.name,

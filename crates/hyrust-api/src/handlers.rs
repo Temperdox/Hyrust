@@ -20,7 +20,7 @@ use crate::{ApiError, ApiResult, Caller, SharedState, blocking};
 pub async fn version() -> Json<VersionInfo> {
     Json(VersionInfo {
         api_version: API_VERSION,
-        hyrust_version: env!("CARGO_PKG_VERSION").to_string(),
+        hyrust_version: hyrust_core::VERSION.to_string(),
     })
 }
 
@@ -56,7 +56,7 @@ pub async fn status(
     .await?;
     let hydrus_up = m.hydrus_up.load(std::sync::atomic::Ordering::Relaxed);
     Ok(Json(hyrust_api_types::DaemonStatus {
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: hyrust_core::VERSION.to_string(),
         started_ms: m.started_ms,
         uptime_secs: m.started.elapsed().as_secs(),
         apis: vec![

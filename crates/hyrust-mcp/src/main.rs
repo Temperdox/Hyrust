@@ -5,7 +5,7 @@
 use clap::Parser;
 
 #[derive(Parser)]
-#[command(name = "hyrust-mcp", version, about = "Hyrust MCP server over stdio")]
+#[command(name = "hyrust-mcp", version = hyrust_core::VERSION, about = "Hyrust MCP server over stdio")]
 struct Args {
     /// Daemon url, e.g. http://your-server:8787
     #[arg(long, env = "HYRUST_SERVER", default_value = "http://127.0.0.1:8787")]

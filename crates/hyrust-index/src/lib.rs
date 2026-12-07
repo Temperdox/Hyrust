@@ -328,11 +328,14 @@ impl Index {
         limit: usize,
         display: bool,
     ) -> Result<Vec<AutocompleteEntry>> {
-        self.autocomplete_excluding(service, prefix, limit, display, None)
+        self.autocomplete_excluding(service, prefix, limit, display, None, None)
     }
 
     /// Autocomplete whose counts leave out the files in `exclude` (a
     /// caller's hidden files); a tag only hidden files carry is not offered.
+    /// With `within`, only those files count at all: a tag is not offered
+    /// on the strength of files that are in no file domain (tags known for
+    /// files that were never here, or are gone), which no rule can hide.
     pub fn autocomplete_excluding(
         &self,
         service: Option<ServiceId>,
@@ -340,14 +343,21 @@ impl Index {
         limit: usize,
         display: bool,
         exclude: Option<&RoaringBitmap>,
+        within: Option<&RoaringBitmap>,
     ) -> Result<Vec<AutocompleteEntry>> {
         let read = self.store.read()?;
         let services = self.tag_services(&read, service)?;
         let tags = self.tag_index()?;
         let rules = if display { Some(self.rules_for(&read, &services)?) } else { None };
-        let visible_len = |bm: &RoaringBitmap| match exclude {
-            Some(x) => bm.len() - bm.intersection_len(x),
-            None => bm.len(),
+        let visible_len = |bm: &RoaringBitmap| match (within, exclude) {
+            (Some(w), Some(x)) => {
+                let mut seen = bm & w;
+                seen -= x;
+                seen.len()
+            }
+            (Some(w), None) => bm.intersection_len(w),
+            (None, Some(x)) => bm.len() - bm.intersection_len(x),
+            (None, None) => bm.len(),
         };
         let mut entries = Vec::new();
         let mut seen: Vec<TagId> = Vec::new();

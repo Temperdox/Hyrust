@@ -22,7 +22,7 @@ use indicatif::{ProgressBar, ProgressStyle};
 use backend::{Backend, CliImportOptions, LocalBackend, RemoteBackend};
 
 #[derive(Parser)]
-#[command(name = "hyrust", version, about = "Hyrust media library")]
+#[command(name = "hyrust", version = hyrust_core::VERSION, about = "Hyrust media library")]
 struct Cli {
     /// Library root directory (local mode).
     #[arg(
