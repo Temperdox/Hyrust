@@ -35,8 +35,14 @@
   :root{--top:50px}
   #top{position:sticky;top:0;z-index:80;height:var(--top);display:flex;align-items:center;gap:18px;padding:0 16px;
     background:color-mix(in srgb,var(--bg2) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--box-soft)}
-  /* out of the way in the full-screen viewer, but back when a page is laid over the viewer (a post opened from it) */
-  body:has(#viewer.on):not(:has(#post.on,#settings.on,#page.on)) #top{display:none}
+  /* The top bar and the footer are out of the way in the full-screen viewer
+     and back when a page is laid over it (a post opened from it). The
+     script keeps two classes on the body for this (see layerClasses):
+     `viewing`, the viewer is the top layer; `vcover`, a page covers it. */
+  body.viewing #top,body.viewing .status{display:none}
+  /* the footer stays on the pages laid over the grid: above them, and they end clear of it */
+  .status{z-index:75!important}
+  #post,#settings,#page{padding-bottom:34px}
   .tbrand{color:var(--accent);font-weight:700;letter-spacing:.14em;font-size:14px;white-space:nowrap;cursor:pointer;user-select:none}
   .tbrand b{color:var(--fg)}
   #top .nav{display:flex;flex-wrap:nowrap;gap:4px;margin:0;min-width:0;overflow-x:auto;scrollbar-width:none} #top .nav::-webkit-scrollbar{display:none}
@@ -194,11 +200,11 @@
     padding:16px;gap:10px;pointer-events:none}
   .vtop .vbtn{pointer-events:auto}
   .vbtn{display:inline-flex;align-items:center;justify-content:center;gap:8px;
-    background:color-mix(in srgb,var(--bg2) 84%,transparent);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
-    border:1px solid color-mix(in srgb,var(--fg) 24%,transparent);color:var(--fg);
+    background:color-mix(in srgb,var(--accent) 12%,var(--bg2));
+    border:1px solid color-mix(in srgb,var(--accent) 45%,var(--bg2));color:var(--fg);
     border-radius:999px;padding:10px 20px;min-height:42px;cursor:pointer;font-family:var(--mono);font-size:13.5px;font-weight:600;
     box-shadow:0 4px 18px rgba(0,0,0,.55);transition:background .12s,border-color .12s,color .12s,transform .06s}
-  .vbtn:hover{background:color-mix(in srgb,var(--accent) 20%, var(--bg2));border-color:var(--accent);color:var(--accent)}
+  .vbtn:hover{background:color-mix(in srgb,var(--accent) 26%,var(--bg2));border-color:var(--accent);color:var(--accent)}
   .vbtn:active{transform:translateY(1px)}
   .vback{position:absolute;left:16px;width:42px;padding:0} .vback svg{width:18px;height:18px}
   /* the picture's layer is below the buttons' (z-index 8) by number, not by order */
@@ -361,6 +367,10 @@
   .pacts .pa{padding:6px 10px}
   .pacts .pa.on{border-color:var(--accent);color:var(--accent)}
   .pa-note{font-size:11.5px;color:var(--dim);line-height:1.6}
+  /* a guest sees the same buttons with their counts, and what signing in gives */
+  .pa-ask{flex:1 1 100%;display:flex;align-items:center;gap:10px;margin-top:2px;padding:9px 10px 9px 12px;border-radius:10px;
+    background:color-mix(in srgb,var(--accent) 11%,var(--bg2a));font-size:12.5px;line-height:1.4;color:var(--fg)}
+  .pa-ask span{flex:1 1 auto;min-width:0} .pa-ask .tb{flex:none;text-decoration:none}
   button.b:disabled{opacity:.45;cursor:default;pointer-events:none}
   .ctx{position:fixed;z-index:120;min-width:190px;max-width:300px;padding:5px;border-radius:10px;background:var(--bg2);border:1px solid var(--box);
     box-shadow:0 12px 34px rgba(0,0,0,.5);display:grid;gap:1px;max-height:calc(100vh - 12px);overflow:auto}
@@ -520,6 +530,8 @@
   }
   #top{background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 12%,var(--bg2a)),color-mix(in srgb,var(--bg2a) 92%,transparent) 38%,
     color-mix(in srgb,var(--g3) 9%,var(--bg2a)))}
+  /* over the viewer the bar is solid: its see-through middle is for the grid, not the viewer's buttons */
+  body.vcover #top{background-color:var(--bg2a);backdrop-filter:none}
   #side{background:linear-gradient(to left,color-mix(in srgb,var(--accent) 13%,var(--bg2a)),var(--bg2a) 58%,color-mix(in srgb,var(--bg2a) 55%,var(--inka)))}
   .status{background:color-mix(in srgb,var(--bg2a) 86%,transparent)}
   #post,#settings,#page{background:
@@ -860,6 +872,11 @@ new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting))maybeLoad();},{roo
 
 /* ---------- viewer ---------- */
 const viewer=$('#viewer'),stage=$('#stage'),vimg=$('#vimg');
+/* which layer is on top, as classes on the body (the top bar and footer go by them) */
+function layerClasses(){const v=viewer.classList.contains('on'),over=['#post','#settings','#page'].some(q=>$(q).classList.contains('on'));
+  document.body.classList.toggle('viewing',v&&!over);document.body.classList.toggle('vcover',v&&over);}
+for(const q of ['#viewer','#post','#settings','#page'])new MutationObserver(layerClasses).observe($(q),{attributes:true,attributeFilter:['class']});
+layerClasses();
 function setMode(m){state.mode=m;viewer.classList.toggle('full',m==='full'||m==='zoom');
   stage.classList.toggle('zoom',m==='zoom');$('#s-mode').textContent='image · '+m;if(m!=='zoom')resetZoom();}
 async function openViewer(i){if(i<0)return;state.idx=i;viewer.classList.add('on');document.body.style.overflow='hidden';
@@ -1305,7 +1322,11 @@ function vote(id,v){act(send('PUT',`/api/post/${id}/vote`,{vote:v}).then(r=>{ME.
   if(state.post&&state.post.id===id){state.post.up=r.up;state.post.down=r.down;renderPacts();}}));}
 /* the post page's buttons: favourite, vote up and down, add to a collection */
 function renderPacts(){const p=state.post,el=$('#pacts');if(!p){el.innerHTML='';return;}
-  if(!ME.user){el.innerHTML=`<span class="pa-note">▲ ${p.up||0} · ▼ ${p.down||0}${ME.kind==='guest'?' · <a href="/login">sign in</a> to favourite, vote and collect':''}</span>`;return;}
+  if(!ME.user){const go=ME.kind==='guest'?' onclick="toLogin()"':' disabled',why=w=>ME.kind==='guest'?`sign in to ${w}`:`${w}: for signed-in people`;
+    el.innerHTML=`<button class="b pa"${go} title="${why('favourite')}" aria-label="favourite">${HEART}</button>`+
+      `<button class="b pa"${go} title="${why('vote up')}">▲ ${p.up||0}</button><button class="b pa"${go} title="${why('vote down')}">▼ ${p.down||0}</button>`+
+      `<button class="b pa"${go} title="${why('add to a collection')}">+ collection</button>`+
+      (ME.kind==='guest'?'<div class="pa-ask"><span>Sign in to favourite, vote and collect.</span><a class="tb pri" href="/login">sign in</a></div>':'');return;}
   const v=ME.up.has(p.id)?1:ME.down.has(p.id)?-1:0,wait=ME.approved?'':' disabled title="opens up once your account is approved"';
   el.innerHTML=`<button class="b pa${ME.fav.has(p.id)?' on':''}" onclick="toggleFav(${p.id})" title="favourite" aria-label="favourite">${HEART}</button>`+
     `<button class="b pa${v===1?' on':''}" onclick="vote(${p.id},${v===1?0:1})" title="vote up"${wait}>▲ ${p.up||0}</button>`+
