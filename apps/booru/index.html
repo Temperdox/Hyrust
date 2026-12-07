@@ -713,17 +713,19 @@
     <div class="set-head"><button class="b" onclick="closeSettings()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg>back</button><h2>settings</h2></div>
     <section class="card hidden" id="acct-card">
       <h3>your account</h3>
-      <p class="hint">How you appear here, and what you see. Kept with your account, on any device you sign in from.</p>
+      <p class="hint" id="ac-hint">How you appear here, and what you see. Kept with your account, on any device you sign in from.</p>
       <div class="acct-top"><span id="ac-avatar"></span>
         <div class="acct-av"><input type="file" id="ac-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
           <button class="b" onclick="$('#ac-file').click()">choose a picture</button><button class="b" id="ac-avdel" onclick="removeAvatar()">remove</button>
           <span class="note">you choose the part to show; kept with your account on the server</span></div></div>
+      <div class="reqform hidden" id="ac-name-row"><input id="ac-name" maxlength="32" placeholder="your name here" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter')renameMe()"><button class="b" onclick="renameMe()">change name</button></div>
       <label class="fl">about you<textarea id="ac-bio" class="short" maxlength="500"></textarea></label>
       <div class="two">
         <label class="fl">blacklist<span class="note">one search per line; posts any line catches are left out of your listings</span><textarea id="ac-black" spellcheck="false" placeholder="one search per line"></textarea></label>
         <label class="fl">following<span class="note">one search per line; their new posts make your home page</span><textarea id="ac-follow" spellcheck="false" placeholder="one search per line"></textarea></label>
       </div>
       <div class="set-actions"><button class="b" onclick="saveAccount()">save</button><span class="note" id="ac-note"></span></div>
+      <div id="ac-secrets">
       <h3 class="sub">password</h3>
       <div class="reqform"><input type="password" id="ac-old" placeholder="current password" autocomplete="current-password"><input type="password" id="ac-new" placeholder="new password (8 or more)" autocomplete="new-password"><button class="b" onclick="changePassword()">change</button></div>
       <h3 class="sub">account recovery</h3>
@@ -731,6 +733,7 @@
       <div class="reqform"><input type="password" id="rc-pass" placeholder="your password" autocomplete="current-password"><button class="b" id="rc-go" onclick="makeRecovery()">make a recovery code</button></div>
       <div class="rcode hidden" id="rc-box"><code id="rc-code"></code><button class="b" onclick="copyText($('#rc-code').textContent);toast('copied')">copy</button>
         <span class="note">Shown this once. Keep it somewhere safe, away from your password: with your name it sets a new password.</span></div>
+      </div>
     </section>
     <section class="card">
       <h3>stream mode</h3>
@@ -1427,11 +1430,11 @@ function openAcct(){const m=$('#acctm'),b=$('#acct-btn');if(!b)return;m.innerHTM
     h.innerHTML=`${avatarOf(ME.user.id,ME.profile.has_avatar,ME.user.name,42)}<div><b>${esc(ME.user.name)}</b><span>${esc(ME.user.role)}</span></div>`;m.appendChild(h);sep();
     row('my page',()=>openUser(ME.user.id));row('home',()=>setView('feed'));row('favourites',()=>setView('favs'),ME.fav.size||'');
     row('my collections',()=>openCollections());sep();
-    if(!ME.hasRecovery)row('set up account recovery',()=>{openSettings();setTimeout(()=>$('#rc-pass').scrollIntoView({block:'center'}),60);},'!');}
+    if(!ME.hasRecovery&&!ME.user.local)row('set up account recovery',()=>{openSettings();setTimeout(()=>$('#rc-pass').scrollIntoView({block:'center'}),60);},'!');}
   else{const h=document.createElement('div');h.className='hd';const guest=ME.kind==='guest';
     h.innerHTML=`${guestAvatar(42)}<div><b>${esc(guest?'guest':ME.name||'guest')}</b><span>${guest?'not signed in':'signed in with a key'}</span></div>`;m.appendChild(h);sep();}
   row('settings',()=>openSettings());
-  if(ME.user){sep();row('sign out',()=>{location.href='/logout';},'','out');}
+  if(ME.user&&!ME.user.local){sep();row('sign out',()=>{location.href='/logout';},'','out');}
   else if(ME.kind==='guest'){sep();row('sign in',()=>{location.href='/login';});row('sign up',()=>{location.href='/login?signup=1';});}
   m.classList.remove('hidden');const r=b.getBoundingClientRect(),w=m.getBoundingClientRect().width;
   m.style.top=(r.bottom+8)+'px';m.style.left=clamp(r.right-w,8,innerWidth-w-8)+'px';
@@ -1646,11 +1649,11 @@ async function openCollections(){closeSettings();PAGE.again=openCollections;try{
   catch(e){toast(e.message,1);}}
 async function openUser(id){closeSettings();PAGE.again=()=>openUser(id);try{await streamReady('hide');const u=await send('GET','/api/users/'+id);
   openPage(u.is_me?'my page':u.name,`<section class="card uhead">${avatarOf(u.id,u.has_avatar,u.name,84)}<div><h3>${esc(u.name)}</h3>`+
-      `<p class="hint">${esc(u.role)} · joined ${new Date(u.created_ms).toLocaleDateString()}</p><p class="ubio">${esc(u.bio)||'<span class="hint">nothing written yet</span>'}</p>`+
-      (u.is_me?'<div class="set-actions"><button class="b" onclick="closePage();openSettings()">edit profile</button><a class="b-link" href="/logout">sign out</a></div>':'')+`</div></section>`+
+      `<p class="hint">${esc(u.role)}${u.created_ms?' · joined '+new Date(u.created_ms).toLocaleDateString():''}</p><p class="ubio">${esc(u.bio)||'<span class="hint">nothing written yet</span>'}</p>`+
+      (u.is_me?'<div class="set-actions"><button class="b" onclick="closePage();openSettings()">edit profile</button>'+(ME.user.local?'':'<a class="b-link" href="/logout">sign out</a>')+'</div>':'')+`</div></section>`+
     `<section class="card"><h3>collections</h3>`+(u.is_me?collRows(u.collections):`<div class="colls">${u.collections.map(c=>collCard(c)).join('')||'<span class="hint">none to show</span>'}</div>`)+`</section>`+
-    (u.is_me?'<section class="card" id="req-card"></section>':''),'user');
-  if(u.is_me)loadRequests();}catch(e){toast(e.message,1);}}
+    (u.is_me&&!ME.user.local?'<section class="card" id="req-card"></section>':''),'user');
+  if(u.is_me&&!ME.user.local)loadRequests();}catch(e){toast(e.message,1);}}
 /* asking for a subscription: someone who runs the library accepts or declines */
 async function loadRequests(){const el=$('#req-card');if(!el)return;let rs=[];try{rs=await send('GET','/api/requests');}catch(e){}
   el.innerHTML=`<h3>subscription requests</h3><p class="hint">Ask for an artist, a tag or a search on some site to be followed, so its posts arrive here. Someone who runs this library accepts or declines.</p>`+
@@ -1663,9 +1666,14 @@ function sendRequest(){act(send('POST','/api/requests',{site:$('#rq-site').value
 function dropRequest(id){act(send('DELETE','/api/requests/'+id).then(loadRequests));}
 
 /* the settings page's account card */
-function fillAccount(){const c=$('#acct-card');c.classList.toggle('hidden',!ME.user);if(!ME.user)return;fillRecovery();$('#rc-box').classList.add('hidden');
+function fillAccount(){const c=$('#acct-card');c.classList.toggle('hidden',!ME.user);if(!ME.user)return;
+  /* no sign-in here: the one person there is still has a picture, a name and what they keep, but no password to change */
+  const local=!!ME.user.local;$('#ac-secrets').classList.toggle('hidden',local);$('#ac-name-row').classList.toggle('hidden',!local);
+  if(local){$('#ac-name').value=ME.user.name;$('#ac-hint').textContent='How you appear here, and what you see. This Hyrust takes no sign-in, so there is one of these, kept on it.';}
+  fillRecovery();$('#rc-box').classList.add('hidden');
   $('#ac-avatar').innerHTML=avatarOf(ME.user.id,ME.profile.has_avatar,ME.user.name,72);$('#ac-avdel').style.display=ME.profile.has_avatar?'':'none';
   $('#ac-bio').value=ME.profile.bio;$('#ac-black').value=ME.profile.blacklist.join('\n');$('#ac-follow').value=ME.profile.follows.join('\n');}
+function renameMe(){act(send('PUT','/api/me/name',{name:$('#ac-name').value}).then(r=>{ME.user.name=r.name;renderWho();fillAccount();$('#ac-note').textContent='name changed';}));}
 function saveAccount(){const ls=id=>$(id).value.split('\n').map(x=>x.trim()).filter(Boolean),before=ME.profile.blacklist.join('\n');
   act(send('PATCH','/api/me/profile',{bio:$('#ac-bio').value,blacklist:ls('#ac-black'),follows:ls('#ac-follow')}).then(p=>{ME.profile=p;fillAccount();
     $('#ac-note').textContent='saved';renderViewHead();if(browsing()&&(before!==p.blacklist.join('\n')||view.kind==='feed'))doSearch();}));}

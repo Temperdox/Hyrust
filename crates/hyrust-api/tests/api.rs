@@ -2374,6 +2374,48 @@ async fn tagging_rules_keep_a_key_from_tagging_files_from_a_site() {
 }
 
 #[tokio::test]
+async fn without_sign_in_the_one_person_keeps_a_picture_a_name_and_favourites() {
+    use serde_json::{Value, json};
+    let fx = fixture(true);
+    async fn go(fx: &Fixture, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let (status, _, bytes) = booru_call(fx, method, path, &[], body).await;
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+    let (_, me) = go(&fx, "GET", "/api/me", None).await;
+    assert_eq!((me["user"]["id"].clone(), me["user"]["name"].clone(), me["user"]["local"].clone()), (json!(0), json!("local"), json!(true)), "{me}");
+    // a name
+    assert_eq!(go(&fx, "PUT", "/api/me/name", Some(json!({"name": "x"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(go(&fx, "PUT", "/api/me/name", Some(json!({"name": "Fern"}))).await.1["name"], "Fern");
+    assert_eq!(go(&fx, "GET", "/api/me", None).await.1["user"]["name"], "Fern");
+    // a favourite, a vote and a collection
+    let (_, all) = go(&fx, "GET", "/api/post", None).await;
+    let id = all["posts"][0]["id"].as_u64().unwrap();
+    assert_eq!(go(&fx, "PUT", &format!("/api/post/{id}/favourite"), None).await.0, StatusCode::OK);
+    assert_eq!(go(&fx, "PUT", &format!("/api/post/{id}/vote"), Some(json!({"vote": 1}))).await.0, StatusCode::OK);
+    let (_, me) = go(&fx, "GET", "/api/me", None).await;
+    assert_eq!((me["favourites"].clone(), me["up"].clone()), (json!([id]), json!([id])));
+    assert_eq!(go(&fx, "GET", "/api/post?favourites=true", None).await.1["total"], 1);
+    let (status, c) = go(&fx, "POST", "/api/collections", Some(json!({"name": "kept"}))).await;
+    assert_eq!((status, c["owner_name"].clone()), (StatusCode::OK, json!("Fern")), "{c}");
+    // a picture
+    let req = Request::builder().method("PUT").uri("/api/me/avatar").body(Body::from(png(32, 32, 5))).unwrap();
+    let res = hyrust_api::booru::router(Arc::clone(&fx.state), None).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(booru_call(&fx, "GET", "/api/users/0/avatar", &[], None).await.0, StatusCode::OK);
+    let (status, page) = go(&fx, "GET", "/api/users/0", None).await;
+    assert_eq!((status, page["name"].clone(), page["is_me"].clone(), page["has_avatar"].clone()), (StatusCode::OK, json!("Fern"), json!(true), json!(true)), "{page}");
+
+    // with sign-in on, nobody is that person and an account's name stays
+    let fx = fixture(false);
+    fx.state.library.create_user(&owner_actor(), "ann", "password1", hyrust_core::Role::User).unwrap();
+    let (status, h, _) = booru_call(&fx, "POST", "/auth/login", &[], Some(json!({"name": "ann", "password": "password1"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let ann = [("cookie", h.get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string())];
+    assert_eq!(booru_call(&fx, "PUT", "/api/me/name", &ann, Some(json!({"name": "other"}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(booru_call(&fx, "GET", "/api/users/0", &ann, None).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn accounts_keep_favourites_votes_collections_and_requests_on_the_booru() {
     use serde_json::{Value, json};
     let fx = fixture(false);

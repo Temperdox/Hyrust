@@ -348,6 +348,11 @@ the ones the account favourited or voted up, and least looked at, first
 (a shuffle for a guest, or with nothing liked yet). The booru keeps which
 posts an account has opened for this, up to "three times or more".
 
+A Hyrust that takes no sign-in (`--no-auth`) has no accounts, but its one
+person keeps the same things on the booru: a picture, a name of their
+choosing (set in the booru's settings), favourites, votes, collections,
+a blacklist and the searches they follow.
+
 No other service is needed to host this: Hyrust keeps the accounts itself
 (passwords as Argon2id hashes, sessions as hashed random tokens). Wrong
 passwords make guessing wait (five from one place for one name, then

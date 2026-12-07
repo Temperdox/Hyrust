@@ -32,6 +32,12 @@ const AVATAR: &str = "avatar";
 const FAVOURITES: &str = "fav";
 const UP: &str = "up";
 const DOWN: &str = "down";
+const NAME: &str = "name";
+/// Where a Hyrust that takes no sign-in keeps what its one person keeps on
+/// the booru (a picture, a name, favourites, votes, collections): under an
+/// id no account ever gets, since accounts count from 1.
+pub const LOCAL_USER: u32 = 0;
+const LOCAL_NAME: &str = "local";
 /// The posts an account has opened: once or more, twice or more, three
 /// times or more. Three sets say "how often" well enough to order by, and
 /// stay small where a count per post would not.
@@ -192,7 +198,28 @@ pub struct Votes {
 
 impl Library {
     fn user_name(&self, id: u32) -> Result<String> {
+        if id == LOCAL_USER {
+            return self.local_name();
+        }
         Ok(self.store.read()?.user(id)?.map(|u| u.name).unwrap_or_else(|| format!("account {id}")))
+    }
+
+    // The person at a Hyrust without sign-in
+
+    /// The name they gave themselves on the booru; "local" until they do.
+    pub fn local_name(&self) -> Result<String> {
+        let kept = self.store.read()?.user_data(LOCAL_USER, NAME)?;
+        Ok(kept.and_then(|b| String::from_utf8(b).ok()).unwrap_or_else(|| LOCAL_NAME.to_string()))
+    }
+
+    /// Any name an account could have. Nothing signs in with it, so it need
+    /// not be unlike the accounts' names.
+    pub fn set_local_name(&self, name: &str) -> Result<String> {
+        let name = crate::accounts::valid_name(name)?;
+        let mut w = self.store.write()?;
+        w.put_user_data(LOCAL_USER, NAME, Some(name.as_bytes()))?;
+        w.commit()?;
+        Ok(name)
     }
 
     // Profile
@@ -222,7 +249,7 @@ impl Library {
             p.follows_seen_ms = seen.min(now_ms());
         }
         let mut w = self.store.write()?;
-        if w.user(user)?.is_none() {
+        if user != LOCAL_USER && w.user(user)?.is_none() {
             return Err(invalid(format!("no account {user}")));
         }
         w.put_user_data(user, PROFILE, Some(&encode_json(&UserProfile { has_avatar: false, ..p.clone() })?))?;
@@ -248,7 +275,7 @@ impl Library {
             }
         }
         let mut w = self.store.write()?;
-        if w.user(user)?.is_none() {
+        if user != LOCAL_USER && w.user(user)?.is_none() {
             return Err(invalid(format!("no account {user}")));
         }
         w.put_user_data(user, AVATAR, bytes)?;

@@ -23,6 +23,9 @@ pub struct Caller {
     pub client: Option<String>,
     /// The signed-in account, for callers with a session.
     pub user_id: Option<u32>,
+    /// The person at a Hyrust that takes no sign-in. There is no account,
+    /// but the booru still keeps a profile for them (`social::keeper`).
+    pub local: bool,
 }
 
 impl Caller {
@@ -35,6 +38,7 @@ impl Caller {
             key_prefix: None,
             client: None,
             user_id: None,
+            local: true,
         }
     }
 
@@ -47,6 +51,7 @@ impl Caller {
             key_prefix: None,
             client: None,
             user_id: None,
+            local: false,
         }
     }
 
@@ -58,6 +63,7 @@ impl Caller {
             key_prefix: None,
             client: None,
             user_id: Some(u.id),
+            local: false,
         }
     }
 
@@ -75,6 +81,7 @@ impl Caller {
             key_prefix: None,
             client: None,
             user_id: None,
+            local: false,
         }
     }
 
@@ -86,6 +93,7 @@ impl Caller {
             key_prefix: Some(key.trim().to_ascii_lowercase().chars().take(8).collect()),
             client: None,
             user_id: None,
+            local: false,
         }
     }
 

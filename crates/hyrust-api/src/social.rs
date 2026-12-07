@@ -51,6 +51,7 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/api/post/{id}/favourite", put(favourite).delete(unfavourite))
         .route("/api/post/{id}/vote", put(vote))
         .route("/api/me/views", post(views))
+        .route("/api/me/name", put(set_name))
         .route("/api/collections", get(collections).post(create_collection))
         .route("/api/collections/{id}", get(collection).patch(update_collection).delete(delete_collection))
         .route("/api/collections/{id}/files", post(collection_files))
@@ -59,9 +60,16 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/api/requests/{id}/decide", post(decide_request))
 }
 
+/// Whose favourites, votes, picture and the rest these are: the caller's
+/// account, or, at a Hyrust that takes no sign-in, the one person there is
+/// (kept under `LOCAL_USER`). Keys and guests keep nothing.
+pub(crate) fn keeper(c: &Caller) -> Option<u32> {
+    c.user_id.or(c.local.then_some(hyrust_library::social::LOCAL_USER))
+}
+
 /// The account behind this caller: keys and guests have none.
 fn signed_in(c: &Caller) -> Result<u32, ApiError> {
-    c.user_id.ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in with an account for this"))
+    keeper(c).ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in with an account for this"))
 }
 
 /// An account that has been let in: user or above.
@@ -84,17 +92,19 @@ pub(crate) fn visible(lib: &Library, hidden: Option<&RoaringBitmap>) -> hyrust_l
 }
 
 async fn me(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<Value>> {
-    let Some(id) = caller.user_id else {
+    let Some(id) = keeper(&caller) else {
         return Ok(Json(json!({ "user": null })));
     };
+    let local = caller.local;
     let lib = Arc::clone(&state.library);
     let actor = crate::accounts::actor(&caller);
     let (name, role) = (caller.name.clone(), caller.role);
     let out = blocking(move || {
+        let name = if local { lib.local_name()? } else { name };
         let votes = lib.votes(id)?;
         let may_decide = lib.may_decide_requests(&actor)?;
         Ok(json!({
-            "user": { "id": id, "name": name, "role": role },
+            "user": { "id": id, "name": name, "role": role, "local": local },
             "profile": lib.profile(id)?,
             "favourites": lib.favourites(id)?.iter().collect::<Vec<u32>>(),
             "up": votes.up.iter().collect::<Vec<u32>>(),
@@ -116,6 +126,22 @@ async fn set_profile(
     let id = signed_in(&caller)?;
     let lib = Arc::clone(&state.library);
     Ok(Json(blocking(move || lib.set_profile(id, patch)).await?))
+}
+
+#[derive(Deserialize)]
+struct NameBody {
+    name: String,
+}
+
+/// The local person's name on the booru. An account's name is the one it
+/// signs in with, and is not changed here.
+async fn set_name(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Json(body): Json<NameBody>) -> ApiResult<Json<Value>> {
+    if !caller.local {
+        return Err(ApiError::forbidden("an account's name is the one it signs in with; only a Hyrust without sign-in names its person here"));
+    }
+    let lib = Arc::clone(&state.library);
+    let name = blocking(move || lib.set_local_name(&body.name)).await?;
+    Ok(Json(json!({ "name": name })))
 }
 
 async fn set_avatar(State(state): State<SharedState>, Extension(caller): Extension<Caller>, body: Bytes) -> ApiResult<Json<Value>> {
@@ -177,10 +203,16 @@ fn collection_json(lib: &Library, c: &CollectionInfo, visible: &RoaringBitmap, w
 async fn user(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u32>) -> ApiResult<Json<Value>> {
     caller.require(Permission::SearchForAndFetchFiles)?;
     let hidden = crate::visibility::hidden(&state, &caller).await?;
-    let viewer = caller.user_id;
+    let viewer = keeper(&caller);
+    let local = caller.local;
     let lib = Arc::clone(&state.library);
     let out = blocking(move || {
-        let Some(u) = lib.user_info(id)? else { return Ok(None) };
+        // (name, role, since when): an account's, or the local person's
+        let who = match lib.user_info(id)? {
+            Some(u) => (u.name, u.role, u.created_ms),
+            None if local && id == hyrust_library::social::LOCAL_USER => (lib.local_name()?, Role::Owner, 0),
+            None => return Ok(None),
+        };
         let profile = lib.profile(id)?;
         let seen = visible(&lib, hidden.as_deref())?;
         let mut collections = Vec::new();
@@ -188,10 +220,10 @@ async fn user(State(state): State<SharedState>, Extension(caller): Extension<Cal
             collections.push(collection_json(&lib, &c, &seen, false)?);
         }
         Ok(Some(json!({
-            "id": u.id,
-            "name": u.name,
-            "role": u.role,
-            "created_ms": u.created_ms,
+            "id": id,
+            "name": who.0,
+            "role": who.1,
+            "created_ms": who.2,
             "bio": profile.bio,
             "has_avatar": profile.has_avatar,
             "collections": collections,
@@ -287,7 +319,7 @@ async fn collections(
 ) -> ApiResult<Json<Value>> {
     caller.require(Permission::SearchForAndFetchFiles)?;
     let hidden = crate::visibility::hidden(&state, &caller).await?;
-    let viewer = caller.user_id;
+    let viewer = keeper(&caller);
     let owner = if q.mine { Some(signed_in(&caller)?) } else { q.owner };
     let lib = Arc::clone(&state.library);
     let out = blocking(move || {
@@ -311,7 +343,7 @@ async fn collections(
 async fn collection(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u64>) -> ApiResult<Json<Value>> {
     caller.require(Permission::SearchForAndFetchFiles)?;
     let hidden = crate::visibility::hidden(&state, &caller).await?;
-    let viewer = caller.user_id;
+    let viewer = keeper(&caller);
     let lib = Arc::clone(&state.library);
     let out = blocking(move || {
         let Some(c) = lib.collection(viewer, id)? else { return Ok(None) };

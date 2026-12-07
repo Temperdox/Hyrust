@@ -227,7 +227,7 @@ async fn posts(
     };
     let lib = Arc::clone(&state.library);
     let first = q.page == 0;
-    let user = caller.user_id;
+    let user = crate::social::keeper(&caller);
     let (favourites, feed) = (on(&q.favourites), on(&q.feed));
     if (favourites || feed) && user.is_none() {
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "sign in with an account for this"));
