@@ -1110,8 +1110,11 @@ body,
 }
 
 .context-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   background: none;
   border: none;
@@ -1120,6 +1123,24 @@ body,
   border-radius: 8px;
   font-weight: 500;
   width: 100%;
+}
+
+.context-menu button > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.menu-icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.75;
 }
 
 .context-menu button:hover:not(:disabled) {

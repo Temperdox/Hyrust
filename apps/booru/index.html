@@ -371,18 +371,21 @@
   #ss-keys,#ss-go{opacity:1;transition:opacity .15s ease,transform .06s}
   #ss-dock.gone #ss-keys,#ss-dock.gone:not(.paused) #ss-go{opacity:0;pointer-events:none!important;transition:opacity 1.2s ease}
   #ss-go svg{width:13px;height:13px;fill:currentColor}
-  #ss-panel{position:fixed;left:22px;top:50%;transform:translateY(-50%);z-index:201;width:268px;max-height:calc(100vh - 150px);overflow:auto;display:none;
-    padding:14px;border-radius:12px;background:rgba(12,14,20,.78);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(8px);color:#c9d1e0;font-size:12px;
+  #ss-panel{position:fixed;left:22px;top:84px;z-index:201;width:268px;max-height:calc(100vh - 190px);overflow:auto;display:none;
+    padding:0;border-radius:12px;background:rgba(12,14,20,.78);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(8px);color:#c9d1e0;font-size:12px;
     opacity:1;transition:opacity .15s ease}
   #ss-panel.run{display:block} #ss-panel.gone{opacity:0;pointer-events:none;transition:opacity 1.2s ease}
-  /* collapsed to its heading until it is asked for */
-  #ss-panel:not(.open){width:auto;padding:0;overflow:visible}
-  #ssp-head{display:flex;align-items:center;gap:9px;width:100%;padding:0;border:0;background:transparent;color:#eef2f8;font-family:var(--mono);font-size:12px;font-weight:700;cursor:pointer}
-  #ss-panel:not(.open) #ssp-head{padding:11px 14px} #ss-panel.open #ssp-head{margin-bottom:14px}
+  /* its heading stays where it is; the settings unfold downwards under it and fold back up */
+  #ssp-head{display:flex;align-items:center;gap:9px;width:100%;padding:12px 14px;border:0;background:transparent;color:#eef2f8;font-family:var(--mono);font-size:12px;font-weight:700;cursor:pointer}
   #ssp-head svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
-  #ssp-head .chev{margin-left:auto;transition:transform .15s} #ss-panel.open #ssp-head .chev{transform:rotate(90deg)}
+  /* the arrow points the way the panel will go: down to unfold, up to fold */
+  #ssp-head .chev{margin-left:auto;transition:transform .25s ease} #ss-panel.open #ssp-head .chev{transform:rotate(180deg)}
   #ssp-head:hover{color:var(--accent)}
-  #ss-panel h4{margin:14px 0 8px;font-size:11px;font-weight:700;color:#8e98ad;text-transform:lowercase} #ss-panel h4:first-of-type{margin-top:0}
+  #ssp-body{display:grid;grid-template-rows:0fr;transition:grid-template-rows .28s ease}
+  #ss-panel.open #ssp-body{grid-template-rows:1fr}
+  #ssp-in{min-height:0;overflow:hidden;padding:0 14px;visibility:hidden;transition:visibility 0s linear .28s}
+  #ss-panel.open #ssp-in{visibility:visible;transition:visibility 0s;padding-bottom:14px}
+  #ss-panel h4{margin:14px 0 8px;font-size:11px;font-weight:700;color:#8e98ad;text-transform:lowercase} #ss-panel h4:first-of-type{margin-top:2px}
   .ssp-row{display:flex;align-items:center;gap:8px;margin-bottom:6px} .ssp-row>span{flex:1;min-width:0} .ssp-row b{min-width:44px;text-align:center;color:#eef2f8}
   .ssp-row button.st{width:26px;height:26px;border-radius:7px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.06);color:#eef2f8;
     font-family:var(--mono);font-size:15px;line-height:1;cursor:pointer} .ssp-row button.st:hover{border-color:var(--accent);color:var(--accent)}
@@ -2298,20 +2301,20 @@ function ssPanel(){const pan=$('#ss-panel'),toks=ss.q.split(/\s+/).filter(Boolea
   pan.classList.toggle('open',!!SS.panelOpen);
   const head=`<button id="ssp-head" aria-expanded="${!!SS.panelOpen}" title="${SS.panelOpen?'fold the settings away':'timing, tags, places and stream mode'}">`+
     `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>settings`+
-    `<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>`;
-  if(!SS.panelOpen){pan.innerHTML=head;return;}
-  pan.innerHTML=head+`<h4>timing</h4>`+row('interval','cycle interval')+row('fadeOut','fade out')+row('fadeIn','fade in')+
+    `<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>`;
+  pan.innerHTML=head+`<div id="ssp-body"><div id="ssp-in"><h4>timing</h4>`+row('interval','cycle interval')+row('fadeOut','fade out')+row('fadeIn','fade in')+
     `<h4>tags</h4><div class="ssp-tags">${toks.map(t=>`<button class="${t[0]==='-'?'not':''}" data-t="${esc(t)}" title="take this tag away">${esc(t)}<i>×</i></button>`).join('')}</div>`+
     `<div class="sform"><input id="ssp-add" placeholder="add a tag, or -tag to leave out" autocomplete="off" spellcheck="false" aria-label="add a tag"></div>`+
     `<h4>places</h4><div id="ssp-places">${places.map(p=>`<label class="chk"><input type="checkbox" data-ploc="${p[0]}"${ss.locs.includes(p[0])?' checked':''}><span>${p[1]}</span></label>`).join('')}</div>`+
     `<h4>stream</h4><div class="ssp-row"><span>stream mode</span><button class="sw${stream.enabled||stream.hideEnabled?' on':''}" id="ssp-stream" aria-label="stream mode"></button></div>`+
-    `<div id="ssp-note">${esc(SS.note||'')}</div>`;
+    `<div id="ssp-note">${esc(SS.note||'')}</div></div></div>`;
   attachAC($('#ssp-add'),true);}
 function ssAddTags(v){const have=ss.q.split(/\s+/).filter(Boolean);let n=0;
   for(const t of v.trim().split(/\s+/).filter(Boolean)){if(!have.includes(t)){have.push(t);n++;}}
   if(!n)return;ss.q=have.join(' ');ssSave();ssPanel();$('#ssp-add').focus();ssRebuild();}
 $('#ss-panel').addEventListener('click',e=>{const st=e.target.closest('button.st'),tg=e.target.closest('button[data-t]');
-  if(e.target.closest('#ssp-head')){SS.panelOpen=!SS.panelOpen;ssPanel();}
+  if(e.target.closest('#ssp-head')){SS.panelOpen=!SS.panelOpen;const pan=$('#ss-panel'),h=$('#ssp-head');pan.classList.toggle('open',SS.panelOpen);
+    h.setAttribute('aria-expanded',SS.panelOpen);h.title=SS.panelOpen?'fold the settings away':'timing, tags, places and stream mode';}
   else if(st){const k=st.dataset.k,[step,min,max]=SS_STEP[k];ss[k]=clamp(Math.round((ss[k]+step*+st.dataset.d)*10)/10,min,max);ssSave();
     $('#ss-panel').querySelector(`b[data-v="${k}"]`).textContent=ssSecs(ss[k]);
     /* a new cycle time counts from now */

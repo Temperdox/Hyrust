@@ -1,8 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { menuIcon } from "./menuIcons";
 import { createPortal } from "react-dom";
 
 export interface MenuItem {
   label: string;
+  /// Drawn before the label; without one, an icon is picked from the label's words.
+  icon?: ReactNode;
   action?: () => void;
   disabled?: boolean;
   danger?: boolean;
@@ -45,7 +48,7 @@ export default function ContextMenu({
     };
   }, [onClose]);
 
-  const width = 260;
+  const width = 290;
   const rows = sections.reduce((n, s) => n + s.items.length + (s.title ? 1 : 0), 0);
   const left = Math.max(8, Math.min(x, window.innerWidth - width - 8));
   // A first guess from the row count, then the real height once drawn
@@ -74,7 +77,8 @@ export default function ContextMenu({
                 onClose();
               }}
             >
-              {item.label}
+              {item.icon ?? menuIcon(item.label)}
+              <span>{item.label}</span>
             </button>
           ))}
         </div>
