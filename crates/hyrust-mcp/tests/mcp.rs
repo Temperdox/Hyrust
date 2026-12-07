@@ -51,6 +51,7 @@ fn daemon() -> (tempfile::TempDir, String, String, String) {
                 metrics: Default::default(),
                 setup: Default::default(),
                 backup: Default::default(),
+                guard: Default::default(),
             });
             hyrust_api::serve(state, addr, None, None).await.unwrap();
         });

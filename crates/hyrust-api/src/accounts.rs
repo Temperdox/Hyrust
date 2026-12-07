@@ -111,19 +111,58 @@ pub struct Credentials {
     invite: Option<String>,
 }
 
-async fn login(State(state): State<SharedState>, Json(body): Json<Credentials>) -> ApiResult<Response> {
+/// Who connected, when the server knows (it does not under test).
+pub struct Peer(pub Option<std::net::SocketAddr>);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Peer {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(Peer(parts.extensions.get::<axum::extract::ConnectInfo<crate::tls::PeerAddr>>().map(|c| c.0.0)))
+    }
+}
+
+async fn login(State(state): State<SharedState>, peer: Peer, headers: HeaderMap, Json(body): Json<Credentials>) -> ApiResult<Response> {
+    // Wrong passwords are counted, and guessing made to wait (see `guard`).
+    let ip = crate::identity::client_ip(&state, peer.0, &headers).await;
+    if let Err(wait) = state.guard.check(ip, &body.name, hyrust_core::now_ms()) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("too many wrong passwords: try again {}", crate::guard::in_words(wait)),
+        ));
+    }
     let lib = Arc::clone(&state.library);
-    let (token, user, days) = blocking(move || {
+    let name = body.name.clone();
+    let out = blocking(move || {
         let (t, u) = lib.log_in(&body.name, &body.password)?;
         Ok((t, u, lib.account_settings()?.session_days as u64))
     })
-    .await?;
+    .await;
+    let (token, user, days) = match out {
+        Ok(v) => {
+            state.guard.succeeded(ip, &name);
+            v
+        }
+        Err(e) => {
+            if e.status == StatusCode::UNAUTHORIZED {
+                state.guard.failed(ip, &name, hyrust_core::now_ms());
+            }
+            return Err(e);
+        }
+    };
     let mut res = Json(json!({ "token": token, "user": user })).into_response();
     res.headers_mut().insert(header::SET_COOKIE, session_cookie(&state, &token, days * 86_400));
     Ok(res)
 }
 
-async fn signup(State(state): State<SharedState>, Json(body): Json<Credentials>) -> ApiResult<Json<SignupOutcome>> {
+async fn signup(State(state): State<SharedState>, peer: Peer, headers: HeaderMap, Json(body): Json<Credentials>) -> ApiResult<Json<SignupOutcome>> {
+    let ip = crate::identity::client_ip(&state, peer.0, &headers).await;
+    if let Err(wait) = state.guard.signup(ip, hyrust_core::now_ms()) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("too many sign-ups from here: try again {}", crate::guard::in_words(wait)),
+        ));
+    }
     let lib = Arc::clone(&state.library);
     Ok(Json(blocking(move || lib.sign_up(&body.name, &body.password, body.invite.as_deref())).await?))
 }

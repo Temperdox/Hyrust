@@ -33,6 +33,7 @@ fn daemon() -> (tempfile::TempDir, std::net::SocketAddr, String, String) {
                 metrics: Default::default(),
                 setup: Default::default(),
                 backup: Default::default(),
+                guard: Default::default(),
             });
             hyrust_api::serve(state, addr, None, Some(&tls)).await.unwrap();
         });

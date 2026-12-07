@@ -77,6 +77,26 @@ async fn sync(State(state): State<SharedState>, Extension(caller): Extension<Cal
 /// The account a trusted proxy names in this request's headers, if the
 /// owner trusts proxies and the request comes from one. Errors when the
 /// proxy names someone the group map refuses.
+/// The address a request came from, for counting wrong passwords: the
+/// peer, or, when the peer is a proxy the owner listed as trusted, the
+/// address that proxy says it took the request from.
+pub async fn client_ip(state: &SharedState, peer: Option<SocketAddr>, headers: &HeaderMap) -> Option<std::net::IpAddr> {
+    let peer = peer?;
+    let lib = Arc::clone(&state.library);
+    if let Ok(settings) = blocking(move || lib.identity_settings_secret()).await
+        && settings.proxy.enabled
+        && ip_trusted(peer.ip(), &settings.proxy.trusted)
+        && let Some(ip) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').next())
+            .and_then(|v| v.trim().parse().ok())
+    {
+        return Some(ip);
+    }
+    Some(peer.ip())
+}
+
 pub async fn proxy_user(state: &SharedState, peer: Option<SocketAddr>, headers: &HeaderMap) -> Result<Option<SessionUser>, ApiError> {
     let Some(peer) = peer else { return Ok(None) };
     let lib = Arc::clone(&state.library);

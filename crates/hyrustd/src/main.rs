@@ -351,6 +351,7 @@ async fn main() -> Result<()> {
         metrics: Default::default(),
         setup: Default::default(),
         backup: Default::default(),
+                guard: Default::default(),
     });
     let _backups = hyrust_api::backup::spawn_scheduler(Arc::clone(&state));
     let web_dir = match args.web_dir.clone() {

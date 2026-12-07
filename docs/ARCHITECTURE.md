@@ -231,6 +231,19 @@ It uses the Hybooru-compatible API, the account routes a visitor needs
 (sign in, sign up with an invite field, single sign-on) and lets guests
 browse when the owner allows it, under the guests' content rules.
 
+- **Accounts' pages.** Signed in, the page lists four things in the same
+  grid: every post, the home feed (new posts of followed searches, marked
+  new since the last look), favourites, or a collection. A user page and
+  the collections sit over the grid; the settings page gains the account
+  (avatar, shrunk to 256 px in the browser before it is sent, the text
+  about oneself, blacklist, followed searches, password). Tags have a
+  right-click menu: search, follow, blacklist, copy.
+- **Guessing is slowed** (`guard.rs`): wrong passwords are counted in
+  memory per address and name (five, then a wait doubling from thirty
+  seconds to a quarter of an hour), per address (thirty) and per name
+  (fifty, a short wait); sign-ups ten an hour per address, and at most 200
+  accounts waiting for approval. The address is the peer's, or the one a
+  trusted proxy forwards.
 - **Live updates.** `GET /api/events` is the event stream in a booru's view:
   which visible posts were added, changed or purged, and a bare `resync` for
   broader changes; pages, jobs and notices are never sent. The page re-reads

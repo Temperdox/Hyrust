@@ -65,6 +65,7 @@ fn fixture(no_auth: bool) -> Fixture {
                 metrics: Default::default(),
                 setup: Default::default(),
                 backup: Default::default(),
+                guard: Default::default(),
             }
         }),
         key,
@@ -2444,4 +2445,34 @@ async fn accounts_keep_favourites_votes_collections_and_requests_on_the_booru() 
     // removing an account takes what it kept
     lib.delete_user(&owner, bob.id).unwrap();
     assert_eq!(go(&fx, "GET", &format!("/api/post/{cat}"), &guest, None).await.1["down"], 0);
+}
+
+#[tokio::test]
+async fn wrong_passwords_make_guessing_wait() {
+    use serde_json::json;
+    let fx = fixture(false);
+    fx.state.library.create_user(&owner_actor(), "ann", "password1", hyrust_core::Role::User).unwrap();
+    let login = |name: &'static str, password: &'static str| call(&fx, "POST", "/api/v1/auth/login", None, Some(json!({"name": name, "password": password})));
+    for _ in 0..5 {
+        assert_eq!(login("ann", "wrong-guess").await.0, StatusCode::UNAUTHORIZED);
+    }
+    // the sixth try waits, even with the right password
+    let (status, body, _) = login("ann", "password1").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("try again in"), "{body}");
+    // a name nobody has is counted the same way, so the wait tells nothing
+    for _ in 0..5 {
+        assert_eq!(login("nobody", "wrong-guess").await.0, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(login("nobody", "x").await.0, StatusCode::TOO_MANY_REQUESTS);
+    // another account from the same place is not held up
+    fx.state.library.create_user(&owner_actor(), "bob", "password1", hyrust_core::Role::User).unwrap();
+    assert_eq!(login("bob", "password1").await.0, StatusCode::OK);
+    // sign-ups from one place: ten an hour
+    for i in 0..10 {
+        let (status, out, _) = call(&fx, "POST", "/api/v1/auth/signup", None, Some(json!({"name": format!("new{i}"), "password": "password1"}))).await;
+        assert_eq!(status, StatusCode::OK, "{out}");
+    }
+    let (status, _, _) = call(&fx, "POST", "/api/v1/auth/signup", None, Some(json!({"name": "new10", "password": "password1"}))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }

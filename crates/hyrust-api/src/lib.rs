@@ -10,6 +10,7 @@
 pub mod accounts;
 pub mod backup;
 pub mod booru;
+pub mod guard;
 pub mod identity;
 mod auth;
 mod handlers;
@@ -70,6 +71,8 @@ pub struct AppState {
     pub setup: setup::SetupState,
     /// Whether a backup is running and how the last one went (`/backup`).
     pub backup: backup::BackupState,
+    /// Counts wrong passwords and sign-ups, to slow guessing and floods.
+    pub guard: guard::Guard,
 }
 
 pub type SharedState = Arc<AppState>;

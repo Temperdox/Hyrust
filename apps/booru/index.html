@@ -300,11 +300,82 @@
   .ac-item{display:flex;align-items:center;gap:8px;padding:7px 11px;cursor:pointer;font-size:12.5px;white-space:nowrap}
   .ac-item:hover,.ac-item.sel{background:color-mix(in srgb,var(--accent) 16%, var(--bg2))}
   .ac-item .ac-ns{color:var(--dim)} .ac-item .ac-cnt{margin-left:auto;color:var(--dim);font-size:10.5px}
+  /* ---------- accounts: home, favourites, votes, collections, user page ---------- */
+  .nav{display:grid;gap:2px;margin:0 0 16px}
+  .nav a{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:7px;color:var(--dim);cursor:pointer;font-size:12.5px;text-decoration:none;user-select:none}
+  .nav a:hover{color:var(--fg);background:var(--box-soft)}
+  .nav a.cur{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);font-weight:700}
+  .nav .n{margin-left:auto;font-size:10.5px;color:var(--dim);font-weight:400}
+  @media(max-width:720px){.nav{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:10px}}
+  .viewhead{margin:0 0 14px;padding:14px 16px;border:1px solid var(--box-soft);border-radius:12px;background:var(--bg2)}
+  .viewhead.hidden{display:none}
+  .viewhead h2{margin:0 0 4px;font-size:16px;color:var(--fg)}
+  .viewhead p{margin:0;color:var(--dim);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+  .viewhead a,.pa-note a,.b-link{color:var(--accent);cursor:pointer}
+  .b-link{font-size:12px}
+  .viewhead b{color:var(--fg)}
+  .vh-acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+  .cell .fav{position:absolute;top:6px;right:6px;z-index:3;width:28px;height:28px;display:grid;place-items:center;padding:0;border-radius:50%;
+    border:1px solid var(--box);background:color-mix(in srgb,var(--bg2) 86%,transparent);color:var(--fg);cursor:pointer;opacity:0;transition:opacity .12s,color .12s}
+  .cell:hover .fav,.cell .fav.on,.cell .fav:focus-visible{opacity:1}
+  @media(hover:none){.cell .fav{opacity:.85}}
+  .fav svg,.pa svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round}
+  .fav.on{color:#ff5d7a} .fav.on svg,.pa.on svg{fill:currentColor}
+  .cell.fresh::after{content:"new";position:absolute;top:6px;left:6px;z-index:2;padding:1px 6px;border-radius:5px;font-size:10px;font-weight:700;
+    letter-spacing:.06em;color:var(--bg);background:var(--accent);pointer-events:none}
+  .pacts{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+  .pacts .pa{padding:6px 10px}
+  .pacts .pa.on{border-color:var(--accent);color:var(--accent)}
+  .pa-note{font-size:11.5px;color:var(--dim);line-height:1.6}
+  button.b:disabled{opacity:.45;cursor:default;pointer-events:none}
+  .ctx{position:fixed;z-index:120;min-width:190px;max-width:300px;padding:5px;border-radius:10px;background:var(--bg2);border:1px solid var(--box);
+    box-shadow:0 12px 34px rgba(0,0,0,.5);display:grid;gap:1px;max-height:calc(100vh - 12px);overflow:auto}
+  .ctx.hidden{display:none}
+  .ctx button{background:none;border:0;color:var(--fg);font:inherit;font-size:12.5px;text-align:left;padding:6px 10px;border-radius:6px;cursor:pointer;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ctx button:hover{background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)}
+  .ctx .sep{height:1px;background:var(--box-soft);margin:4px 2px}
+  .ctx .ttl{padding:5px 10px 3px;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #page{position:fixed;inset:0;z-index:69;background:var(--bg);display:none;overflow:auto}
+  #page.on{display:block}
+  .avatar{border-radius:50%;object-fit:cover;background:var(--box-soft);flex:none;display:inline-grid;place-items:center;vertical-align:middle}
+  .avatar.ph{color:var(--accent);font-weight:700;border:1px solid var(--box)}
+  .who .me{display:inline-flex;align-items:center;gap:6px}
+  .uhead{display:flex;gap:18px;align-items:flex-start}
+  .uhead>div{min-width:0;flex:1}
+  .card.uhead h3{font-size:17px}
+  .ubio{white-space:pre-wrap;font-size:12.5px;color:var(--fg);margin:0;line-height:1.6;overflow-wrap:anywhere}
+  .colls{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:10px}
+  .coll{cursor:pointer;border:1px solid var(--box-soft);border-radius:10px;overflow:hidden;background:var(--bg);transition:border-color .12s}
+  .coll:hover{border-color:var(--accent)}
+  .coll .cv{aspect-ratio:1/1;background:var(--box-soft);overflow:hidden}
+  .coll .cv img{width:100%;height:100%;object-fit:cover;display:block}
+  .coll .cn{padding:8px 10px 0;font-size:12.5px;font-weight:600;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .coll .cm{padding:2px 10px 9px;font-size:11px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .reqform{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+  .reqform input{flex:1 1 160px;min-width:0;background:#05070d;color:var(--fg);border:1px solid var(--box);border-radius:8px;padding:7px 10px;
+    font-family:var(--mono);font-size:12px}
+  .reqform input:focus{outline:none;border-color:var(--accent)}
+  .reqs{display:grid;gap:6px;margin-top:8px}
+  .req{display:flex;align-items:center;gap:10px;padding:7px 10px;border:1px solid var(--box-soft);border-radius:8px;font-size:12.5px;color:var(--fg)}
+  .req .rw{flex:1;min-width:0;overflow-wrap:anywhere}
+  .req .rw i{display:block;color:var(--dim);font-size:11.5px;font-style:normal}
+  .rs{flex:none;font-size:10.5px;font-weight:700;padding:1px 8px;border-radius:999px;border:1px solid var(--box);color:var(--dim)}
+  .rs.accepted{color:var(--accent);border-color:var(--accent)} .rs.denied{color:#ff8f8f;border-color:#ff8f8f}
+  .fl{display:block;font-size:12px;color:var(--fg);margin:12px 0 0}
+  .fl .note,.acct-av .note{color:var(--dim);font-size:11px;margin-left:6px}
+  .fl textarea{margin-top:6px} .card textarea.short{min-height:64px}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:720px){.two{grid-template-columns:1fr}}
+  .acct-top{display:flex;gap:16px;align-items:center;margin-top:4px}
+  .acct-av{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .card h3.sub{margin-top:18px}
 </style>
 
 <div class="shell">
 <aside id="side">
   <div class="brand">booru<b>·</b></div>
+  <nav class="nav" id="nav" aria-label="pages"></nav>
   <div class="side-h">Posts <span class="count" id="count"></span></div>
   <form class="sform" onsubmit="event.preventDefault();doSearch()">
     <input id="search" placeholder="search tags…" autocomplete="off" spellcheck="false">
@@ -316,6 +387,7 @@
   <div class="side-empty hidden" id="stags-empty">no tags on these posts</div>
 </aside>
 <main>
+  <div class="viewhead hidden" id="viewhead"></div>
   <div class="grid" id="grid"></div>
   <div id="sentinel"></div>
   <div class="empty hidden" id="empty">no results</div>
@@ -350,6 +422,7 @@
         <input id="psearch" placeholder="search tags…" autocomplete="off" spellcheck="false">
         <button type="submit" title="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg></button>
       </form>
+      <div class="pacts" id="pacts"></div>
       <div id="ptags"></div>
       <div class="pinfo" id="pinfo"></div>
     </div>
@@ -359,6 +432,22 @@
 <div id="settings">
   <div class="set-wrap">
     <div class="set-head"><button class="b" onclick="closeSettings()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg>back</button><h2>settings</h2></div>
+    <section class="card hidden" id="acct-card">
+      <h3>your account</h3>
+      <p class="hint">How you appear here, and what you see. Kept with your account, on any device you sign in from.</p>
+      <div class="acct-top"><span id="ac-avatar"></span>
+        <div class="acct-av"><input type="file" id="ac-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+          <button class="b" onclick="$('#ac-file').click()">choose a picture</button><button class="b" id="ac-avdel" onclick="removeAvatar()">remove</button>
+          <span class="note">shrunk to 256 px before it is sent</span></div></div>
+      <label class="fl">about you<textarea id="ac-bio" class="short" maxlength="500"></textarea></label>
+      <div class="two">
+        <label class="fl">blacklist<span class="note">one search per line; posts any line catches are left out of your listings</span><textarea id="ac-black" spellcheck="false" placeholder="one search per line"></textarea></label>
+        <label class="fl">following<span class="note">one search per line; their new posts make your home page</span><textarea id="ac-follow" spellcheck="false" placeholder="one search per line"></textarea></label>
+      </div>
+      <div class="set-actions"><button class="b" onclick="saveAccount()">save</button><span class="note" id="ac-note"></span></div>
+      <h3 class="sub">password</h3>
+      <div class="reqform"><input type="password" id="ac-old" placeholder="current password" autocomplete="current-password"><input type="password" id="ac-new" placeholder="new password (8 or more)" autocomplete="new-password"><button class="b" onclick="changePassword()">change</button></div>
+    </section>
     <section class="card">
       <h3>stream mode</h3>
       <p class="hint">Blur pictures, or leave posts out entirely, so the booru can be shown on a stream or a shared screen.
@@ -463,6 +552,13 @@ dog</code><span>two lines: two searches; a post <b>any line</b> catches</span></
   <div class="lp-row">Corner Ribbons<button class="sw" data-k="ribbons" title="format and length on videos and animations"></button></div>
   <div class="lp-row">Sticky Searchbar<button class="sw" data-k="sticky"></button></div>
 </div>
+<div id="page">
+  <div class="set-wrap">
+    <div class="set-head"><button class="b" onclick="closePage()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg>back</button><h2 id="page-title"></h2></div>
+    <div id="page-body"></div>
+  </div>
+</div>
+<div id="ctx" class="ctx hidden"></div>
 <div id="hovtip" class="hidden"></div>
 <div id="toast"></div>
 <div id="ac" class="ac hidden"></div>
@@ -511,10 +607,13 @@ function clockTime(sec){let t=Math.max(1,Math.round(sec));const h=Math.floor(t/3
 const isVid=p=>/\.(mp4|webm|mkv|mov|m4v|avi)$/i.test(p.extension||'')||String(p.mime||'').startsWith('video');
 
 /* ---------- grid + search ---------- */
-async function doSearch(){const q=$('#search').value.trim();state.q=q;state.page=0;state.posts=[];state.done=false;
+async function doSearch(){const q=$('#search').value.trim();
+  /* a search typed on the home page looks through every post, not only the feed */
+  if(q&&view.kind==='feed'){view.kind='all';renderNav();renderViewHead();}
+  state.q=q;state.page=0;state.posts=[];state.done=false;
   $('#grid').innerHTML='';$('#empty').classList.add('hidden');closeAC();history.replaceState(null,'','#'+encodeURIComponent(q));await loadPage();maybeLoad();}
 async function loadPage(){if(state.loading||state.done)return;state.loading=true;
-  try{const d=await api(`/api/post?query=${encodeURIComponent(state.q)}&page=${state.page}`);
+  try{const d=await api(`/api/post?query=${encodeURIComponent(state.q)}&page=${state.page}${viewParams()}`);
     state.total=d.total||0;$('#count').textContent=state.total.toLocaleString();if(d.tags)renderSideTags(d.tags);$('#s-total').textContent=state.total.toLocaleString()+' posts';
     const got=d.posts||[];await streamReady('hide');
     const posts=got.filter(p=>!isHidden(p.id));posts.forEach(p=>appendCell(p));state.posts.push(...posts);
@@ -528,7 +627,7 @@ function queryToks(){return state.q.split(/\s+/).filter(Boolean);}
 function renderSideTags(tags){const ul=$('#stags'),inq=new Set(queryToks());ul.innerHTML='';
   $('#stags-empty').classList.toggle('hidden',tags.length>0);
   for(const[t,c]of tags){const ci=t.indexOf(':'),ns=ci>0?t.slice(0,ci):'',name=(ns?t.slice(ci+1):t).replace(/_/g,' ');
-    const li=document.createElement('li');li.className='stag '+nsClass(ns)+(inq.has(t)?' inq':'');li.title=t.replace(/_/g,' ');
+    const li=document.createElement('li');li.className='stag '+nsClass(ns)+(inq.has(t)?' inq':'');li.title=t.replace(/_/g,' ');li.dataset.t=t;
     li.innerHTML=`<span class="op" data-a="add" title="add to search">+</span><span class="op" data-a="not" title="exclude">−</span>`+
       `<span class="nm" data-a="only">${esc(name)}</span><span class="cnt">${short(c||0)}</span>`;
     li.onclick=e=>{const a=e.target.dataset&&e.target.dataset.a;if(a)sideTag(t,a);};ul.appendChild(li);}}
@@ -539,6 +638,8 @@ function appendCell(p){const i=state.posts.length; // index BEFORE push happens 
   const c=document.createElement('div');c.className='cell'+(isBlurred(p.id)?' sblur':'');c.dataset.id=p.id;
   const im=new Image();im.alt=postAlt(p);im.loading='lazy';im.onload=()=>im.classList.add('on');im.onerror=()=>c.remove();im.src=thumb(p);
   c.appendChild(im);
+  if(ME.user)c.appendChild(favBtn(p));
+  if(view.kind==='feed'&&ME.seenWas&&Date.parse(p.posted)>ME.seenWas)c.classList.add('fresh');
   if(isMoving(p)){const f=document.createElement('span');f.className='badge fmt';
     f.innerHTML=esc((p.extension||'').replace(/^\./,'').toUpperCase()||'VIDEO')+(p.has_audio?'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>':'');c.appendChild(f);
     if(p.duration>0){const l=document.createElement('span');l.className='badge len';l.textContent=clockTime(p.duration);c.appendChild(l);}}c.onclick=()=>openViewer(state.posts.indexOf(p));$('#grid').appendChild(c);}
@@ -679,7 +780,9 @@ stage.addEventListener('touchend',e=>{if(!touch)return;
   }},{passive:false});
 
 /* keyboard */
-addEventListener('keydown',e=>{if($('#settings').classList.contains('on')){if(e.key==='Escape')closeSettings();return;}
+addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#ctx').classList.contains('hidden')){hideMenu();return;}
+  if(!$('#settings').classList.contains('on')&&$('#page').classList.contains('on')){if(e.key==='Escape')closePage();return;}
+  if($('#settings').classList.contains('on')){if(e.key==='Escape')closeSettings();return;}
   if(!viewer.classList.contains('on')){if($('#post').classList.contains('on')&&e.key==='Escape')closePost();return;}
   if((e.ctrlKey||e.metaKey)&&(e.key==='c'||e.key==='C')){copyCurrentImage();e.preventDefault();return;}
   if(e.shiftKey&&(e.key==='ArrowRight'||e.key==='ArrowLeft')&&seekVideo(e.key==='ArrowRight'?5:-5)){e.preventDefault();return;}
@@ -702,7 +805,7 @@ function renderPost(post){const pv=$('#pvid');blurMedia(post.id);
   else{try{pv.pause()}catch(e){}pv.removeAttribute('src');pv.style.display='none';$('#pimg').style.display='';$('#pimg').alt=postAlt(post);$('#pimg').src=full(post);}
   renderPostInfo(post);}
 /* the post page's tags and details, apart from its picture (so a live update leaves a playing video alone) */
-function renderPostInfo(post){
+function renderPostInfo(post){state.post=post;renderPacts();
   // tags: dict {tag: count} where tag may be "namespace:value"
   const groups={};for(const[tag,cnt]of Object.entries(post.tags||{})){const ci=tag.indexOf(':');
     const ns=ci>0?tag.slice(0,ci):'';(groups[ns]=groups[ns]||[]).push([tag,cnt]);}
@@ -710,7 +813,7 @@ function renderPostInfo(post){
   /* each group in alphabetical order, as e621 lists a post's tags */
   const emit=ns=>{const arr=groups[ns];if(!arr||seen.has(ns))return;seen.add(ns);arr.sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true,sensitivity:'base'}));
     const label=ns||'general';html+=`<div class="taggroup"><h4>${esc(label)}</h4>`+
-      arr.map(([t,c])=>`<span class="tag ${nsClass(ns)}" onclick="tagSearch('${esc(t).replace(/'/g,"\\'")}')">${esc((ns?t.slice(ns.length+1):t).replace(/_/g,' '))}<span class="cnt">${c}</span></span>`).join('')+`</div>`;};
+      arr.map(([t,c])=>`<span class="tag ${nsClass(ns)}" data-t="${esc(t)}" onclick="tagSearch('${esc(t).replace(/'/g,"\\'")}')">${esc((ns?t.slice(ns.length+1):t).replace(/_/g,' '))}<span class="cnt">${c}</span></span>`).join('')+`</div>`;};
   NS_ORDER.forEach(g=>g.forEach(emit));Object.keys(groups).forEach(emit);
   $('#ptags').innerHTML=html||'<div class="empty" style="padding:20px">no tags</div>';
   const mb=b=>b?(b/1048576).toFixed(1)+' MB':'?';
@@ -845,7 +948,7 @@ function saveStreamLists(){const cur=stProfile(),name=$('#st-name').value.trim()
   const blur=cleanPatterns($('#st-blur').value.split('\n')),hide=cleanPatterns($('#st-hide').value.split('\n'));
   setStream({profiles:stream.profiles.map(p=>p.id===cur.id?{id:p.id,name,blur,hide}:p)});fillEditor();$('#st-note').textContent='saved';}
 function openSettings(){if(!stream.profiles.some(p=>p.id===stEditing))stEditing=stream.active[0]??stream.profiles[0].id;
-  renderStreamUi();fillEditor();$('#settings').classList.add('on');$('#s-mode').textContent='settings';bkOpen();}
+  renderStreamUi();fillEditor();fillAccount();$('#ac-note').textContent='';$('#settings').classList.add('on');$('#s-mode').textContent='settings';bkOpen();}
 function closeSettings(){$('#settings').classList.remove('on');$('#s-mode').textContent=viewer.classList.contains('on')?'image':'grid';}
 $('#st-blur-on').onchange=e=>setStream({enabled:e.target.checked});
 $('#st-hide-on').onchange=e=>setStream({hideEnabled:e.target.checked});
@@ -901,10 +1004,166 @@ $('#grid').addEventListener('click',hideTip,true);
 applyLayout();
 
 /* ---------- who is browsing ---------- */
-fetch('/auth/me').then(r=>r.ok?r.json():null).then(me=>{const w=$('#who');if(!me)return;
-  if(me.kind==='guest')w.innerHTML='guest · <a href="/login">sign in</a> · <a href="/login?signup=1">sign up</a>';
-  else if(me.kind==='session')w.innerHTML=`<b>${esc(me.name)}</b>${me.role!=='user'?' · '+esc(me.role):''} · <a href="/logout">sign out</a>`;
-  else w.innerHTML=`<b>${esc(me.name)}</b>`;   /* an access key, or the daemon without auth */}).catch(()=>{});
+/* who is asking, and what their account keeps: profile, favourites, votes */
+const ME={kind:'',name:'',user:null,approved:false,av:0,seenWas:0,fav:new Set(),up:new Set(),down:new Set(),
+  profile:{bio:'',blacklist:[],follows:[],follows_seen_ms:0,has_avatar:false}};
+/* what the grid lists: every post, the feed of followed searches, favourites, or a collection */
+const view={kind:'all',id:null,coll:null};
+const viewParams=()=>view.kind==='feed'?'&feed=true':view.kind==='favs'?'&favourites=true':view.kind==='coll'?'&collection='+view.id:'';
+async function send(method,path,body,raw){
+  const r=await fetch(path,{method,headers:body&&!raw?{'content-type':'application/json'}:undefined,body:raw?body:body?JSON.stringify(body):undefined});
+  const j=await r.json().catch(()=>null);
+  if(!r.ok)throw new Error(r.status===401?'sign in for this':(j&&j.error)||('error '+r.status));
+  return j;}
+const act=p=>p.catch(e=>{toast(e.message,1);});
+const browsing=()=>!viewer.classList.contains('on')&&!$('#post').classList.contains('on');
+const HEART='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z"/></svg>';
+const avatarOf=(id,has,name,size)=>has
+  ?`<img class="avatar" style="width:${size}px;height:${size}px" src="/api/users/${id}/avatar?v=${ME.av}" alt="">`
+  :`<span class="avatar ph" style="width:${size}px;height:${size}px;font-size:${Math.round(size*.45)}px">${esc((name||'?')[0].toUpperCase())}</span>`;
+function copyText(t){const box=()=>{const b=document.createElement('textarea');b.value=t;b.style.position='fixed';b.style.opacity='0';document.body.appendChild(b);b.select();
+    try{document.execCommand('copy')}catch(e){}b.remove();};
+  if(navigator.clipboard&&isSecureContext)navigator.clipboard.writeText(t).catch(box);else box();toast('copied');}
+async function loadMe(){
+  try{const a=await fetch('/auth/me').then(r=>r.ok?r.json():null);if(a){ME.kind=a.kind;ME.name=a.name||'';}}catch(e){}
+  try{const m=await fetch('/api/me').then(r=>r.ok?r.json():null);
+    if(m&&m.user){ME.user=m.user;ME.profile=m.profile;ME.fav=new Set(m.favourites);ME.up=new Set(m.up);ME.down=new Set(m.down);
+      ME.approved=!!m.approved;ME.seenWas=m.profile.follows_seen_ms||0;}}catch(e){}
+  renderWho();renderNav();}
+function renderWho(){const w=$('#who');
+  if(ME.kind==='guest')w.innerHTML='guest · <a href="/login">sign in</a> · <a href="/login?signup=1">sign up</a>';
+  else if(ME.user)w.innerHTML=`<a class="me" onclick="openUser(${ME.user.id})" title="your page">${avatarOf(ME.user.id,ME.profile.has_avatar,ME.user.name,18)}<b>${esc(ME.user.name)}</b></a>`+
+    `${ME.user.role!=='user'?' · '+esc(ME.user.role):''} · <a href="/logout">sign out</a>`;
+  else if(ME.name)w.innerHTML=`<b>${esc(ME.name)}</b>`;   /* an access key, or the daemon without auth */}
+
+/* the pages: home (the feed), every post, favourites, collections, one's own page */
+function renderNav(){const it=(k,label,on,n)=>`<a class="${on?'cur':''}" data-k="${k}">${label}${n?`<span class="n">${n}</span>`:''}</a>`;
+  $('#nav').innerHTML=(ME.user?it('feed','home',view.kind==='feed'):'')+it('all','posts',view.kind==='all')+
+    (ME.user?it('favs','favourites',view.kind==='favs',ME.fav.size):'')+it('colls','collections',view.kind==='coll')+(ME.user?it('me','my page'):'');}
+$('#nav').onclick=e=>{const a=e.target.closest('a');if(!a)return;const k=a.dataset.k;
+  if(k==='colls')openCollections();else if(k==='me')openUser(ME.user.id);else setView(k);};
+function setView(kind,coll){view.kind=kind;view.id=coll?coll.id:null;view.coll=coll||null;closePage();closePost();closeViewer();
+  $('#search').value='';renderNav();renderViewHead();doSearch();window.scrollTo(0,0);
+  /* the feed has been looked at: what is new now is not new next time */
+  if(kind==='feed')send('PATCH','/api/me/profile',{follows_seen_ms:Date.now()}).catch(()=>{});}
+function renderViewHead(){const h=$('#viewhead');let s='';
+  if(view.kind==='feed'){const n=ME.profile.follows.length;
+    s=`<h2>home</h2><p>${n?`New posts from the ${n} search${n===1?'':'es'} you follow.`
+      :'You follow nothing yet. Right-click a tag and choose <b>follow</b>, or list searches in <a onclick="openSettings()">settings</a>: their new posts gather here.'}</p>`;}
+  else if(view.kind==='favs')s='<h2>favourites</h2><p>The posts you marked with the heart.</p>';
+  else if(view.kind==='coll'&&view.coll){const c=view.coll,mine=ME.user&&c.owner===ME.user.id;
+    s=`<h2>${esc(c.name)}</h2><p>a collection by <a onclick="openUser(${c.owner})">${esc(c.owner_name)}</a> · ${c.public?'public':'private'}${c.description?' · '+esc(c.description):''}</p>`+
+      (mine?`<div class="vh-acts"><button class="b" onclick="editCollection()">rename</button><button class="b" onclick="toggleCollPublic()">${c.public?'make private':'make public'}</button>`+
+        `<button class="b" onclick="removeCollection()">delete</button></div>`:'');}
+  h.innerHTML=s;h.classList.toggle('hidden',!s);
+  $('#empty').textContent=view.kind==='feed'?'nothing from what you follow yet':view.kind==='favs'?'no favourites yet':view.kind==='coll'?'nothing in this collection':'no results';}
+
+/* favourites and votes */
+function favBtn(p){const b=document.createElement('button');b.className='fav'+(ME.fav.has(p.id)?' on':'');b.title='favourite';b.setAttribute('aria-label','favourite');
+  b.innerHTML=HEART;b.onclick=e=>{e.stopPropagation();toggleFav(p.id);};return b;}
+function toggleFav(id){const on=!ME.fav.has(id);act(send(on?'PUT':'DELETE',`/api/post/${id}/favourite`).then(()=>{on?ME.fav.add(id):ME.fav.delete(id);
+  $$(`.cell[data-id="${id}"] .fav`).forEach(b=>b.classList.toggle('on',on));renderNav();if(state.post&&state.post.id===id)renderPacts();}));}
+function vote(id,v){act(send('PUT',`/api/post/${id}/vote`,{vote:v}).then(r=>{ME.up.delete(id);ME.down.delete(id);if(v===1)ME.up.add(id);if(v===-1)ME.down.add(id);
+  if(state.post&&state.post.id===id){state.post.up=r.up;state.post.down=r.down;renderPacts();}}));}
+/* the post page's buttons: favourite, vote up and down, add to a collection */
+function renderPacts(){const p=state.post,el=$('#pacts');if(!p){el.innerHTML='';return;}
+  if(!ME.user){el.innerHTML=`<span class="pa-note">▲ ${p.up||0} · ▼ ${p.down||0}${ME.kind==='guest'?' · <a href="/login">sign in</a> to favourite, vote and collect':''}</span>`;return;}
+  const v=ME.up.has(p.id)?1:ME.down.has(p.id)?-1:0,wait=ME.approved?'':' disabled title="opens up once your account is approved"';
+  el.innerHTML=`<button class="b pa${ME.fav.has(p.id)?' on':''}" onclick="toggleFav(${p.id})" title="favourite" aria-label="favourite">${HEART}</button>`+
+    `<button class="b pa${v===1?' on':''}" onclick="vote(${p.id},${v===1?0:1})" title="vote up"${wait}>▲ ${p.up||0}</button>`+
+    `<button class="b pa${v===-1?' on':''}" onclick="vote(${p.id},${v===-1?0:-1})" title="vote down"${wait}>▼ ${p.down||0}</button>`+
+    `<button class="b pa" onclick="collMenu(event,${p.id})" title="add to a collection">+ collection</button>`;}
+
+/* a small menu at the pointer: {title}, {label, on, act}, or null for a line */
+function showMenu(x,y,items){const m=$('#ctx');m.innerHTML='';
+  for(const it of items){if(!it){const d=document.createElement('div');d.className='sep';m.appendChild(d);continue;}
+    if(it.title){const d=document.createElement('div');d.className='ttl';d.textContent=it.title;m.appendChild(d);continue;}
+    const b=document.createElement('button');b.textContent=(it.on?'✓ ':'')+it.label;b.onclick=()=>{hideMenu();it.act();};m.appendChild(b);}
+  m.classList.remove('hidden');const r=m.getBoundingClientRect();
+  m.style.left=clamp(x,6,innerWidth-r.width-6)+'px';m.style.top=clamp(y,6,innerHeight-r.height-6)+'px';}
+function hideMenu(){$('#ctx').classList.add('hidden');}
+addEventListener('mousedown',e=>{if(!$('#ctx').contains(e.target))hideMenu();});
+addEventListener('scroll',hideMenu,{passive:true});addEventListener('resize',hideMenu);
+/* right-click a tag: search with it, follow it, blacklist it, copy it */
+function tagMenu(e,t){if(!t)return;e.preventDefault();const k=t.toLowerCase(),go=a=>{closePost();closeViewer();sideTag(t,a);};
+  const items=[{title:t.replace(/_/g,' ')},{label:'search only this',act:()=>go('only')},{label:'add to the search',act:()=>go('add')},{label:'exclude from the search',act:()=>go('not')}];
+  if(ME.user)items.push(null,{label:ME.profile.follows.includes(k)?'unfollow':'follow',act:()=>toggleLine('follows',k)},
+    {label:ME.profile.blacklist.includes(k)?'take off my blacklist':'blacklist',act:()=>toggleLine('blacklist',k)});
+  items.push(null,{label:'copy tag',act:()=>copyText(t)});showMenu(e.clientX,e.clientY,items);}
+$('#stags').addEventListener('contextmenu',e=>{const li=e.target.closest('.stag');if(li)tagMenu(e,li.dataset.t);});
+$('#ptags').addEventListener('contextmenu',e=>{const el=e.target.closest('.tag');if(el)tagMenu(e,el.dataset.t);});
+function toggleLine(kind,t){const cur=ME.profile[kind],on=!cur.includes(t),next=on?[...cur,t]:cur.filter(x=>x!==t);
+  act(send('PATCH','/api/me/profile',{[kind]:next}).then(p=>{ME.profile=p;fillAccount();renderViewHead();
+    toast(kind==='follows'?(on?'following '+t:'unfollowed '+t):(on?t+' is on your blacklist':t+' is off your blacklist'));
+    if(browsing()&&(kind==='blacklist'||view.kind==='feed'))doSearch();}));}
+
+/* collections */
+let COLLS=null;
+async function myColls(){if(!COLLS)COLLS=(await send('GET','/api/collections?mine=true')).collections;return COLLS;}
+async function collMenu(e,id){const r=e.currentTarget.getBoundingClientRect();
+  try{const cs=await myColls();showMenu(r.left,r.bottom+4,[{title:'add to a collection'},
+    ...cs.map(c=>({label:c.name,on:c.files.includes(id),act:()=>collToggle(c,id)})),...(cs.length?[null]:[]),{label:'new collection…',act:()=>newCollection(id)}]);}
+  catch(err){toast(err.message,1);}}
+function collToggle(c,id){const has=c.files.includes(id);act(send('POST',`/api/collections/${c.id}/files`,has?{remove:[id]}:{add:[id]})
+  .then(n=>{c.files=n.files;toast(has?'taken out of '+c.name:'added to '+c.name);}));}
+function newCollection(id){const name=prompt('Name the new collection');if(!name||!name.trim())return;
+  act(send('POST','/api/collections',{name}).then(async c=>{COLLS=null;
+    if(id!=null){await send('POST',`/api/collections/${c.id}/files`,{add:[id]});toast('added to '+c.name);}else{toast('collection made');openCollections();}}));}
+function editCollection(){const c=view.coll,name=prompt('Collection name',c.name);if(name==null)return;
+  const description=prompt('A line about it (optional)',c.description||'');if(description==null)return;
+  act(send('PATCH','/api/collections/'+c.id,{name,description}).then(n=>{COLLS=null;view.coll=n;renderViewHead();}));}
+function toggleCollPublic(){const c=view.coll;act(send('PATCH','/api/collections/'+c.id,{public:!c.public}).then(n=>{view.coll=n;renderViewHead();}));}
+function removeCollection(){const c=view.coll;if(!confirm(`Delete the collection "${c.name}"? Its posts stay where they are.`))return;
+  act(send('DELETE','/api/collections/'+c.id).then(()=>{COLLS=null;setView('all');toast('collection deleted');}));}
+async function openColl(id){try{setView('coll',await send('GET','/api/collections/'+id));}catch(e){toast(e.message,1);}}
+function collCard(c,owner){const cv=c.cover&&!isHidden(c.cover.id)?`<img class="${isBlurred(c.cover.id)?'sblur':''}" src="${thumb(c.cover)}" alt="" loading="lazy">`:'';
+  return `<div class="coll" data-id="${c.id}" title="${esc(c.description||c.name)}"><div class="cv">${cv}</div><div class="cn">${esc(c.name)}</div>`+
+    `<div class="cm">${c.count} post${c.count===1?'':'s'}${c.public?'':' · private'}${owner?' · '+esc(c.owner_name):''}</div></div>`;}
+
+/* a page over the grid: the collections, or someone's page */
+function openPage(title,html){hideMenu();$('#page-title').textContent=title;$('#page-body').innerHTML=html;$('#page').classList.add('on');$('#page').scrollTop=0;$('#s-mode').textContent='page';}
+function closePage(){if(!$('#page').classList.contains('on'))return;$('#page').classList.remove('on');$('#s-mode').textContent=viewer.classList.contains('on')?'image':'grid';}
+$('#page-body').addEventListener('click',e=>{const c=e.target.closest('.coll');if(c)openColl(+c.dataset.id);});
+async function openCollections(){try{await streamReady('hide');const cs=(await send('GET','/api/collections')).collections,
+    mine=cs.filter(c=>ME.user&&c.owner===ME.user.id),others=cs.filter(c=>!(ME.user&&c.owner===ME.user.id));
+  openPage('collections',(ME.user?`<section class="card"><h3>yours</h3><p class="hint">Private until you make one public. Add posts from a post's page.</p>`+
+      `<div class="colls">${mine.map(c=>collCard(c)).join('')||'<span class="hint">none yet</span>'}</div><div class="set-actions"><button class="b" onclick="newCollection()">new collection</button></div></section>`:'')+
+    `<section class="card"><h3>${ME.user?'from others':'public collections'}</h3><div class="colls">${others.map(c=>collCard(c,true)).join('')||'<span class="hint">nothing public yet</span>'}</div></section>`);}
+  catch(e){toast(e.message,1);}}
+async function openUser(id){try{await streamReady('hide');const u=await send('GET','/api/users/'+id);
+  openPage(u.is_me?'my page':u.name,`<section class="card uhead">${avatarOf(u.id,u.has_avatar,u.name,84)}<div><h3>${esc(u.name)}</h3>`+
+      `<p class="hint">${esc(u.role)} · joined ${new Date(u.created_ms).toLocaleDateString()}</p><p class="ubio">${esc(u.bio)||'<span class="hint">nothing written yet</span>'}</p>`+
+      (u.is_me?'<div class="set-actions"><button class="b" onclick="closePage();openSettings()">edit profile</button><a class="b-link" href="/logout">sign out</a></div>':'')+`</div></section>`+
+    `<section class="card"><h3>collections</h3><div class="colls">${u.collections.map(c=>collCard(c)).join('')||'<span class="hint">none to show</span>'}</div>`+
+      (u.is_me?'<div class="set-actions"><button class="b" onclick="newCollection()">new collection</button></div>':'')+`</section>`+
+    (u.is_me?'<section class="card" id="req-card"></section>':''));
+  if(u.is_me)loadRequests();}catch(e){toast(e.message,1);}}
+/* asking for a subscription: someone who runs the library accepts or declines */
+async function loadRequests(){const el=$('#req-card');if(!el)return;let rs=[];try{rs=await send('GET','/api/requests');}catch(e){}
+  el.innerHTML=`<h3>subscription requests</h3><p class="hint">Ask for an artist, a tag or a search on some site to be followed, so its posts arrive here. Someone who runs this library accepts or declines.</p>`+
+    (ME.approved?`<div class="reqform"><input id="rq-site" maxlength="120" placeholder="site (e621, pixiv, …)" autocomplete="off"><input id="rq-query" maxlength="300" placeholder="artist, tag or search" autocomplete="off">`+
+      `<input id="rq-note" maxlength="500" placeholder="a note (optional)" autocomplete="off"><button class="b" onclick="sendRequest()">ask</button></div>`
+      :'<p class="hint">Your account is waiting for approval; asking opens up once it is.</p>')+
+    `<div class="reqs">${rs.map(r=>`<div class="req"><span class="rs ${r.status}">${r.status==='pending'?'waiting':r.status}</span><span class="rw"><b>${esc(r.query)}</b> on ${esc(r.site)}`+
+      `${r.reply?`<i>${esc(r.reply)}</i>`:''}</span><button class="b" onclick="dropRequest(${r.id})">${r.status==='pending'?'take back':'clear'}</button></div>`).join('')}</div>`;}
+function sendRequest(){act(send('POST','/api/requests',{site:$('#rq-site').value,query:$('#rq-query').value,note:$('#rq-note').value}).then(()=>{toast('asked');loadRequests();}));}
+function dropRequest(id){act(send('DELETE','/api/requests/'+id).then(loadRequests));}
+
+/* the settings page's account card */
+function fillAccount(){const c=$('#acct-card');c.classList.toggle('hidden',!ME.user);if(!ME.user)return;
+  $('#ac-avatar').innerHTML=avatarOf(ME.user.id,ME.profile.has_avatar,ME.user.name,72);$('#ac-avdel').style.display=ME.profile.has_avatar?'':'none';
+  $('#ac-bio').value=ME.profile.bio;$('#ac-black').value=ME.profile.blacklist.join('\n');$('#ac-follow').value=ME.profile.follows.join('\n');}
+function saveAccount(){const ls=id=>$(id).value.split('\n').map(x=>x.trim()).filter(Boolean),before=ME.profile.blacklist.join('\n');
+  act(send('PATCH','/api/me/profile',{bio:$('#ac-bio').value,blacklist:ls('#ac-black'),follows:ls('#ac-follow')}).then(p=>{ME.profile=p;fillAccount();
+    $('#ac-note').textContent='saved';renderViewHead();if(browsing()&&(before!==p.blacklist.join('\n')||view.kind==='feed'))doSearch();}));}
+$('#ac-file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
+  try{const bmp=await createImageBitmap(f),k=Math.min(1,256/Math.max(bmp.width,bmp.height)),cv=document.createElement('canvas');
+    cv.width=Math.max(1,Math.round(bmp.width*k));cv.height=Math.max(1,Math.round(bmp.height*k));cv.getContext('2d').drawImage(bmp,0,0,cv.width,cv.height);
+    const blob=await new Promise(ok=>cv.toBlob(ok,'image/png'));
+    await send('PUT','/api/me/avatar',blob,true);ME.profile.has_avatar=true;ME.av++;fillAccount();renderWho();toast('picture set');}
+  catch(err){toast('that picture could not be used: '+err.message,1);}};
+function removeAvatar(){act(send('DELETE','/api/me/avatar').then(()=>{ME.profile.has_avatar=false;ME.av++;fillAccount();renderWho();}));}
+function changePassword(){act(send('POST','/auth/password',{old:$('#ac-old').value,new:$('#ac-new').value}).then(()=>{$('#ac-old').value=$('#ac-new').value='';toast('password changed');}));}
 
 /* ---------- misc ---------- */
 function esc(s){return(s??'').toString().replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
@@ -1220,7 +1479,7 @@ function liveGrid(){clearTimeout(live.gridT);const wait=live.gridAt+3000-Date.no
   if(wait>0||state.loading||live.gridBusy){live.gridT=setTimeout(liveGrid,Math.max(wait,400));return;}
   live.gridAt=Date.now();live.gridBusy=true;liveGridNow().catch(()=>{}).finally(()=>{live.gridBusy=false;});}
 async function liveGridNow(){const q=state.q,loaded=Math.max(1,state.page),pages=Math.min(loaded,LIVE_PAGES),fresh=[];let end=false;
-  for(let p=0;p<pages;p++){const d=await api(`/api/post?query=${encodeURIComponent(q)}&page=${p}`);if(state.q!==q)return;
+  for(let p=0;p<pages;p++){const d=await api(`/api/post?query=${encodeURIComponent(q)}&page=${p}${viewParams()}`);if(state.q!==q)return;
     const got=d.posts||[];fresh.push(...got);
     if(p===0){state.total=d.total||0;$('#count').textContent=state.total.toLocaleString();$('#s-total').textContent=state.total.toLocaleString()+' posts';
       if(d.tags)renderSideTags(d.tags);live.sideAt=Date.now();}
@@ -1241,12 +1500,15 @@ async function liveGridNow(){const q=state.q,loaded=Math.max(1,state.page),pages
 /* the sidebar's tags and the totals, at most every few seconds while changes keep coming */
 function liveSide(){clearTimeout(live.sideT);const wait=live.sideAt+4000-Date.now();
   if(wait>0){live.sideT=setTimeout(liveSide,wait);return;}live.sideAt=Date.now();const q=state.q;
-  api(`/api/post?query=${encodeURIComponent(q)}&page=0`).then(d=>{if(state.q!==q)return;if(d.tags)renderSideTags(d.tags);
+  api(`/api/post?query=${encodeURIComponent(q)}&page=0${viewParams()}`).then(d=>{if(state.q!==q)return;if(d.tags)renderSideTags(d.tags);
     state.total=d.total||0;$('#count').textContent=state.total.toLocaleString();$('#s-total').textContent=state.total.toLocaleString()+' posts';}).catch(()=>{});}
 function clock(){$('#clock').textContent=new Date().toTimeString().slice(0,8);}
 renderStreamUi();refreshMatcher('blur');SM.blur.ready.then(applyBlur);
 buildThemes();applyTheme((()=>{try{return localStorage.getItem('booru.theme')||'terminal'}catch(e){return'terminal'}})());
 clock();setInterval(clock,1000);
-$('#search').value=decodeURIComponent(location.hash.slice(1));doSearch();
+/* signed in and following something: the home page is where one lands; a search in the address goes to that search */
+loadMe().finally(()=>{const h=decodeURIComponent(location.hash.slice(1));$('#search').value=h;
+  if(!h&&ME.user&&ME.profile.follows.length){view.kind='feed';renderNav();send('PATCH','/api/me/profile',{follows_seen_ms:Date.now()}).catch(()=>{});}
+  renderViewHead();doSearch();});
 liveConnect();
 </script>

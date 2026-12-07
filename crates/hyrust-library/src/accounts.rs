@@ -29,6 +29,8 @@ use crate::{Library, LibraryError, Result};
 
 const SETTINGS_KEY: &str = "accounts";
 pub const TOKEN_PREFIX: &str = "hys_";
+/// How many sign-ups may wait for approval at once.
+pub const MAX_WAITING_SIGNUPS: usize = 200;
 const DAY_MS: u64 = 86_400_000;
 /// How stale a session's last-seen time may get before a request updates
 /// it, so browsing does not write to the database on every request.
@@ -313,6 +315,10 @@ impl Library {
             None if settings.signup_invites => return Err(invalid("signing up here needs an invite code")),
             None => return Err(invalid("sign-up is closed")),
         };
+        // Unapproved accounts cannot pile up without end.
+        if role == Role::Unverified && self.store.read()?.users()?.iter().filter(|(_, u)| waiting(u)).count() >= MAX_WAITING_SIGNUPS {
+            return Err(invalid("too many sign-ups are waiting for approval already; try again later"));
+        }
         let rec = UserRecord {
             name,
             password_hash: Some(hash_password(password)?),

@@ -313,6 +313,22 @@ it, and `hyrust user ...` does on a stopped library (`hyrust user add NAME
 --role owner` makes the owner; an admin key holder can also claim
 ownership on the accounts page).
 
+Signed in, the booru is one's own: a home page of new posts from the
+tags and searches one follows, favourites, up and down votes, collections
+(private until made public), a tag blacklist, a page with an avatar and a
+few words, and requests for a subscription that whoever you let decide
+accepts or denies on the app's accounts page. Right-clicking a tag
+follows or blacklists it. An account still waiting for approval (the
+"unverified" role) can sign in and keep a profile and favourites, and
+gets the rest once approved.
+
+No other service is needed to host this: Hyrust keeps the accounts itself
+(passwords as Argon2id hashes, sessions as hashed random tokens). Wrong
+passwords make guessing wait (five from one place for one name, then
+thirty seconds doubling up to a quarter of an hour) and sign-ups are
+limited to ten an hour from one address. To put it on the internet, run
+it behind HTTPS (`--tls`, or a reverse proxy or tunnel that adds it).
+
 Accounts can come from another service instead: an OpenID Connect
 provider (Authentik, Keycloak, Authelia, Zitadel, Google...), a reverse
 proxy that has already signed people in (`Remote-User` / `Remote-Groups`
