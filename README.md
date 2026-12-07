@@ -7,6 +7,27 @@ ships robust and experimental features side by side.
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and the
 phased plan.
 
+## Screenshots
+
+The management app (`apps/web`): the archive, and a file opened in it.
+
+![The archive page of the Hyrust app: search, tag list and a grid of files](docs/screenshots/hyrust-archive.jpg)
+
+![A file opened in the Hyrust app](docs/screenshots/hyrust-viewer.jpg)
+
+The built-in booru: posts, a post's page, and another theme with ambient
+colour turned on.
+
+![The booru's posts page, signed in](docs/screenshots/booru-grid.jpg)
+
+![A post's page on the booru, with its tags](docs/screenshots/booru-post.jpg)
+
+![The booru in the mocha theme with ambient colour on](docs/screenshots/booru-ambient.jpg)
+
+The pictures in these screenshots are safe-rated posts from
+[e926.net](https://e926.net), used as sample content; each belongs to its
+artist, named on the post.
+
 ## Status
 
 Phase 1 complete. The library core works from the command line:

@@ -35,7 +35,8 @@
   :root{--top:50px}
   #top{position:sticky;top:0;z-index:80;height:var(--top);display:flex;align-items:center;gap:18px;padding:0 16px;
     background:color-mix(in srgb,var(--bg2) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--box-soft)}
-  body:has(#viewer.on) #top{display:none}
+  /* out of the way in the full-screen viewer, but back when a page is laid over the viewer (a post opened from it) */
+  body:has(#viewer.on):not(:has(#post.on,#settings.on,#page.on)) #top{display:none}
   .tbrand{color:var(--accent);font-weight:700;letter-spacing:.14em;font-size:14px;white-space:nowrap;cursor:pointer;user-select:none}
   .tbrand b{color:var(--fg)}
   #top .nav{display:flex;flex-wrap:nowrap;gap:4px;margin:0;min-width:0;overflow-x:auto;scrollbar-width:none} #top .nav::-webkit-scrollbar{display:none}
