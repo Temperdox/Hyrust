@@ -395,6 +395,8 @@
   .ssp-tags button.not{color:var(--g3)} .ssp-tags button:hover{border-color:var(--g3)} .ssp-tags button i{font-style:normal;opacity:.6}
   #ss-panel .sform{margin:0;background:rgba(6,8,12,.82)} #ss-panel .chk{margin:0 0 6px;color:var(--bg);font-size:12px}
   #ss-panel .chk span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* on the gradient a ticked box is white, so it stands apart from the dark empty ones */
+  #ss-panel .chk input:checked{background:#fff;border-color:#fff} #ss-panel .chk:hover input,#ss-panel .chk input:focus-visible{border-color:#fff}
   #ssp-places{max-height:170px;overflow:auto} #ssp-note{margin-top:10px;color:var(--bg);line-height:1.5} #ssp-note:empty{display:none}
   #ss.paused{cursor:zoom-in} #ss.paused.zoomed{cursor:grab} #ss.paused.drag{cursor:grabbing}
   #ss-keys{display:none;align-items:center;gap:16px;padding:8px 14px;border-radius:10px;background:linear-gradient(120deg,var(--accent),var(--g1));border:0;box-shadow:0 6px 22px rgba(0,0,0,.45);
