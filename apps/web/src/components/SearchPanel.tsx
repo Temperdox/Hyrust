@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { SortField } from "../api/bindings/SortField";
 import { useClient } from "../api/context";
 import type { PageSort, QueryState } from "../state/pages";
-import { GripIcon } from "./Icons";
+import { ChevronIcon, GripIcon } from "./Icons";
 import { namespaceClass } from "./tags";
 
 const SORTS: [PageSort, string][] = [
@@ -44,6 +44,8 @@ const SYSTEM_SUGGESTIONS = [
   "system:imported<7d",
 ];
 
+const COLLAPSED_KEY = "hyrust.search.collapsed";
+
 export default function SearchPanel({
   query,
   onChange,
@@ -73,6 +75,17 @@ export default function SearchPanel({
   };
   const [highlight, setHighlight] = useState(0);
   const [selectedTerm, setSelectedTerm] = useState<string | null>(null);
+  // Folded away, the panel is one line and the tag list below gets its
+  // room: on a short screen the list is otherwise a row or two. The choice
+  // is kept; with none made, a short window starts folded.
+  const [collapsed, setCollapsed] = useState(() => {
+    const kept = localStorage.getItem(COLLAPSED_KEY);
+    return kept === null ? window.innerHeight < 760 : kept === "1";
+  });
+  function fold(on: boolean) {
+    setCollapsed(on);
+    localStorage.setItem(COLLAPSED_KEY, on ? "1" : "0");
+  }
   const inputRef = useRef<HTMLInputElement>(null);
 
   const services = useQuery({ queryKey: ["services"], queryFn: () => client.services(), staleTime: 60_000 });
@@ -146,6 +159,23 @@ export default function SearchPanel({
 
   const [desc, asc] = ORDER_LABELS[query.sort];
 
+  if (collapsed) {
+    const n = query.terms.length;
+    return (
+      <div className="search-panel collapsed">
+        <button className="search-fold" onClick={() => fold(false)} aria-expanded={false} title="show the search and sort controls">
+          <span className="search-fold-name">search</span>
+          <span className="search-fold-sum">
+            {n === 0 ? (query.scope === "all" ? "everything" : `the ${query.scope}`) : `${n.toLocaleString()} ${n === 1 ? "predicate" : "predicates"}`}
+            {" · "}
+            {SORTS.find(([v]) => v === query.sort)?.[1] ?? query.sort}
+          </span>
+          <ChevronIcon />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="search-panel">
       <div className="row sort-row">
@@ -210,9 +240,14 @@ export default function SearchPanel({
       <div className="section">
         <div className="section-head">
           <span>search</span>
-          <button className="small" onClick={() => onOpenInNewPage(query)} title="open this search in a new page">
-            new page
-          </button>
+          <span className="section-head-actions">
+            <button className="small" onClick={() => onOpenInNewPage(query)} title="open this search in a new page">
+              new page
+            </button>
+            <button className="small search-fold-btn" onClick={() => fold(true)} aria-expanded={true} aria-label="hide the search and sort controls" title="hide the search and sort controls: more room for the tag list">
+              <ChevronIcon />
+            </button>
+          </span>
         </div>
         <ul className="listbox predicates" tabIndex={0} onKeyDown={onListKey}>
           {query.terms.map((t) => (
