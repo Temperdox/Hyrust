@@ -418,7 +418,14 @@
     radial-gradient(1100px 560px at 100% -8%,color-mix(in srgb,var(--accent) 13%,transparent),transparent 62%),
     radial-gradient(900px 520px at -6% 108%,color-mix(in srgb,var(--g3) 10%,transparent),transparent 60%),
     radial-gradient(700px 420px at 48% 118%,color-mix(in srgb,var(--g2) 7%,transparent),transparent 60%),
-    var(--ink);background-attachment:fixed}
+    color-mix(in srgb,var(--amb) var(--amb-s),var(--ink));background-attachment:fixed}
+  /* ambient colour (opt in): the average colour of the thumbnails on screen
+     lies under the theme's glow above and moves as the page is scrolled.
+     Registered, so the browser can fade from one colour to the next. */
+  @property --amb{syntax:'<color>';inherits:true;initial-value:#000}
+  @property --amb-s{syntax:'<percentage>';inherits:true;initial-value:0%}
+  html{transition:--amb 1.1s ease,--amb-s 1.1s ease}
+  @media(prefers-reduced-motion:reduce){html{transition:none}}
   /* the bar across the top */
   #top{background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 12%,var(--bg2)),color-mix(in srgb,var(--bg2) 92%,transparent) 38%,
     color-mix(in srgb,var(--g3) 9%,var(--bg2)));border-bottom:0}
@@ -665,6 +672,14 @@ dog</code><span>two lines: two searches; a post <b>any line</b> catches</span></
       </div>
     </section>
     <section class="card">
+      <h3>ambient colour</h3>
+      <p class="hint">Off unless you turn it on. The page behind the posts takes the average colour of the thumbnails on screen (white and black left out) and shifts as you scroll; the theme's own glow stays on top of it. Blurred posts are not counted. <b>It needs hardware acceleration in your browser and costs extra processing and battery</b>: leave it off on a slow device or if scrolling stutters. Kept in this browser.</p>
+      <div class="st-switches">
+        <label class="chk"><input type="checkbox" id="amb-on"> colour the background from the posts on screen</label>
+        <div class="slider">strength <input type="range" id="amb-strength" min="10" max="100"><b id="amb-strength-v"></b></div>
+      </div>
+    </section>
+    <section class="card">
       <h3>theme</h3>
       <p class="hint">Also on the footer's colour dots.</p>
       <div class="theme-list" id="theme-list"></div>
@@ -767,9 +782,38 @@ function renderSideTags(tags){const ul=$('#stags'),inq=new Set(queryToks());ul.i
 function sideTag(t,a){let toks=queryToks().filter(x=>x!==t&&x!=='-'+t);
   if(a==='only')toks=[t];else toks.push(a==='not'?'-'+t:t);
   $('#search').value=toks.join(' ');doSearch();window.scrollTo(0,0);}
+/* ---- ambient colour: opt in, kept in this browser ---- */
+const amb={on:false,strength:45,seen:new Set(),raf:0};
+try{const v=JSON.parse(localStorage.getItem('booru.ambient')||'null');if(v){amb.on=!!v.on;amb.strength=clamp(+v.strength||45,10,100);}}catch(e){}
+const ambCv=document.createElement('canvas');ambCv.width=ambCv.height=16;const ambCx=ambCv.getContext('2d',{willReadFrequently:true});
+/* a thumbnail's average colour, from a 16 by 16 copy of it, without the
+   pixels that are nearly white, nearly black or see-through; worked out
+   once per cell and kept on it */
+function ambSample(im,c){if(!amb.on||c.dataset.amb!==undefined||!im.naturalWidth)return;let v='';
+  try{ambCx.clearRect(0,0,16,16);ambCx.drawImage(im,0,0,16,16);const d=ambCx.getImageData(0,0,16,16).data;let r=0,g=0,b=0,n=0;
+    for(let i=0;i<d.length;i+=4){const x=d[i],y=d[i+1],z=d[i+2];if(d[i+3]<128)continue;
+      if(Math.max(x,y,z)<28||Math.min(x,y,z)>227)continue;r+=x;g+=y;b+=z;n++;}
+    if(n)v=Math.round(r/n)+','+Math.round(g/n)+','+Math.round(b/n);}catch(e){}
+  c.dataset.amb=v;ambIO.observe(c);}
+const ambIO=new IntersectionObserver(es=>{for(const e of es){if(e.isIntersecting)amb.seen.add(e.target);else amb.seen.delete(e.target);}ambQueue();});
+function ambQueue(){if(!amb.raf)amb.raf=requestAnimationFrame(ambApply);}
+/* the average of the cells on screen becomes the page's ground */
+function ambApply(){amb.raf=0;const st=document.documentElement.style;let r=0,g=0,b=0,n=0;
+  if(amb.on)for(const c of amb.seen){if(!c.isConnected){amb.seen.delete(c);ambIO.unobserve(c);continue;}
+    const v=c.dataset.amb;if(!v||c.classList.contains('sblur'))continue;const p=v.split(',');r+=+p[0];g+=+p[1];b+=+p[2];n++;}
+  if(!n){st.setProperty('--amb-s','0%');return;}   /* nothing to go by: the theme's own ground */
+  st.setProperty('--amb',`rgb(${Math.round(r/n)},${Math.round(g/n)},${Math.round(b/n)})`);st.setProperty('--amb-s',amb.strength+'%');}
+function setAmbient(patch){Object.assign(amb,patch);try{localStorage.setItem('booru.ambient',JSON.stringify({on:amb.on,strength:amb.strength}))}catch(e){}
+  if(amb.on)$$('#grid .cell').forEach(c=>{const im=c.querySelector('img');if(im&&im.complete)ambSample(im,c);});
+  renderAmbientUi();ambQueue();}
+function renderAmbientUi(){$('#amb-on').checked=amb.on;const s=$('#amb-strength');s.value=amb.strength;s.disabled=!amb.on;
+  s.style.setProperty('--p',(amb.strength-10)/90*100+'%');$('#amb-strength-v').textContent=amb.strength+'%';}
+$('#amb-on').onchange=e=>setAmbient({on:e.target.checked});$('#amb-strength').oninput=e=>setAmbient({strength:+e.target.value});
+renderAmbientUi();
+
 function appendCell(p){const i=state.posts.length; // index BEFORE push happens in caller order — recompute on click
   const c=document.createElement('div');c.className='cell'+(isBlurred(p.id)?' sblur':'');c.dataset.id=p.id;
-  const im=new Image();im.alt=postAlt(p);im.loading='lazy';im.onload=()=>im.classList.add('on');im.onerror=()=>c.remove();im.src=thumb(p);
+  const im=new Image();im.alt=postAlt(p);im.loading='lazy';im.onload=()=>{im.classList.add('on');ambSample(im,c);};im.onerror=()=>c.remove();im.src=thumb(p);
   c.appendChild(im);
   if(ME.user)c.appendChild(favBtn(p));
   if(view.kind==='feed'&&ME.seenWas&&Date.parse(p.posted)>ME.seenWas)c.classList.add('fresh');
@@ -1037,7 +1081,7 @@ const isBlurred=id=>caught('blur',id), isHidden=id=>caught('hide',id);
 function streamReady(kind){refreshMatcher(kind);return SM[kind].ready;}
 function blurMedia(postId){const id=postId??state.posts[state.idx]?.id,on=id!=null&&isBlurred(id);
   for(const el of postId!=null?[$('#pimg'),$('#pvid')]:[vimg,$('#vvid')])el.classList.toggle('sblur',on);}
-function applyBlur(){$$('.cell,.sthumb').forEach(c=>c.classList.toggle('sblur',isBlurred(+c.dataset.id)));
+function applyBlur(){$$('.cell,.sthumb').forEach(c=>c.classList.toggle('sblur',isBlurred(+c.dataset.id)));ambQueue();
   if(viewer.classList.contains('on'))blurMedia();if($('#post').classList.contains('on')&&state.postId!=null)blurMedia(state.postId);}
 function renderStreamUi(){const on=stream.enabled||stream.hideEnabled,pill=$('#spill');
   pill.classList.toggle('on',on);pill.textContent=on?'stream mode active':'stream mode';
