@@ -791,7 +791,14 @@ impl Fetcher {
             .map(|h| (h.name.clone(), h.value.clone()))
             .collect();
         all_headers.extend(headers.iter().cloned());
-        let with_params = add_params(url, &routing.params, &host);
+        // e621 takes an account as HTTP basic auth (its documented way), so
+        // its `login` and `api_key` travel in a header to the API host and
+        // never in an address, nor to the hosts that serve its files.
+        let (params, basic) = e621_account(&routing.params, &host);
+        if let Some(b) = basic {
+            all_headers.push(("Authorization".to_string(), b));
+        }
+        let with_params = add_params(url, &params, &host);
         let contexts = self.contexts_for(&host, contexts);
         // What a domain's parameters add (an API key, a login) goes out in
         // the request and nowhere else: logs and errors name the address
@@ -1190,6 +1197,27 @@ impl Fetcher {
 
 /// `url` with the domain's configured query parameters appended (an API
 /// key), unless the url already carries a parameter of that name.
+/// The parameters to add for `host`, and for e621 (and e926) an
+/// `Authorization` header made of the `login` and `api_key` parameters
+/// given for it, which are then left out of the address.
+fn e621_account(params: &[DomainParam], host: &str) -> (Vec<DomainParam>, Option<String>) {
+    let site = ["e621.net", "e926.net"].iter().any(|d| domain_matches(d, host));
+    if !site {
+        return (params.to_vec(), None);
+    }
+    let of = |name: &str| params.iter().find(|p| domain_matches(&p.domain, host) && p.name == name).map(|p| p.value.trim().to_string()).filter(|v| !v.is_empty());
+    let rest: Vec<DomainParam> = params.iter().filter(|p| !(domain_matches(&p.domain, host) && (p.name == "login" || p.name == "api_key"))).cloned().collect();
+    let api = host == "e621.net" || host == "e926.net";
+    let basic = match (of("login"), of("api_key")) {
+        (Some(login), Some(key)) if api => {
+            use base64::Engine;
+            Some(format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{login}:{key}"))))
+        }
+        _ => None,
+    };
+    (rest, basic)
+}
+
 fn add_params(url: &str, params: &[DomainParam], host: &str) -> String {
     let mine: Vec<&DomainParam> = params
         .iter()
@@ -1553,6 +1581,18 @@ mod tests {
         let out = add_params("https://api.rule34.xxx/index.php?user_id=1", &params, "api.rule34.xxx");
         assert_eq!(out, "https://api.rule34.xxx/index.php?user_id=1&api_key=k%26%3D");
         assert_eq!(add_params("https://example.com/a", &params, "example.com"), "https://example.com/a");
+        // e621's account goes in a header to the API host, never in an address
+        let acct = vec![
+            DomainParam { domain: "e621.net".into(), name: "login".into(), value: "me".into() },
+            DomainParam { domain: "e621.net".into(), name: "api_key".into(), value: "secret".into() },
+            DomainParam { domain: "e621.net".into(), name: "other".into(), value: "1".into() },
+        ];
+        let (rest, basic) = e621_account(&acct, "e621.net");
+        assert_eq!(basic.as_deref(), Some("Basic bWU6c2VjcmV0"));
+        assert_eq!(add_params("https://e621.net/posts.json?tags=a", &rest, "e621.net"), "https://e621.net/posts.json?tags=a&other=1");
+        let (rest, basic) = e621_account(&acct, "static1.e621.net");
+        assert!(basic.is_none() && rest.len() == 1, "files are public: no account goes to their host");
+        assert_eq!(e621_account(&params, "api.rule34.xxx").0.len(), 3, "other sites keep their parameters");
         // and an error about such a request names the address without them
         let e = NetError::Status { status: 403, url: out.clone() }.shown_as(&out, "https://api.rule34.xxx/index.php?user_id=1");
         assert!(!e.to_string().contains("k%26"), "{e}");
