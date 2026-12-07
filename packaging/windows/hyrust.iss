@@ -28,6 +28,8 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+; the installer's own icon: the app's logo, the one hyrust-desktop.exe carries
+SetupIconFile=hyrust.ico
 UninstallDisplayIcon={app}\hyrust-desktop.exe
 CloseApplications=yes
 
