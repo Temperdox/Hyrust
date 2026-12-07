@@ -359,6 +359,13 @@ the ones the account favourited or voted up, and least looked at, first
 (a shuffle for a guest, or with nothing liked yet). The booru keeps which
 posts an account has opened for this, up to "three times or more".
 
+The slideshow page takes tags (with `-tag` to leave pictures out), the
+places to draw from (home, posts, favourites, any collections), and how
+long pictures stay and fade. Under "frequency" a tag can be made to come
+up more or less often (high, medium, low, rare). The show covers the
+screen; the stop button comes back when the mouse moves, the arrow keys
+skip forward and back, and Escape stops it.
+
 A Hyrust that takes no sign-in (`--no-auth`) has no accounts, but its one
 person keeps the same things on the booru: a picture, a name of their
 choosing (set in the booru's settings), favourites, votes, collections,

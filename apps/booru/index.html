@@ -358,6 +358,28 @@
     border:1px solid var(--box);border-radius:999px;padding:5px 12px 5px 7px;cursor:pointer}
   .theme-btn:hover,.theme-btn.cur{border-color:var(--accent);color:var(--accent)}
   .theme-btn i{width:36px;height:12px;border-radius:6px;display:inline-block}
+  /* ---------- slideshow ---------- */
+  .ss-locs{display:flex;flex-wrap:wrap;gap:6px 22px;margin-top:12px} .ss-locs .chk{margin:0}
+  .ss-sub{margin:16px 0 8px;font-size:12px;font-weight:700;color:var(--dim);text-transform:lowercase}
+  .ss-colls{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px 18px;max-height:210px;overflow:auto}
+  .ss-colls .chk{margin:0;min-width:0} .ss-colls .chk span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .ss-colls .chk i{font-style:normal;color:var(--dim);font-size:11px;flex:none}
+  .ss-frow{display:flex;align-items:stretch;gap:8px;margin-bottom:8px} .ss-frow .sform{flex:1;min-width:0;margin:0} .ss-frow .seg{flex:none}
+  .ss-frow .seg button{padding:5px 11px} .ss-frow button.b{padding:0 9px} .ss-frow button.b svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  .ss-time .slider{margin-top:12px} .ss-time .slider span{flex:none;width:118px} .ss-time .slider b{min-width:52px} .ss-time .chk{margin:14px 0 0}
+  #ss-go{position:fixed;right:22px;bottom:52px;z-index:201;display:none;padding:11px 20px;font-size:13px;border-radius:10px;
+    color:var(--bg);border-color:transparent;background:linear-gradient(120deg,var(--accent),var(--g1));box-shadow:0 6px 22px rgba(0,0,0,.45);
+    opacity:1;transition:opacity .15s ease,transform .06s}
+  #ss-go:hover{color:var(--bg);border-color:transparent;background:linear-gradient(120deg,var(--accent),var(--g1));filter:brightness(1.12)}
+  #ss-go.show{display:inline-flex} #ss-go:disabled{opacity:.6;cursor:default}
+  #ss-go.run{color:var(--fg);background:rgba(12,14,20,.72);border-color:rgba(255,255,255,.22);backdrop-filter:blur(6px)}
+  #ss-go.run:hover{background:rgba(30,34,46,.85);filter:none}
+  #ss-go.gone{opacity:0;pointer-events:none;transition:opacity 1.2s ease}
+  #ss{position:fixed;inset:0;z-index:200;background:#000;opacity:0;visibility:hidden;transition:opacity .9s ease,visibility 0s linear .9s;overflow:hidden}
+  #ss.on{opacity:1;visibility:visible;transition:opacity .9s ease}
+  #ss.idle{cursor:none}
+  #ss .ss-el{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0}
+  #ss.fill .ss-el{object-fit:cover}
+  #ss-note{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#9aa3b5;font-size:13px}
   #toast{position:fixed;bottom:34px;left:50%;transform:translateX(-50%);z-index:99;padding:9px 16px;border-radius:7px;
     font-size:12px;background:var(--bg2);border:1px solid var(--box);opacity:0;transition:opacity .3s}
   #toast.top{top:24px;bottom:auto}
@@ -870,6 +892,8 @@ dog</code><span>two lines: two searches; a post <b>any line</b> catches</span></
     <div id="page-body"></div>
   </div>
 </div>
+<div id="ss" aria-hidden="true"><div id="ss-note"></div></div>
+<button id="ss-go" class="b" onclick="ssToggle()">start slideshow</button>
 <div id="ctx" class="ctx hidden"></div>
 <div id="hovtip" class="hidden"></div>
 <div id="toast"></div>
@@ -1527,9 +1551,10 @@ function renderNav(){const it=(k,label,on,n)=>`<a class="${on?'cur':''}" data-k=
   /* a page over the grid (the collections, someone's page) is where the reader is: it, not the grid under it, is the current one */
   const pg=$('#page').classList.contains('on')?PAGE.kind:'',g=k=>!pg&&view.kind===k;
   $('#nav').innerHTML=(ME.user?it('feed','home',g('feed')):'')+it('all','posts',g('all'))+
-    (ME.user?it('favs','favourites',g('favs'),ME.fav.size):'')+it('colls','collections',pg==='colls'||g('coll'));}
+    (ME.user?it('favs','favourites',g('favs'),ME.fav.size):'')+it('colls','collections',pg==='colls'||g('coll'))+it('slideshow','slideshow',pg==='slideshow');
+  $('#ss-go').classList.toggle('show',pg==='slideshow'||SS.on);}
 $('#nav').onclick=e=>{const a=e.target.closest('a');if(!a)return;const k=a.dataset.k;
-  if(k==='colls')openCollections();else if(k==='me')openUser(ME.user.id);else setView(k);};
+  if(k==='colls')openCollections();else if(k==='slideshow')openSlideshow();else if(k==='me')openUser(ME.user.id);else setView(k);};
 function setView(kind,coll){view.kind=kind;view.id=coll?coll.id:null;view.coll=coll||null;closeSettings();closePage();closePost();closeViewer();
   $('#search').value='';renderNav();renderViewHead();doSearch();window.scrollTo(0,0);
   /* the feed has been looked at: what is new now is not new next time */
@@ -1833,7 +1858,7 @@ function attachAC(inp,single){if(single)inp.dataset.single='1';
     }
   },{capture:true});}
 addEventListener('scroll',()=>{if(!$('#ac').classList.contains('hidden'))renderAC();},{passive:true});
-for(const el of [$('#side'),$('#post'),$('#settings')])el.addEventListener('scroll',()=>{if(!$('#ac').classList.contains('hidden'))renderAC();},{passive:true});
+for(const el of [$('#side'),$('#post'),$('#settings'),$('#page')])el.addEventListener('scroll',()=>{if(!$('#ac').classList.contains('hidden'))renderAC();},{passive:true});
 /* ---------- search builder ----------
    Blockly (vendored under /vendor/, loaded the first time the settings open) with Scratch's look (the
    zelos renderer): tag pieces are pills, "all of", "any of" and "not" hexagons. The groups take
@@ -2137,6 +2162,120 @@ function liveSide(){clearTimeout(live.sideT);const wait=live.sideAt+4000-Date.no
   if(wait>0){live.sideT=setTimeout(liveSide,wait);return;}live.sideAt=Date.now();const q=state.q;
   api(`/api/post?query=${encodeURIComponent(q)}&page=0${viewParams()}`).then(d=>{if(state.q!==q)return;if(d.tags)renderSideTags(d.tags);
     state.total=d.total||0;$('#count').textContent=state.total.toLocaleString();$('#s-total').textContent=state.total.toLocaleString()+' posts';}).catch(()=>{});}
+/* ---------- slideshow ----------
+   A page of its own: the tags (with -tag to leave pictures out), the places to draw from (home, posts,
+   favourites, collections), how often pictures with some tag come up, and the timing. The show draws at
+   random: each place is asked once per frequency line how many pictures it has, a line is chosen by
+   weight times count, then a random page of it and a picture on that page, so a large library is never
+   read whole. Kept in this browser. */
+const SS_W={high:4,medium:1,low:.3,rare:.06};
+const SS_DEF={q:'',locs:['all'],freq:[],interval:8,fadeOut:1.5,fadeIn:1.5,moving:true,fill:false};
+let ss=(()=>{try{return Object.assign({},SS_DEF,JSON.parse(localStorage.getItem('booru.slideshow')||'{}'));}catch(e){return Object.assign({},SS_DEF);}})();
+const SS={on:false,sources:[],hist:[],at:-1,shown:new Set(),timer:null,btnT:null,gen:0,ahead:null,lock:null,mx:-1,my:-1};
+function ssSave(){try{localStorage.setItem('booru.slideshow',JSON.stringify(ss));}catch(e){}}
+const ssSecs=v=>(+v).toFixed(v%1?1:0)+' s';
+function ssFreqRow(f,i){return `<div class="ss-frow" data-i="${i}"><div class="sform"><input class="ss-ftag" value="${esc(f.tag)}" placeholder="a tag" autocomplete="off" spellcheck="false" aria-label="tag"></div>`+
+  `<div class="seg" role="group" aria-label="how often">${Object.keys(SS_W).map(w=>`<button data-w="${w}" class="${f.w===w?'cur':''}">${w}</button>`).join('')}</div>`+
+  `<button class="b" data-do="drop" title="take this line away" aria-label="remove">${TRASH}</button></div>`;}
+function ssDrawFreq(){const el=$('#ss-freq');if(!el)return;el.innerHTML=ss.freq.map(ssFreqRow).join('');el.querySelectorAll('.ss-ftag').forEach(i=>attachAC(i,true));}
+async function openSlideshow(){closeSettings();PAGE.again=openSlideshow;let cs=[];
+  try{cs=(await send('GET','/api/collections')).collections;}catch(e){}
+  const places=[...(ME.user?[['feed','home']]:[]),['all','posts'],...(ME.user?[['favs','favourites']]:[])];
+  /* a place that is gone (a deleted collection, signed out since) is not asked for */
+  const there=new Set([...places.map(p=>p[0]),...cs.map(c=>'c'+c.id)]);ss.locs=ss.locs.filter(l=>there.has(l));
+  const chk=(k,label,n)=>`<label class="chk"><input type="checkbox" data-loc="${k}"${ss.locs.includes(k)?' checked':''}><span>${label}</span>${n!=null?`<i>${n}</i>`:''}</label>`;
+  const slider=(k,label,min,max,step)=>`<div class="slider"><span>${label}</span><input type="range" data-k="${k}" min="${min}" max="${max}" step="${step}" value="${ss[k]}" aria-label="${label}"><b></b></div>`;
+  openPage('slideshow',
+    `<section class="card"><h3>what to show</h3><p class="hint">Tags every picture must have. Put <b>-</b> in front of a tag to leave its pictures out. Empty shows everything in the places ticked below.</p>`+
+      `<div class="sform"><input id="ss-q" value="${esc(ss.q)}" placeholder="tags, and -tags to leave out" autocomplete="off" spellcheck="false" aria-label="tags"></div>`+
+      `<div class="ss-locs" id="ss-locs">${places.map(p=>chk(p[0],p[1])).join('')}</div>`+
+      `<div class="ss-sub">collections</div><div class="ss-colls" id="ss-colls">${cs.map(c=>chk('c'+c.id,esc(c.name),c.count)).join('')||'<span class="hint">no collections yet</span>'}</div></section>`+
+    `<section class="card"><h3>frequency</h3><p class="hint">How often pictures with a tag come up, against the rest: <b>high</b> shows them more, <b>low</b> less, <b>rare</b> once in a long while. A picture goes by the first line it matches; everything else counts as medium.</p>`+
+      `<div id="ss-freq"></div><button class="b" id="ss-fadd">+ add a tag</button></section>`+
+    `<section class="card ss-time"><h3>timing</h3><p class="hint">How long each picture stays, and how it leaves and arrives. Skipping with the arrow keys fades in half the time.</p>`+
+      slider('interval','cycle interval',2,120,1)+slider('fadeOut','fade out',0,10,.1)+slider('fadeIn','fade in',0,10,.1)+
+      `<label class="chk"><input type="checkbox" data-b="moving"${ss.moving?' checked':''}> videos and animations too (videos play without sound)</label>`+
+      `<label class="chk"><input type="checkbox" data-b="fill"${ss.fill?' checked':''}> fill the screen (the edges of a picture may be cut)</label></section>`,'slideshow');
+  ssDrawFreq();attachAC($('#ss-q'));
+  const body=$('#page-body'),fillOf=i=>{i.style.setProperty('--p',(i.value-i.min)/(i.max-i.min)*100+'%');i.nextElementSibling.textContent=ssSecs(i.value);};
+  body.querySelectorAll('.ss-time input[type=range]').forEach(i=>{fillOf(i);i.oninput=()=>{ss[i.dataset.k]=+i.value;fillOf(i);ssSave();};});
+  body.querySelectorAll('input[data-b]').forEach(i=>i.onchange=()=>{ss[i.dataset.b]=i.checked;ssSave();});
+  body.querySelectorAll('input[data-loc]').forEach(i=>i.onchange=()=>{ss.locs=[...body.querySelectorAll('input[data-loc]:checked')].map(x=>x.dataset.loc);ssSave();});
+  $('#ss-q').oninput=$('#ss-q').onblur=()=>{ss.q=$('#ss-q').value.trim();ssSave();};
+  $('#ss-fadd').onclick=()=>{ss.freq.push({tag:'',w:'high'});ssSave();ssDrawFreq();const all=$('#ss-freq').querySelectorAll('.ss-ftag');all[all.length-1].focus();};
+  $('#ss-freq').onclick=e=>{const r=e.target.closest('.ss-frow');if(!r)return;const i=+r.dataset.i,w=e.target.closest('button[data-w]');
+    if(w){ss.freq[i].w=w.dataset.w;ssSave();r.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('cur',b===w));}
+    else if(e.target.closest('button[data-do]')){ss.freq.splice(i,1);ssSave();ssDrawFreq();}};
+  /* typed, or picked from the list (which tells with an input event of its own) */
+  const tagIn=e=>{const r=e.target.closest&&e.target.closest('.ss-frow');if(r&&e.target.classList.contains('ss-ftag')){ss.freq[+r.dataset.i].tag=e.target.value.trim();ssSave();}};
+  $('#ss-freq').addEventListener('input',tagIn);$('#ss-freq').addEventListener('focusout',tagIn);}
+const ssLocParam=l=>l==='feed'?'&feed=true':l==='favs'?'&favourites=true':l[0]==='c'?'&collection='+l.slice(1):'';
+const ssGet=(s,pg)=>api(`/api/post?query=${encodeURIComponent(s.q)}&page=${pg}${s.param}`);
+function ssToggle(){SS.on?ssStop():ssStart();}
+async function ssStart(){const btn=$('#ss-go');if(btn.disabled)return;
+  if($('#ss-q')){ss.q=$('#ss-q').value.trim();ssSave();}
+  if(!ss.locs.length){toast('tick at least one place to show pictures from',1);return;}
+  btn.disabled=true;btn.textContent='gathering…';
+  try{await Promise.all([streamReady('hide'),streamReady('blur')]);
+    /* one search per frequency line, each without the tags of the lines before it, and one for the rest:
+       no picture is in two of them, so a line's weight is exactly its pictures' */
+    const tags=[];for(const f of ss.freq){const t=f.tag.trim().replace(/^-+/,'').replace(/\s+/g,'_');if(t&&!tags.some(x=>x.t===t))tags.push({t,w:SS_W[f.w]||1});}
+    const lines=tags.map((x,i)=>({q:[ss.q,x.t,...tags.slice(0,i).map(y=>'-'+y.t)].filter(Boolean).join(' '),w:x.w}));
+    lines.push({q:[ss.q,...tags.map(y=>'-'+y.t)].filter(Boolean).join(' '),w:1});
+    const srcs=[];for(const l of ss.locs)for(const ln of lines)srcs.push({q:ln.q,w:ln.w,param:ssLocParam(l),total:0,pages:{}});
+    await Promise.all(srcs.map(async s=>{const d=await ssGet(s,0);s.total=d.total||0;s.pages[0]=d.posts||[];}));
+    SS.sources=srcs.filter(s=>s.total>0);
+    if(!SS.sources.length){toast('nothing to show: no picture in those places has those tags',1);return;}
+  }catch(e){toast('could not start: '+e.message,1);return;}
+  finally{btn.disabled=false;btn.textContent='start slideshow';}
+  SS.on=true;SS.hist=[];SS.at=-1;SS.shown=new Set();SS.ahead=null;SS.gen++;
+  const el=$('#ss');el.querySelectorAll('.ss-el').forEach(x=>x.remove());el.classList.toggle('fill',!!ss.fill);el.classList.add('on');$('#ss-note').textContent='';
+  btn.textContent='stop slideshow';btn.classList.add('run','show');document.body.style.overflow='hidden';closeAC();if(document.activeElement)document.activeElement.blur();
+  try{SS.lock=await navigator.wakeLock.request('screen');}catch(e){}   /* the screen stays awake where the browser allows */
+  ssWake();ssNext(false);}
+function ssStop(){if(!SS.on)return;SS.on=false;SS.gen++;clearTimeout(SS.timer);clearTimeout(SS.btnT);SS.ahead=null;
+  const el=$('#ss'),btn=$('#ss-go');el.classList.remove('on','idle');setTimeout(()=>{if(!SS.on)el.querySelectorAll('.ss-el').forEach(x=>{if(x.pause)x.pause();x.remove();});},950);
+  btn.textContent='start slideshow';btn.classList.remove('run','gone');document.body.style.overflow='';renderNav();
+  if(SS.lock){SS.lock.release().catch(()=>{});SS.lock=null;}}
+/* the stop button: there at once on a move of the mouse, gone again half a cycle later */
+function ssWake(){const btn=$('#ss-go');btn.classList.remove('gone');$('#ss').classList.remove('idle');clearTimeout(SS.btnT);
+  SS.btnT=setTimeout(()=>{if(SS.on){btn.classList.add('gone');$('#ss').classList.add('idle');}},Math.max(600,ss.interval*500));}
+addEventListener('mousemove',e=>{if(!SS.on)return;if(e.clientX===SS.mx&&e.clientY===SS.my)return;SS.mx=e.clientX;SS.my=e.clientY;ssWake();},{passive:true});
+for(const ev of ['touchstart','mousedown'])addEventListener(ev,()=>{if(SS.on)ssWake();},{passive:true});
+/* a picture not shown yet this round, by weight; when every try lands on shown ones the round starts over */
+async function ssPick(again){for(let n=0;n<14;n++){
+    const tot=SS.sources.reduce((a,s)=>a+s.w*s.total,0);let r=Math.random()*tot;const s=SS.sources.find(x=>(r-=x.w*x.total)<0)||SS.sources[0];
+    const pg=Math.floor(Math.random()*Math.ceil(s.total/PAGESIZE));
+    if(!s.pages[pg])s.pages[pg]=(await ssGet(s,pg)).posts||[];
+    const ps=s.pages[pg].filter(p=>!isHidden(p.id)&&(ss.moving||!isMoving(p))&&!SS.shown.has(p.id));
+    if(ps.length)return ps[Math.floor(Math.random()*ps.length)];}
+  if(!again&&SS.shown.size){SS.shown.clear();return ssPick(true);}
+  return null;}
+/* the picture or video, loaded and ready to fade in; null when it will not load */
+function ssLoad(p){return new Promise(done=>{const vid=isVid(p),el=document.createElement(vid?'video':'img');el.className='ss-el'+(isBlurred(p.id)?' sblur':'');
+  const t=setTimeout(()=>done(null),20000),ok=()=>{clearTimeout(t);done(el);},bad=()=>{clearTimeout(t);done(null);};
+  if(vid){el.muted=true;el.loop=true;el.playsInline=true;el.preload='auto';el.onloadeddata=ok;el.onerror=bad;}else{el.alt='';el.onload=ok;el.onerror=bad;}
+  el.src=full(p);});}
+function ssAhead(){const gen=SS.gen;SS.ahead=(async()=>{for(let n=0;n<4;n++){const p=await ssPick();if(!p||gen!==SS.gen)return null;const el=await ssLoad(p);if(el)return{p,el};SS.shown.add(p.id);}return null;})().catch(()=>null);}
+/* what is on the screen fades out, then the new one fades in; a skip by hand takes half the time */
+function ssShow(el,manual){const gen=++SS.gen,k=manual?.5:1,out=ss.fadeOut*1000*k,inn=ss.fadeIn*1000*k,stage=$('#ss');
+  const old=[...stage.querySelectorAll('.ss-el')];
+  for(const o of old){o.style.transition=`opacity ${out}ms ease`;o.style.opacity='0';setTimeout(()=>{if(o.pause)o.pause();o.remove();},out+60);}
+  stage.appendChild(el);if(el.play)el.play().catch(()=>{});
+  setTimeout(()=>{if(gen!==SS.gen)return;el.style.transition=`opacity ${inn}ms ease`;void el.offsetWidth;el.style.opacity='1';},old.length?out:0);
+  clearTimeout(SS.timer);SS.timer=setTimeout(()=>ssNext(false),(old.length?out:0)+inn+ss.interval*1000);ssAhead();}
+async function ssNext(manual){if(!SS.on)return;const gen=SS.gen;clearTimeout(SS.timer);
+  if(SS.at<SS.hist.length-1){const p=SS.hist[SS.at+1],el=await ssLoad(p);if(gen!==SS.gen)return;SS.at++;if(el)ssShow(el,manual);else ssNext(manual);return;}
+  if(!SS.ahead)ssAhead();const got=await SS.ahead;if(gen!==SS.gen||!SS.on)return;
+  /* nothing could be drawn or loaded: say so when the screen is empty, and try again a cycle later */
+  if(!got){if(!$('#ss').querySelector('.ss-el'))$('#ss-note').textContent='nothing here can be shown';SS.ahead=null;SS.timer=setTimeout(()=>ssNext(false),ss.interval*1000);return;}
+  $('#ss-note').textContent='';
+  SS.hist.push(got.p);if(SS.hist.length>400){SS.hist.shift();}SS.at=SS.hist.length-1;SS.shown.add(got.p.id);ssShow(got.el,manual);}
+async function ssPrev(){if(!SS.on||SS.at<=0)return;const gen=SS.gen;clearTimeout(SS.timer);const p=SS.hist[SS.at-1],el=await ssLoad(p);if(gen!==SS.gen)return;
+  SS.at--;if(el)ssShow(el,true);else ssPrev();}
+/* the arrows skip, Escape stops; nothing under the show hears a key meant for it */
+addEventListener('keydown',e=>{if(!SS.on)return;const k=e.key;if(k!=='ArrowRight'&&k!=='ArrowLeft'&&k!=='Escape')return;
+  e.preventDefault();e.stopImmediatePropagation();if(k==='ArrowRight')ssNext(true);else if(k==='ArrowLeft')ssPrev();else ssStop();},true);
 renderStreamUi();refreshMatcher('blur');SM.blur.ready.then(applyBlur);
 buildThemes();applyTheme((()=>{try{return localStorage.getItem('booru.theme')||'terminal'}catch(e){return'terminal'}})());
 /* signed in and following something: the home page is where one lands; a search in the address goes to that search */
