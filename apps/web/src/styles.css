@@ -802,7 +802,7 @@ body,
 .search-panel {
   display: grid;
   gap: 10px;
-  padding: 14px 0 4px;
+  padding: 0 0 14px;
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -833,11 +833,13 @@ body,
 
 .search-panel .section {
   box-shadow: none;
+  /* the search leads the panel; the line is under it, over the sort */
   border: none;
-  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
   border-radius: 0;
   background: none;
-  margin-top: 4px;
+  padding-bottom: 4px;
+  margin-bottom: 4px;
 }
 
 .predicates {
@@ -5915,46 +5917,22 @@ button.stream-profile-name {
 }
 
 .search-panel.collapsed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 8px;
+}
+
+.search-panel.collapsed .entry {
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 0;
 }
 
-.search-fold {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 12px 16px;
-  border: none;
-  border-radius: var(--radius);
-  background: none;
-  box-shadow: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.search-fold-name {
-  font-weight: 700;
-  font-size: 14px;
-}
-
-.search-fold-sum {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--muted);
-  font-size: 12.5px;
-}
-
-.search-fold svg {
+.search-panel.collapsed .search-fold-btn {
   flex: none;
-  transform: rotate(90deg);
-  color: var(--muted);
 }
 
-.search-fold:hover svg {
-  color: inherit;
+.search-panel.collapsed .search-fold-btn svg {
+  transform: rotate(90deg);
 }

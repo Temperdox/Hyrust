@@ -159,17 +159,47 @@ export default function SearchPanel({
 
   const [desc, asc] = ORDER_LABELS[query.sort];
 
+  // What the folded panel's input says while empty: what is being searched,
+  // since the list of predicates is not on screen.
+  const n = query.terms.length;
+  const foldedHint =
+    n === 0
+      ? `search tags: ${query.scope === "all" ? "everything" : `the ${query.scope}`}`
+      : `add a tag: ${n.toLocaleString()} ${n === 1 ? "predicate" : "predicates"} (backspace removes the last)`;
+  // The tag input with its floating suggestions: the whole of the folded
+  // panel, and the foot of the open one.
+  const entry = (
+    <div className="entry">
+      <input
+        ref={inputRef}
+        value={input}
+        placeholder={collapsed ? foldedHint : "type a tag, -tag, namespace:*, or system:…"}
+        onChange={(e) => setInput(e.target.value)}
+        onKeyDown={onInputKey}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setTimeout(() => setFocused(false), 150)}
+      />
+      {focused && anchor && hits.length > 0 && (
+        <ul className="suggestions floating" style={{ left: anchor.left, top: anchor.top, width: anchor.width }}>
+          {hits.map((h, i) => (
+            <li key={h.tag} className={(i === highlight ? "active " : "") + namespaceClass(h.tag)} onMouseDown={() => add((negative ? "-" : "") + h.tag)}>
+              <span className={"tag" + (negative ? " neg" : "")}>
+                {negative ? "-" : ""}
+                {h.tag}
+              </span>
+              {h.count !== null && <span className="count">({h.count.toLocaleString()})</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+
   if (collapsed) {
-    const n = query.terms.length;
     return (
       <div className="search-panel collapsed">
-        <button className="search-fold" onClick={() => fold(false)} aria-expanded={false} title="show the search and sort controls">
-          <span className="search-fold-name">search</span>
-          <span className="search-fold-sum">
-            {n === 0 ? (query.scope === "all" ? "everything" : `the ${query.scope}`) : `${n.toLocaleString()} ${n === 1 ? "predicate" : "predicates"}`}
-            {" · "}
-            {SORTS.find(([v]) => v === query.sort)?.[1] ?? query.sort}
-          </span>
+        {entry}
+        <button className="small search-fold-btn" onClick={() => fold(false)} aria-expanded={false} aria-label="show the search and sort controls" title="show the search and sort controls">
           <ChevronIcon />
         </button>
       </div>
@@ -178,6 +208,45 @@ export default function SearchPanel({
 
   return (
     <div className="search-panel">
+      <div className="section">
+        <div className="section-head">
+          <span>search</span>
+          <span className="section-head-actions">
+            <button className="small" onClick={() => onOpenInNewPage(query)} title="open this search in a new page">
+              new page
+            </button>
+            <button className="small search-fold-btn" onClick={() => fold(true)} aria-expanded={true} aria-label="hide the search and sort controls" title="hide the search and sort controls: more room for the tag list">
+              <ChevronIcon />
+            </button>
+          </span>
+        </div>
+        <ul className="listbox predicates" tabIndex={0} onKeyDown={onListKey}>
+          {query.terms.map((t) => (
+            <li
+              key={t}
+              className={
+                (t.startsWith("system:") ? "ns ns-system" : namespaceClass(t.replace(/^-/, ""))) +
+                (t.startsWith("-") ? " negative" : "") +
+                (selectedTerm === t ? " selected" : "")
+              }
+              onClick={() => setSelectedTerm(t)}
+              onDoubleClick={() => remove(t)}
+              title="double-click or Delete to remove"
+            >
+              <span className="tag">{t}</span>
+              <button className="x" onClick={() => remove(t)} aria-label={`remove ${t}`}>
+                ×
+              </button>
+            </li>
+          ))}
+          {query.terms.length === 0 && (
+            <li className="muted">
+              no predicates: {query.scope === "all" ? "everything" : `the ${query.scope}`} in {query.fileDomain}
+            </li>
+          )}
+        </ul>
+        {entry}
+      </div>
       <div className="row sort-row">
         <label>
           sort by
@@ -235,69 +304,6 @@ export default function SearchPanel({
             ))}
           </Select>
         </label>
-      </div>
-
-      <div className="section">
-        <div className="section-head">
-          <span>search</span>
-          <span className="section-head-actions">
-            <button className="small" onClick={() => onOpenInNewPage(query)} title="open this search in a new page">
-              new page
-            </button>
-            <button className="small search-fold-btn" onClick={() => fold(true)} aria-expanded={true} aria-label="hide the search and sort controls" title="hide the search and sort controls: more room for the tag list">
-              <ChevronIcon />
-            </button>
-          </span>
-        </div>
-        <ul className="listbox predicates" tabIndex={0} onKeyDown={onListKey}>
-          {query.terms.map((t) => (
-            <li
-              key={t}
-              className={
-                (t.startsWith("system:") ? "ns ns-system" : namespaceClass(t.replace(/^-/, ""))) +
-                (t.startsWith("-") ? " negative" : "") +
-                (selectedTerm === t ? " selected" : "")
-              }
-              onClick={() => setSelectedTerm(t)}
-              onDoubleClick={() => remove(t)}
-              title="double-click or Delete to remove"
-            >
-              <span className="tag">{t}</span>
-              <button className="x" onClick={() => remove(t)} aria-label={`remove ${t}`}>
-                ×
-              </button>
-            </li>
-          ))}
-          {query.terms.length === 0 && (
-            <li className="muted">
-              no predicates: {query.scope === "all" ? "everything" : `the ${query.scope}`} in {query.fileDomain}
-            </li>
-          )}
-        </ul>
-        <div className="entry">
-          <input
-            ref={inputRef}
-            value={input}
-            placeholder="type a tag, -tag, namespace:*, or system:…"
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={onInputKey}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setTimeout(() => setFocused(false), 150)}
-          />
-          {focused && anchor && hits.length > 0 && (
-            <ul className="suggestions floating" style={{ left: anchor.left, top: anchor.top, width: anchor.width }}>
-              {hits.map((h, i) => (
-                <li key={h.tag} className={(i === highlight ? "active " : "") + namespaceClass(h.tag)} onMouseDown={() => add((negative ? "-" : "") + h.tag)}>
-                  <span className={"tag" + (negative ? " neg" : "")}>
-                    {negative ? "-" : ""}
-                    {h.tag}
-                  </span>
-                  {h.count !== null && <span className="count">({h.count.toLocaleString()})</span>}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
       </div>
     </div>
   );
