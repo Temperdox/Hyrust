@@ -404,8 +404,8 @@ trash), hidden from the account that reported them and nobody else, or
 the reports are dismissed.
 
 Each of those, and every change to accounts, invites, the account
-settings and subscription requests, is a line in the audit log on the
-same page. Report decisions, role changes and disabling an account can be
+settings and subscription requests, is a line in the audit log, which has
+its own page on the rail. Report decisions, role changes and disabling an account can be
 undone from there.
 
 ## Bluesky and X

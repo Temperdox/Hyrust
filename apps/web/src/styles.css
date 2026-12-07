@@ -6189,3 +6189,26 @@ button.stream-profile-name {
   margin: 8px;
   justify-self: start;
 }
+
+/* a card with something waiting in it: the orange to pink gradient, so it is seen */
+.card.attention {
+  background: var(--accent-grad);
+  border-color: transparent;
+  color: #fff;
+}
+
+.card.attention .section-head .muted {
+  color: #fff;
+  font-weight: 700;
+}
+
+.card.attention .key-row {
+  color: var(--text, inherit);
+}
+
+/* ---- the audit log's own page ---- */
+.audit-page {
+  height: 100%;
+  overflow: auto;
+  padding: 6px 24px 8px;
+}

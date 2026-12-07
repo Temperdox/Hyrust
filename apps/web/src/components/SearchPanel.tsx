@@ -1,3 +1,4 @@
+import { useHiddenTag } from "../state/streamMode";
 import Select from "./Select";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -92,6 +93,8 @@ export default function SearchPanel({
   const fileDomains = services.data?.filter((s) => s.kind === "LocalFiles" || s.kind === "Trash") ?? [];
   const tagDomains = services.data?.filter((s) => s.kind === "LocalTags" || s.kind === "TagRepository") ?? [];
 
+  // Stream mode's hidden tags are not offered while it hides.
+  const hiddenTag = useHiddenTag();
   const negative = input.startsWith("-");
   const prefix = input.trim().replace(/^-/, "");
   const suggestions = useQuery({
@@ -103,7 +106,7 @@ export default function SearchPanel({
   const hits: { tag: string; count: number | null }[] = prefix.startsWith("system:")
     ? SYSTEM_SUGGESTIONS.filter((s) => s.startsWith(prefix)).map((tag) => ({ tag, count: null }))
     : prefix.length >= 1
-      ? (suggestions.data ?? []).map((h) => ({ tag: h.tag, count: h.count }))
+      ? (suggestions.data ?? []).filter((h) => !hiddenTag(h.tag)).map((h) => ({ tag: h.tag, count: h.count }))
       : [];
 
   useEffect(() => setHighlight(0), [prefix]);

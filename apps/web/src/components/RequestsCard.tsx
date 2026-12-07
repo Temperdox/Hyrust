@@ -43,7 +43,7 @@ export default function RequestsCard({ onStatus }: { onStatus: (s: string) => vo
     );
 
   return (
-    <section className="card keys-list requests-card">
+    <section className={"card keys-list requests-card" + (waiting.length > 0 ? " attention" : "")}>
       <div className="section-head">
         <h3>subscription requests</h3>
         <span className="muted">{waiting.length}</span>

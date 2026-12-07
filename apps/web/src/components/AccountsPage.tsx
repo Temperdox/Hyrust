@@ -10,7 +10,6 @@ import { useClient } from "../api/context";
 import IdentityCard from "./IdentityCard";
 import RequestsCard from "./RequestsCard";
 import ReportsCard from "./ReportsCard";
-import AuditCard from "./AuditCard";
 
 /// Accounts: the people who sign in to the booru (and, staff, to this
 /// app). Guests are anyone not signed in. A moderator approves sign-ups;
@@ -94,7 +93,7 @@ export default function AccountsPage({ onStatus }: { onStatus: (s: string) => vo
           </section>
         )}
         {at(role, "moderator") && (
-          <section className="card keys-list">
+          <section className={"card keys-list" + (pending.length > 0 ? " attention" : "")}>
             <div className="section-head">
               <h3>waiting for approval</h3>
               <span className="muted">{pending.length}</span>
@@ -135,7 +134,6 @@ export default function AccountsPage({ onStatus }: { onStatus: (s: string) => vo
           </section>
         )}
         {at(role, "admin") && <InvitesCard invites={invites.data ?? []} run={run} />}
-        <AuditCard onStatus={onStatus} />
         {role === "owner" && <IdentityCard onStatus={onStatus} />}
       </div>
     </div>

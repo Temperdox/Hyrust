@@ -18,7 +18,7 @@ export default function ReportsCard({ onStatus }: { onStatus: (s: string) => voi
   if (!users.data) return null;
   const total = users.data.reduce((n, u) => n + u.count, 0);
   return (
-    <section className="card keys-list reports-card">
+    <section className={"card keys-list reports-card" + (total > 0 ? " attention" : "")}>
       <div className="section-head">
         <h3>post review</h3>
         <span className="muted">{total}</span>

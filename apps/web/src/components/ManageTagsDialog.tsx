@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useClient } from "../api/context";
 import { namespaceClass } from "./tags";
@@ -36,6 +36,13 @@ export default function ManageTagsDialog({
     queryFn: () => client.tagsSummary(ids, current, 2000),
     placeholderData: (prev) => prev,
   });
+
+  // The special tags (those with a namespace: creator, series, rating ...)
+  // come first, then the general ones; each part in alphabetical order.
+  const listed = useMemo(() => {
+    const special = (t: string) => (t.includes(":") ? 0 : 1);
+    return [...(summary.data ?? [])].sort((a, b) => special(a.tag) - special(b.tag) || a.tag.localeCompare(b.tag));
+  }, [summary.data]);
 
   // Suggestions come from every tag service, not just the one being
   // edited: a tag the downloader knows is what you want to type here too.
@@ -150,7 +157,7 @@ export default function ManageTagsDialog({
           </div>
         )}
         <ul className="listbox taglist tall">
-          {(summary.data ?? []).map((t) => (
+          {listed.map((t) => (
             <li key={t.tag} className={namespaceClass(t.tag) + (t.count < ids.length ? " partial" : "")}>
               <span className="tag">{t.tag}</span>
               <span className="count" title={t.count < ids.length ? "on some of the selected files" : "on all selected files"}>

@@ -24,7 +24,7 @@ export interface QueryState {
   seed: number | null;
 }
 
-export type PageKind = "search" | "downloader" | "stats" | "subscriptions" | "keys" | "accounts" | "settings" | "duplicates";
+export type PageKind = "search" | "downloader" | "stats" | "subscriptions" | "keys" | "accounts" | "audit" | "settings" | "duplicates";
 
 export interface Page {
   id: string;
@@ -118,6 +118,10 @@ export function newAccountsPage(): Page {
   return { id: newId(), kind: "accounts", name: "accounts", query: defaultQuery() };
 }
 
+export function newAuditPage(): Page {
+  return { id: newId(), kind: "audit", name: "audit log", query: defaultQuery() };
+}
+
 export function newSettingsPage(): Page {
   return { id: newId(), kind: "settings", name: "settings", query: defaultQuery() };
 }
@@ -126,6 +130,7 @@ export function pageTitle(p: Page): string {
   if (p.kind === "downloader") return "downloader";
   if (p.kind === "keys") return "agents & keys";
   if (p.kind === "accounts") return "accounts";
+  if (p.kind === "audit") return "audit log";
   if (p.kind === "settings") return "settings";
   if (p.kind === "stats") return "stats";
   if (p.kind === "duplicates") return "duplicates";
@@ -176,7 +181,7 @@ export function saveWorkspace(ws: Workspace) {
   }
 }
 
-const KINDS: PageKind[] = ["search", "downloader", "stats", "subscriptions", "keys", "accounts", "settings", "duplicates"];
+const KINDS: PageKind[] = ["search", "downloader", "stats", "subscriptions", "keys", "accounts", "audit", "settings", "duplicates"];
 const SORTS: SortField[] = ["import_time", "size", "width", "height", "duration", "num_frames", "id", "random"];
 
 /** The wire form of a page for the library's pages API. */

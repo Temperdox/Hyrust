@@ -276,6 +276,18 @@ export function UsersIcon() {
   );
 }
 
+/// A page of lines with a clock on its corner: the audit log.
+export function AuditIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" {...stroke}>
+      <path d="M11 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v5" />
+      <path d="M8 8h5M8 12h3" />
+      <circle cx="16.5" cy="16.5" r="4.5" />
+      <path d="M16.5 14.5v2.2l1.4 1" />
+    </svg>
+  );
+}
+
 export function DuplicatesIcon() {
   return (
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" {...stroke}>

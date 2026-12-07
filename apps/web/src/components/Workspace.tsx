@@ -9,6 +9,7 @@ import {
   newDownloaderPage,
   newKeysPage,
   newAccountsPage,
+  newAuditPage,
   newSettingsPage,
   inboxQuery,
   newSearchPage,
@@ -28,6 +29,7 @@ import DuplicatesPage from "./DuplicatesPage";
 import SubscriptionsPage from "./SubscriptionsPage";
 import KeysPage from "./KeysPage";
 import AccountsPage from "./AccountsPage";
+import AuditCard from "./AuditCard";
 import SettingsPage from "./SettingsPage";
 import Downloads from "./JobToasts";
 import { SetupGate } from "./LibrarySetup";
@@ -48,6 +50,7 @@ import {
   InboxTrayIcon,
   RoundKeyIcon,
   UsersIcon,
+  AuditIcon,
   LogoMark,
   LogoutIcon,
   PlusIcon,
@@ -168,6 +171,8 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
         return <RoundKeyIcon />;
       case "accounts":
         return <UsersIcon />;
+      case "audit":
+        return <AuditIcon />;
       case "settings":
         return <CogIcon />;
     }
@@ -238,13 +243,6 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
           <GridIcon />
         </button>
         <button
-          className={"rail-btn" + (active.kind === "downloader" ? " active" : "")}
-          onClick={() => switchPage((p) => p.kind === "downloader", newDownloaderPage)}
-          title="downloader: import files, urls, galleries"
-        >
-          <ImportIcon />
-        </button>
-        <button
           className={"rail-btn" + (isInbox(active) ? " active" : "")}
           onClick={() => switchPage(isInbox, () => newSearchPage("inbox", inboxQuery()))}
           title="inbox"
@@ -274,6 +272,13 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
           <CalendarCheckIcon />
         </button>
         <button
+          className={"rail-btn" + (active.kind === "downloader" ? " active" : "")}
+          onClick={() => switchPage((p) => p.kind === "downloader", newDownloaderPage)}
+          title="downloader: import files, urls, galleries"
+        >
+          <ImportIcon />
+        </button>
+        <button
           className={"rail-btn" + (active.kind === "duplicates" ? " active" : "")}
           onClick={() => switchPage((p) => p.kind === "duplicates", newDuplicatesPage)}
           title="duplicates: decide potential pairs"
@@ -300,6 +305,13 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
           title="accounts: people, roles, sign-ups and invite codes"
         >
           <UsersIcon />
+        </button>
+        <button
+          className={"rail-btn" + (active.kind === "audit" ? " active" : "")}
+          onClick={() => switchPage((p) => p.kind === "audit", newAuditPage)}
+          title="audit log: what was done by whom, and undoing it"
+        >
+          <AuditIcon />
         </button>
         <button
           className={"rail-btn" + (active.kind === "settings" ? " active" : "")}
@@ -395,6 +407,10 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
                 <KeysPage active={p.id === active.id} onStatus={setStatus} />
               ) : p.kind === "accounts" ? (
                 <AccountsPage onStatus={setStatus} />
+              ) : p.kind === "audit" ? (
+                <div className="audit-page">
+                  <AuditCard full onStatus={setStatus} />
+                </div>
               ) : p.kind === "settings" ? (
                 <SettingsPage active={p.id === active.id} onStatus={setStatus} />
               ) : (

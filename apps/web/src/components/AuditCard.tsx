@@ -4,13 +4,14 @@ import { useClient } from "../api/context";
 
 /// The audit log: what was done to reports, accounts and requests, by
 /// whom, newest first. A line that can be put back has an undo.
-export default function AuditCard({ onStatus }: { onStatus: (s: string) => void }) {
+export default function AuditCard({ onStatus, full }: { onStatus: (s: string) => void; full?: boolean }) {
   const client = useClient();
   const qc = useQueryClient();
   // Not everyone may read it: a refusal just means the card stays away.
   const log = useQuery({ queryKey: ["audit"], queryFn: () => client.audit(), retry: false });
   const [error, setError] = useState<string | null>(null);
-  const [all, setAll] = useState(false);
+  const [more, setAll] = useState(false);
+  const all = more || !!full;
   const undo = useMutation({
     mutationFn: (id: number) => client.undoAudit(id),
     onSuccess: () => {
@@ -20,7 +21,15 @@ export default function AuditCard({ onStatus }: { onStatus: (s: string) => void 
     },
     onError: (e) => setError((e as Error).message),
   });
-  if (!log.data) return null;
+  if (!log.data)
+    return full ? (
+      <section className="card keys-list audit-card">
+        <div className="section-head">
+          <h3>audit log</h3>
+        </div>
+        <p className="muted keys-empty">{log.isLoading ? "loading" : "the audit log is for admins, the owner and those who review reported posts"}</p>
+      </section>
+    ) : null;
   const shown = all ? log.data : log.data.slice(0, 12);
   return (
     <section className="card keys-list audit-card">
@@ -49,7 +58,7 @@ export default function AuditCard({ onStatus }: { onStatus: (s: string) => void 
         ))}
       </ul>
       {error && <p className="error">{error}</p>}
-      {log.data.length > 12 && (
+      {!full && log.data.length > 12 && (
         <button className="small audit-more" onClick={() => setAll(!all)}>
           {all ? "show the newest only" : `show all ${log.data.length}`}
         </button>

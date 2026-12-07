@@ -15,7 +15,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, type Client } from "../api/client";
-import { evaluate, needsAll, parse, tagsOf, variants } from "./tagQuery";
+import { evaluate, type Item, needsAll, parse, tagsOf, variants } from "./tagQuery";
 
 export interface StreamProfile {
   id: string;
@@ -234,6 +234,41 @@ export function useBlurred(client: Client): (id: number) => boolean {
 export function useHidden(client: Client): (id: number) => boolean {
   const mode = useStreamMode();
   return useMatcher(client, mode.hideEnabled, mode.hidePatterns, "hide");
+}
+
+/// Whether a tag is one the hide lists name, while hiding is on: such a
+/// tag is not offered as a search suggestion, so typing on a shared
+/// screen does not spell out what was hidden. A tag written without a
+/// namespace covers that tag under any namespace; `*` in a tag is a
+/// wildcard. Tags a line only excludes (`-tag`) do not count.
+export function useHiddenTag(): (tag: string) => boolean {
+  const mode = useStreamMode();
+  const on = mode.hideEnabled;
+  const key = cleanPatterns(mode.hidePatterns).join("\n");
+  return useMemo(() => {
+    if (!on || key === "") return () => false;
+    const named: string[] = [];
+    const walk = (items: Item[]) => {
+      for (const it of items) {
+        if (it.op === "-") continue;
+        if (it.node.kind === "tag") named.push(it.node.tag);
+        else walk(it.node.items);
+      }
+    };
+    for (const line of key.split("\n")) walk(parse(line));
+    const tests = [...new Set(named.map((t) => t.toLowerCase().replace(/_/g, " ")))]
+      .filter((t) => t !== "*")
+      .map((t) => ({
+        bare: !t.includes(":"),
+        re: new RegExp("^" + t.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "$"),
+      }));
+    if (tests.length === 0) return () => false;
+    return (tag: string) => {
+      const full = tag.toLowerCase().replace(/_/g, " ");
+      const sub = full.includes(":") ? full.slice(full.indexOf(":") + 1) : full;
+      return tests.some((t) => t.re.test(full) || (t.bare && t.re.test(sub)));
+    };
+  }, [on, key]);
 }
 
 /// A new, empty profile that is not in use yet. Returns its id.
