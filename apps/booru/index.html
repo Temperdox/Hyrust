@@ -505,7 +505,7 @@
   .dlg h3{margin:0 0 6px;font-size:16px;color:var(--accent)}
   .dlg p{margin:0 0 12px;font-size:12.5px;line-height:1.6;color:color-mix(in srgb,var(--fg) 78%,var(--dim))}
   .dlg label{display:block;margin:12px 0 0;font-size:11.5px;font-weight:700;color:var(--fg)}
-  .dlg label input:not([type=checkbox]),.dlg label textarea{display:block;width:100%;margin-top:6px;padding:9px 11px;border-radius:9px;border:1px solid var(--line);
+  .dlg label input:not([type=checkbox]):not([type=range]),.dlg label textarea{display:block;width:100%;margin-top:6px;padding:9px 11px;border-radius:9px;border:1px solid var(--line);
     background:var(--bg);color:var(--fg);font-family:var(--mono);font-size:13px;font-weight:400}
   .dlg label input:focus,.dlg label textarea:focus{outline:none;border-color:var(--accent)}
   .dlg label.chk{display:flex;align-items:center;gap:9px;font-weight:600} .dlg label.chk input{width:17px;height:17px;margin:0;accent-color:var(--accent)}
@@ -513,6 +513,16 @@
   .dlg .acts button.b{padding:9px 18px;font-size:13px;border-radius:10px}
   .dlg .acts button.b.quiet{background:color-mix(in srgb,var(--fg) 10%,var(--bg2));color:var(--fg)}
   .dlg .acts button.b.quiet:hover{background:color-mix(in srgb,var(--fg) 18%,var(--bg2));color:var(--fg);filter:none}
+  /* the profile picture's cropper */
+  .dlg form.crop{width:min(400px,100%)}
+  .cstage{position:relative;width:100%;aspect-ratio:1/1;border-radius:12px;overflow:hidden;background:var(--ink);cursor:grab;touch-action:none;user-select:none}
+  .cstage.drag{cursor:grabbing}
+  .cstage canvas{display:block;width:100%;height:100%}
+  /* the circle that is kept: a ring, and its shadow dims everything outside it */
+  .cring{position:absolute;left:9%;top:9%;width:82%;height:82%;border-radius:50%;pointer-events:none;
+    border:3px solid #fff;box-sizing:border-box;box-shadow:0 0 0 400px rgba(38,40,48,.68)}
+  .dlg label.czoom{display:flex;align-items:center;gap:12px;margin-top:16px} .dlg label.czoom input{flex:1 1 auto;margin:0;accent-color:var(--accent)}
+  .dlg .acts .cr-reset{background:none!important;color:var(--accent)!important;padding-left:4px!important}
   /* your collections: the button to make one, then the list in its box */
   .cnew{display:flex;justify-content:center;margin:14px 0 12px}
   .cnew button.b{padding:10px 20px;font-size:13px;border-radius:10px}
@@ -651,7 +661,7 @@
       <div class="acct-top"><span id="ac-avatar"></span>
         <div class="acct-av"><input type="file" id="ac-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
           <button class="b" onclick="$('#ac-file').click()">choose a picture</button><button class="b" id="ac-avdel" onclick="removeAvatar()">remove</button>
-          <span class="note">shrunk to 256 px before it is sent</span></div></div>
+          <span class="note">you choose the part to show; kept with your account on the server</span></div></div>
       <label class="fl">about you<textarea id="ac-bio" class="short" maxlength="500"></textarea></label>
       <div class="two">
         <label class="fl">blacklist<span class="note">one search per line; posts any line catches are left out of your listings</span><textarea id="ac-black" spellcheck="false" placeholder="one search per line"></textarea></label>
@@ -883,7 +893,9 @@ function ambPaint(rgb){if(rgb===amb.last)return;amb.last=rgb;
 function ambApply(){amb.raf=0;let r=0,g=0,b=0,n=0;
   if(amb.on)for(const c of amb.seen){if(!c.isConnected){amb.seen.delete(c);ambIO.unobserve(c);continue;}
     const v=c.dataset.amb;if(!v||c.classList.contains('sblur'))continue;const p=v.split(',');r+=+p[0];g+=+p[1];b+=+p[2];n++;}
-  if(!n){ambPaint(null);return;}   /* nothing to go by: the theme's own ground */
+  /* nothing on screen to go by (another page, a search still loading, an
+     empty list): the colour stays as it was; it only leaves with the setting */
+  if(!n){if(!amb.on)ambPaint(null);return;}
   ambPaint(Math.round(r/n)+','+Math.round(g/n)+','+Math.round(b/n));}
 function setAmbient(patch){Object.assign(amb,patch);amb.last=undefined;try{localStorage.setItem('booru.ambient',JSON.stringify({on:amb.on,strength:amb.strength}))}catch(e){}
   if(amb.on)$$('#grid .cell').forEach(c=>{const im=c.querySelector('img');if(im&&im.complete)ambSample(im,c);});
@@ -1338,8 +1350,10 @@ function goHome(){setView('all');}
 
 /* the pages: home (the feed), every post, favourites, collections, one's own page */
 function renderNav(){const it=(k,label,on,n)=>`<a class="${on?'cur':''}" data-k="${k}">${label}${n?`<span class="n">${n}</span>`:''}</a>`;
-  $('#nav').innerHTML=(ME.user?it('feed','home',view.kind==='feed'):'')+it('all','posts',view.kind==='all')+
-    (ME.user?it('favs','favourites',view.kind==='favs',ME.fav.size):'')+it('colls','collections',view.kind==='coll');}
+  /* a page over the grid (the collections, someone's page) is where the reader is: it, not the grid under it, is the current one */
+  const pg=$('#page').classList.contains('on')?PAGE.kind:'',g=k=>!pg&&view.kind===k;
+  $('#nav').innerHTML=(ME.user?it('feed','home',g('feed')):'')+it('all','posts',g('all'))+
+    (ME.user?it('favs','favourites',g('favs'),ME.fav.size):'')+it('colls','collections',pg==='colls'||g('coll'));}
 $('#nav').onclick=e=>{const a=e.target.closest('a');if(!a)return;const k=a.dataset.k;
   if(k==='colls')openCollections();else if(k==='me')openUser(ME.user.id);else setView(k);};
 function setView(kind,coll){view.kind=kind;view.id=coll?coll.id:null;view.coll=coll||null;closeSettings();closePage();closePost();closeViewer();
@@ -1444,7 +1458,7 @@ async function openColl(id){try{setView('coll',await send('GET','/api/collection
 /* your own collections, as rows: open on a click, with edit and delete at the right */
 const PEN='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>',
   TRASH='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/></svg>';
-const PAGE={colls:new Map(),again:null};   /* the collections listed on the open page, and how to draw it again */
+const PAGE={colls:new Map(),again:null,kind:''};   /* the collections listed on the open page, and how to draw it again */
 function collRows(cs){PAGE.colls=new Map(cs.map(c=>[c.id,c]));
   return `<div class="cnew"><button class="b" onclick="newCollection()">+ new collection</button></div><div class="cbox">`+
     (cs.map(c=>{const cv=c.cover&&!isHidden(c.cover.id)?`<img class="${isBlurred(c.cover.id)?'sblur':''}" src="${thumb(c.cover)}" alt="" loading="lazy">`:'';
@@ -1458,8 +1472,8 @@ function collCard(c,owner){const cv=c.cover&&!isHidden(c.cover.id)?`<img class="
     `<div class="cm">${c.count} post${c.count===1?'':'s'}${c.public?'':' · private'}${owner?' · '+esc(c.owner_name):''}</div></div>`;}
 
 /* a page over the grid: the collections, or someone's page */
-function openPage(title,html){hideMenu();$('#page-title').textContent=title;$('#page-body').innerHTML=html;$('#page').classList.add('on');$('#page').scrollTop=0;$('#s-mode').textContent='page';}
-function closePage(){if(!$('#page').classList.contains('on'))return;$('#page').classList.remove('on');$('#s-mode').textContent=viewer.classList.contains('on')?'image':'grid';}
+function openPage(title,html,kind){hideMenu();PAGE.kind=kind||'';$('#page-title').textContent=title;$('#page-body').innerHTML=html;$('#page').classList.add('on');$('#page').scrollTop=0;$('#s-mode').textContent='page';renderNav();}
+function closePage(){if(!$('#page').classList.contains('on'))return;$('#page').classList.remove('on');PAGE.kind='';renderNav();$('#s-mode').textContent=viewer.classList.contains('on')?'image':'grid';}
 $('#page-body').addEventListener('click',e=>{const r=e.target.closest('.crow');
   if(r){const c=PAGE.colls.get(+r.dataset.id),b=e.target.closest('button[data-do]');
     if(b&&c){b.dataset.do==='edit'?editCollection(c):removeCollection(c);}else openColl(+r.dataset.id);return;}
@@ -1468,14 +1482,14 @@ async function openCollections(){closeSettings();PAGE.again=openCollections;try{
     mine=cs.filter(c=>ME.user&&c.owner===ME.user.id),others=cs.filter(c=>!(ME.user&&c.owner===ME.user.id));
   openPage('collections',(ME.user?`<section class="card"><h3>yours</h3><p class="hint">Private until you make one public. Add posts from a post's page.</p>`+
       collRows(mine)+`</section>`:'')+
-    `<section class="card"><h3>${ME.user?'from others':'public collections'}</h3><div class="colls">${others.map(c=>collCard(c,true)).join('')||'<span class="hint">nothing public yet</span>'}</div></section>`);}
+    `<section class="card"><h3>${ME.user?'from others':'public collections'}</h3><div class="colls">${others.map(c=>collCard(c,true)).join('')||'<span class="hint">nothing public yet</span>'}</div></section>`,'colls');}
   catch(e){toast(e.message,1);}}
 async function openUser(id){closeSettings();PAGE.again=()=>openUser(id);try{await streamReady('hide');const u=await send('GET','/api/users/'+id);
   openPage(u.is_me?'my page':u.name,`<section class="card uhead">${avatarOf(u.id,u.has_avatar,u.name,84)}<div><h3>${esc(u.name)}</h3>`+
       `<p class="hint">${esc(u.role)} · joined ${new Date(u.created_ms).toLocaleDateString()}</p><p class="ubio">${esc(u.bio)||'<span class="hint">nothing written yet</span>'}</p>`+
       (u.is_me?'<div class="set-actions"><button class="b" onclick="closePage();openSettings()">edit profile</button><a class="b-link" href="/logout">sign out</a></div>':'')+`</div></section>`+
     `<section class="card"><h3>collections</h3>`+(u.is_me?collRows(u.collections):`<div class="colls">${u.collections.map(c=>collCard(c)).join('')||'<span class="hint">none to show</span>'}</div>`)+`</section>`+
-    (u.is_me?'<section class="card" id="req-card"></section>':''));
+    (u.is_me?'<section class="card" id="req-card"></section>':''),'user');
   if(u.is_me)loadRequests();}catch(e){toast(e.message,1);}}
 /* asking for a subscription: someone who runs the library accepts or declines */
 async function loadRequests(){const el=$('#req-card');if(!el)return;let rs=[];try{rs=await send('GET','/api/requests');}catch(e){}
@@ -1496,11 +1510,39 @@ function saveAccount(){const ls=id=>$(id).value.split('\n').map(x=>x.trim()).fil
   act(send('PATCH','/api/me/profile',{bio:$('#ac-bio').value,blacklist:ls('#ac-black'),follows:ls('#ac-follow')}).then(p=>{ME.profile=p;fillAccount();
     $('#ac-note').textContent='saved';renderViewHead();if(browsing()&&(before!==p.blacklist.join('\n')||view.kind==='feed'))doSearch();}));}
 $('#ac-file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
-  try{const bmp=await createImageBitmap(f),k=Math.min(1,256/Math.max(bmp.width,bmp.height)),cv=document.createElement('canvas');
-    cv.width=Math.max(1,Math.round(bmp.width*k));cv.height=Math.max(1,Math.round(bmp.height*k));cv.getContext('2d').drawImage(bmp,0,0,cv.width,cv.height);
-    const blob=await new Promise(ok=>cv.toBlob(ok,'image/png'));
+  try{const blob=await cropAvatar(await createImageBitmap(f));if(!blob)return;
     await send('PUT','/api/me/avatar',blob,true);ME.profile.has_avatar=true;ME.av++;fillAccount();renderWho();toast('picture set');}
   catch(err){toast('that picture could not be used: '+err.message,1);}};
+/* Choosing the part of a picture that becomes the profile picture: the
+   picture under a circle, dragged into place and zoomed with the slider or
+   the wheel; what is outside the circle is dimmed. Resolves to a 256 px
+   PNG of the square around the circle, or null when cancelled. */
+function cropAvatar(bmp){return new Promise(done=>{const d=$('#dlg'),S=320,R=0.82,OUT=256,w=bmp.width,h=bmp.height;
+  d.innerHTML=`<form class="crop"><h3 id="dlg-title">Profile picture</h3><p>Drag the picture into place. The circle is what people will see.</p>`+
+    `<div class="cstage" id="cr-stage"><canvas id="cr-cv" width="${S*2}" height="${S*2}"></canvas><div class="cring"></div></div>`+
+    `<label class="czoom"><span>zoom</span><input type="range" id="cr-zoom" min="1" max="5" step="0.01" value="1" aria-label="zoom"></label>`+
+    `<div class="acts"><button type="button" class="b quiet cr-reset" id="cr-reset">reset</button><span style="flex:1"></span>`+
+    `<button type="button" class="b quiet" data-no>cancel</button><button type="submit" class="b">apply</button></div></form>`;
+  const cv=$('#cr-cv'),cx=cv.getContext('2d'),zoom=$('#cr-zoom'),stage=$('#cr-stage'),D=S*R,base=D/Math.min(w,h);let z=1,x=0,y=0,drag=null;
+  /* x, y: where the picture's middle is from the circle's, in stage pixels; never so far that the circle shows past an edge */
+  const fit=()=>{const k=base*z,mx=(w*k-D)/2,my=(h*k-D)/2;x=clamp(x,-mx,mx);y=clamp(y,-my,my);};
+  const draw=()=>{fit();const k=base*z;cx.setTransform(2,0,0,2,0,0);cx.clearRect(0,0,S,S);cx.imageSmoothingQuality='high';cx.drawImage(bmp,S/2+x-w*k/2,S/2+y-h*k/2,w*k,h*k);};
+  const setZoom=(nz,px,py)=>{nz=clamp(nz,1,5);const f=nz/z;if(px!=null){x=px-(px-x)*f;y=py-(py-y)*f;}else{x*=f;y*=f;}z=nz;zoom.value=z;draw();};
+  const end=v=>{d.classList.add('hidden');d.innerHTML='';d.onmousedown=d.onkeydown=null;try{bmp.close&&bmp.close();}catch(e){}done(v);};
+  zoom.oninput=()=>setZoom(+zoom.value);
+  stage.onpointerdown=e=>{stage.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY};stage.classList.add('drag');};
+  stage.onpointermove=e=>{if(!drag)return;const r=stage.getBoundingClientRect(),q=S/r.width;x+=(e.clientX-drag.x)*q;y+=(e.clientY-drag.y)*q;drag={x:e.clientX,y:e.clientY};draw();};
+  stage.onpointerup=stage.onpointercancel=()=>{drag=null;stage.classList.remove('drag');};
+  stage.addEventListener('wheel',e=>{e.preventDefault();const r=stage.getBoundingClientRect(),q=S/r.width;
+    setZoom(z*Math.exp(-e.deltaY*(e.deltaMode===1?0.05:0.0015)),(e.clientX-r.left)*q-S/2,(e.clientY-r.top)*q-S/2);},{passive:false});
+  $('#cr-reset').onclick=()=>{x=y=0;setZoom(1);};
+  d.querySelector('[data-no]').onclick=()=>end(null);
+  d.onmousedown=e=>{if(e.target===d)end(null);};
+  d.onkeydown=e=>{e.stopPropagation();if(e.key==='Escape'){e.preventDefault();end(null);}};
+  d.firstChild.onsubmit=e=>{e.preventDefault();fit();const k=base*z,side=D/k,out=document.createElement('canvas');out.width=out.height=OUT;
+    const o=out.getContext('2d');o.imageSmoothingQuality='high';o.drawImage(bmp,w/2-x/k-side/2,h/2-y/k-side/2,side,side,0,0,OUT,OUT);
+    out.toBlob(b=>end(b),'image/png');};
+  d.classList.remove('hidden');draw();zoom.focus();});}
 function removeAvatar(){act(send('DELETE','/api/me/avatar').then(()=>{ME.profile.has_avatar=false;ME.av++;fillAccount();renderWho();}));}
 function fillRecovery(){$('#rc-hint').textContent=ME.hasRecovery
     ?'You have a recovery code. If you forget your password, "forgot password?" on the sign-in page takes your name and that code. Making a new one replaces it.'
