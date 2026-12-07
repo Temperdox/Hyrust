@@ -503,6 +503,27 @@
     background:color-mix(in srgb,var(--g1) 12%,var(--bg2))}
   .rcode code{font-size:16px;letter-spacing:.08em;color:var(--g1);background:none;user-select:all}
   .rcode .note{flex:1 1 100%;margin:0}
+  /* ---- ambient colour reaches the whole page: the bar, the sidebar, the
+     footer, the cards and the pages laid over the grid stand on grounds
+     mixed with it (with the setting off the mix is nought and they are
+     the theme's own) ---- */
+  :root{
+    --bg2a:color-mix(in srgb,var(--amb) var(--amb-s),var(--bg2));
+    --bga:color-mix(in srgb,var(--amb) var(--amb-s),var(--bg));
+    --inka:color-mix(in srgb,var(--amb) var(--amb-s),var(--ink));
+  }
+  #top{background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 12%,var(--bg2a)),color-mix(in srgb,var(--bg2a) 92%,transparent) 38%,
+    color-mix(in srgb,var(--g3) 9%,var(--bg2a)))}
+  #side{background:linear-gradient(to left,color-mix(in srgb,var(--accent) 13%,var(--bg2a)),var(--bg2a) 58%,color-mix(in srgb,var(--bg2a) 55%,var(--inka)))}
+  .status{background:color-mix(in srgb,var(--bg2a) 86%,transparent)}
+  #post,#settings,#page{background:
+    radial-gradient(1100px 560px at 100% -8%,color-mix(in srgb,var(--accent) 11%,transparent),transparent 62%),
+    radial-gradient(900px 520px at -6% 108%,color-mix(in srgb,var(--g3) 8%,transparent),transparent 60%),var(--bga)}
+  .viewhead{background:color-mix(in srgb,var(--accent) 7%,var(--bg2a))}
+  .card{background:linear-gradient(180deg,color-mix(in srgb,var(--c) 7%,var(--bg2a)),var(--bg2a) 120px)}
+  .acctm,.ctx{background:color-mix(in srgb,var(--accent) 5%,var(--bg2a))}
+  .cs-row{background:color-mix(in srgb,var(--s) 8%,var(--bg2a))}
+  .post-side{background:linear-gradient(to left,color-mix(in srgb,var(--accent) 13%,var(--bg2a)),var(--bg2a) 58%,color-mix(in srgb,var(--bg2a) 55%,var(--inka)));border-right:0}
 </style>
 
 <header id="top">
@@ -673,7 +694,7 @@ dog</code><span>two lines: two searches; a post <b>any line</b> catches</span></
     </section>
     <section class="card">
       <h3>ambient colour</h3>
-      <p class="hint">Off unless you turn it on. The page behind the posts takes the average colour of the thumbnails on screen (white and black left out) and shifts as you scroll; the theme's own glow stays on top of it. Blurred posts are not counted. <b>It needs hardware acceleration in your browser and costs extra processing and battery</b>: leave it off on a slow device or if scrolling stutters. Kept in this browser.</p>
+      <p class="hint">Off unless you turn it on. The whole page (behind the posts, the bars, the sidebar and these cards) takes the average colour of the thumbnails on screen (white and black left out) and shifts as you scroll; the theme's own glow stays on top of it. Blurred posts are not counted. <b>It needs hardware acceleration in your browser and costs extra processing and battery</b>: leave it off on a slow device or if scrolling stutters. Kept in this browser.</p>
       <div class="st-switches">
         <label class="chk"><input type="checkbox" id="amb-on"> colour the background from the posts on screen</label>
         <div class="slider">strength <input type="range" id="amb-strength" min="10" max="100"><b id="amb-strength-v"></b></div>
