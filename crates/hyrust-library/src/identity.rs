@@ -161,6 +161,7 @@ impl Library {
                     last_login_ms: None,
                     invite: None,
                     permissions,
+                    recovery_hash: None,
                 };
                 let id = w.allocate_user_id()?;
                 w.put_user(id, &rec)?;

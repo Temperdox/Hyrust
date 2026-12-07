@@ -448,6 +448,10 @@ pub struct UserRecord {
     /// role's (never more than the source is allowed). None: the role's.
     #[serde(default)]
     pub permissions: Option<Vec<Permission>>,
+    /// SHA-256 of the account's recovery code, when it has made one: the
+    /// code and the name set a new password without the old one.
+    #[serde(default)]
+    pub recovery_hash: Option<[u8; 32]>,
 }
 
 /// A signed-in session. The table key is the SHA-256 of the token, so a

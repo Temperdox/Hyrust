@@ -33,6 +33,9 @@
   .ok{color:var(--g1);font-size:12.5px;line-height:1.55;margin:0}
   .or{display:flex;align-items:center;gap:10px;color:var(--dim);font-size:11px}
   .or::before,.or::after{content:"";flex:1;border-top:1px solid var(--box)}
+  .lnk{color:var(--dim);font-size:12px;text-align:center;text-decoration:none} .lnk:hover{color:var(--accent)}
+  .code{margin:0;padding:12px;border-radius:8px;text-align:center;font-size:16px;letter-spacing:.08em;color:var(--g1);
+    background:color-mix(in srgb,var(--g1) 12%,var(--bg2));user-select:all}
   .hidden{display:none!important}
 </style>
 <div class="box">
@@ -42,6 +45,7 @@
     <input id="in-name" placeholder="name" autocomplete="username" autofocus>
     <input id="in-pass" type="password" placeholder="password" autocomplete="current-password">
     <button class="go" id="in-go">sign in</button>
+    <a class="lnk" id="forgot" href="#">forgot password?</a>
   </form>
   <form id="f-up" class="hidden">
     <input id="up-name" placeholder="name (3 to 32: letters, digits, _ - .)" autocomplete="username">
@@ -51,6 +55,20 @@
     <p class="note" id="up-note"></p>
     <button class="go" id="up-go">sign up</button>
   </form>
+  <form id="f-rec" class="hidden">
+    <p class="note">Enter your name and the recovery code you made in settings, and choose a new password. No code? Ask an admin: they can set a new password for you.</p>
+    <input id="rc-name" placeholder="name" autocomplete="username">
+    <input id="rc-code" placeholder="recovery code (XXXXX-XXXXX-XXXXX-XXXXX)" autocomplete="off" spellcheck="false">
+    <input id="rc-pass" type="password" placeholder="new password (8 or more)" autocomplete="new-password">
+    <input id="rc-pass2" type="password" placeholder="new password again" autocomplete="new-password">
+    <button class="go" id="rc-go">set new password</button>
+    <a class="lnk" id="rc-back" href="#">back to sign in</a>
+  </form>
+  <div class="hidden" id="rc-done">
+    <p class="ok">Your password is changed. The code you used is spent; this is your new recovery code, shown this once:</p>
+    <p class="code" id="rc-new"></p>
+    <a class="alt" id="rc-in" href="#">sign in</a>
+  </div>
   <p class="err hidden" id="err"></p>
   <p class="ok hidden" id="ok"></p>
   <div class="or hidden" id="or">or</div>
@@ -88,6 +106,19 @@ $('#f-in').onsubmit=async e=>{e.preventDefault();const b=$('#in-go');b.disabled=
   try{await post('/auth/login',{name:$('#in-name').value.trim(),password:$('#in-pass').value});location.href=back;}
   catch(err){say('#err',err.message);}finally{b.disabled=false;}};
 
+function recView(on){for(const id of ['#f-in','#f-up','#or','#sso','#guest','#rc-done'])$(id).classList.add('hidden');
+  $('#tabs').classList.toggle('hidden',on||!canSignUp);$('#f-rec').classList.toggle('hidden',!on);say();
+  if(on){$('#rc-name').value=$('#in-name').value;$('#rc-name').focus();}else{$('#f-in').classList.remove('hidden');showAlts();tab(false);}}
+$('#forgot').onclick=e=>{e.preventDefault();recView(true);};$('#rc-back').onclick=e=>{e.preventDefault();recView(false);};
+$('#rc-in').onclick=e=>{e.preventDefault();$('#in-name').value=$('#rc-name').value.trim();recView(false);$('#in-pass').focus();};
+$('#f-rec').onsubmit=async e=>{e.preventDefault();say();
+  if($('#rc-pass').value!==$('#rc-pass2').value){say('#err','the passwords differ');return;}
+  const b=$('#rc-go');b.disabled=true;
+  try{const out=await post('/auth/recover',{name:$('#rc-name').value.trim(),code:$('#rc-code').value.trim(),password:$('#rc-pass').value});
+    $('#rc-code').value=$('#rc-pass').value=$('#rc-pass2').value='';$('#f-rec').classList.add('hidden');
+    $('#rc-new').textContent=out.recovery_code;$('#rc-done').classList.remove('hidden');}
+  catch(err){say('#err',err.message);}finally{b.disabled=false;}};
+
 $('#f-up').onsubmit=async e=>{e.preventDefault();say();
   const name=$('#up-name').value.trim(),password=$('#up-pass').value,invite=$('#up-invite').value.trim();
   if(password!==$('#up-pass2').value){say('#err','the passwords differ');return;}
@@ -97,17 +128,19 @@ $('#f-up').onsubmit=async e=>{e.preventDefault();say();
     await post('/auth/login',{name,password});location.href=back;}
   catch(err){say('#err',err.message);}finally{b.disabled=false;}};
 
+let canSignUp=false,alts=[];
+function showAlts(){for(const id of alts)$(id).classList.remove('hidden');}
 fetch('/auth/config').then(r=>r.json()).then(c=>{
-  if(c.signup_enabled){$('#tabs').classList.remove('hidden');
+  if(c.signup_enabled){canSignUp=true;$('#tabs').classList.remove('hidden');
     if(c.signup_invites)$('#up-invite').classList.remove('hidden');
     $('#up-note').textContent=c.signup_open?'You can use the booru as soon as you sign up.'
       :c.signup_approval&&c.signup_invites?'With an invite code you are in at once; without one, a moderator approves your account first.'
       :c.signup_invites?'Signing up needs an invite code.':'A moderator approves new accounts before they can sign in.';}
   let alt=false;
   if(c.oidc&&c.oidc.enabled&&c.oidc.booru){const a=$('#sso');a.textContent=c.oidc.label||'sign in with SSO';
-    a.href='/auth/oidc/start?return='+encodeURIComponent(back);a.classList.remove('hidden');alt=true;}
-  if(c.guest_browse){$('#guest').href=back;$('#guest').classList.remove('hidden');alt=true;}
-  if(alt)$('#or').classList.remove('hidden');
+    a.href='/auth/oidc/start?return='+encodeURIComponent(back);alts.push('#sso');alt=true;}
+  if(c.guest_browse){$('#guest').href=back;alts.push('#guest');alt=true;}
+  if(alt)alts.push('#or');showAlts();
   if(new URLSearchParams(location.search).get('signup')==='1'&&c.signup_enabled)tab(true);
 }).catch(()=>{});
 </script>

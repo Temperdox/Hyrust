@@ -2488,6 +2488,49 @@ async fn accounts_keep_favourites_votes_collections_and_requests_on_the_booru() 
     assert_eq!(go(&fx, "GET", &format!("/api/post/{cat}"), &guest, None).await.1["down"], 0);
 }
 
+/// A forgotten password: the name and the account's recovery code set a new
+/// one, end its sessions and use the code up; wrong codes are counted.
+#[tokio::test]
+async fn a_recovery_code_sets_a_new_password_once() {
+    use serde_json::json;
+    let fx = fixture(false);
+    let lib = &fx.state.library;
+    let ann = lib.create_user(&owner_actor(), "ann", "password1", hyrust_core::Role::User).unwrap();
+    assert!(!lib.has_recovery_code(ann.id).unwrap());
+    assert!(lib.new_recovery_code(ann.id, "not-her-password").is_err(), "the password is asked for");
+    let code = lib.new_recovery_code(ann.id, "password1").unwrap();
+    assert_eq!(code.len(), 23, "{code}");
+    assert!(lib.has_recovery_code(ann.id).unwrap());
+    let (session, _) = lib.log_in("ann", "password1").unwrap();
+
+    let recover = |name: &'static str, code: String, password: &'static str| call(&fx, "POST", "/api/v1/auth/recover", None, Some(json!({"name": name, "code": code, "password": password})));
+    let (s, v, _) = recover("ann", "AAAAA-AAAAA-AAAAA-AAAAA".into(), "password2").await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "{v}");
+    let (s, _, _) = recover("nobody", code.clone(), "password2").await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, v, _) = recover("ann", code.clone(), "short").await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    // typed in lower case without the dashes it is the same code
+    let (s, v, _) = recover("Ann", code.replace('-', "").to_lowercase(), "password2").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let next = v["recovery_code"].as_str().unwrap().to_string();
+    assert_ne!(next, code);
+    assert!(lib.session_user(&session).unwrap().is_none(), "old sessions end");
+    assert!(lib.log_in("ann", "password1").is_err());
+    assert!(lib.log_in("ann", "password2").is_ok());
+    // the used code is gone; the new one works
+    let (s, _, _) = recover("ann", code, "password3").await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _, _) = recover("ann", next, "password3").await;
+    assert_eq!(s, StatusCode::OK);
+    // guesses are counted like wrong passwords
+    for _ in 0..5 {
+        recover("ann", "BBBBB-BBBBB-BBBBB-BBBBB".into(), "password4").await;
+    }
+    let (s, v, _) = recover("ann", "BBBBB-BBBBB-BBBBB-BBBBB".into(), "password4").await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+}
+
 #[tokio::test]
 async fn wrong_passwords_make_guessing_wait() {
     use serde_json::json;

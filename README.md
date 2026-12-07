@@ -326,7 +326,10 @@ No other service is needed to host this: Hyrust keeps the accounts itself
 (passwords as Argon2id hashes, sessions as hashed random tokens). Wrong
 passwords make guessing wait (five from one place for one name, then
 thirty seconds doubling up to a quarter of an hour) and sign-ups are
-limited to ten an hour from one address. To put it on the internet, run
+limited to ten an hour from one address. Someone who forgets their
+password uses the recovery code they made in the booru's settings
+("forgot password?" on the sign-in page); without one, an admin sets them
+a new password. To put it on the internet, run
 it behind HTTPS (`--tls`, or a reverse proxy or tunnel that adds it).
 
 Accounts can come from another service instead: an OpenID Connect

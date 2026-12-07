@@ -244,6 +244,13 @@ browse when the owner allows it, under the guests' content rules.
   (fifty, a short wait); sign-ups ten an hour per address, and at most 200
   accounts waiting for approval. The address is the peer's, or the one a
   trusted proxy forwards.
+- **A forgotten password** (no mail is sent, so nothing to configure): an
+  account makes itself a recovery code in the booru's settings (twenty
+  random characters, shown once, kept as a SHA-256; making one asks for
+  the password). `POST /auth/recover` takes the name, the code and a new
+  password, ends the account's sessions and answers with the code that
+  replaces the used one; wrong codes are counted like wrong passwords.
+  Without a code, an admin sets a new password from the accounts page.
 - **Live updates.** `GET /api/events` is the event stream in a booru's view:
   which visible posts were added, changed or purged, and a bare `resync` for
   broader changes; pages, jobs and notices are never sent. The page re-reads

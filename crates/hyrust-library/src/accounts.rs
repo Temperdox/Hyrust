@@ -137,6 +137,26 @@ fn new_invite_code() -> String {
     (0..10).map(|_| ALPHABET[rand::random_range(0..ALPHABET.len())] as char).collect()
 }
 
+/// A recovery code: twenty characters of the invite alphabet (about 99
+/// bits), in groups of five. Long and random, so its plain SHA-256 is kept.
+fn new_recovery_code() -> String {
+    const ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+    let mut s = String::with_capacity(23);
+    for i in 0..20 {
+        if i > 0 && i % 5 == 0 {
+            s.push('-');
+        }
+        s.push(ALPHABET[rand::random_range(0..ALPHABET.len())] as char);
+    }
+    s
+}
+
+/// A typed recovery code as it is hashed: its letters and digits, upper case.
+fn recovery_hash(code: &str) -> [u8; 32] {
+    let plain: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect();
+    Sha256::digest(plain.as_bytes()).into()
+}
+
 fn user_info(id: u32, u: &UserRecord) -> UserInfo {
     UserInfo {
         id,
@@ -260,6 +280,7 @@ impl Library {
             last_login_ms: None,
             invite: None,
             permissions: None,
+            recovery_hash: None,
         };
         let id = self.insert_user(rec.clone())?;
         Ok(user_info(id, &rec))
@@ -329,6 +350,7 @@ impl Library {
             last_login_ms: None,
             invite: code.clone(),
             permissions: None,
+            recovery_hash: None,
         };
         let mut w = self.store.write()?;
         if w.user_id_by_name(&rec.name)?.is_some() {
@@ -447,6 +469,61 @@ impl Library {
         }
         w.commit()?;
         Ok(())
+    }
+
+    /// Whether the account has a recovery code.
+    pub fn has_recovery_code(&self, user_id: u32) -> Result<bool> {
+        Ok(self.store.read()?.user(user_id)?.is_some_and(|u| u.recovery_hash.is_some()))
+    }
+
+    /// Make the account a recovery code, in place of any it had. The code
+    /// is returned once and only its hash kept. It asks for the password,
+    /// so a session someone else got hold of cannot take the account over.
+    pub fn new_recovery_code(&self, user_id: u32, password: &str) -> Result<String> {
+        let mut u = self.store.read()?.user(user_id)?.ok_or_else(|| invalid("no such account"))?;
+        if !matches!(u.source, UserSource::Local) {
+            return Err(invalid("this account signs in through another service"));
+        }
+        if !u.password_hash.as_deref().is_some_and(|h| verify_password(h, password)) {
+            return Err(LibraryError::Unauthorized("the password is wrong".into()));
+        }
+        let code = new_recovery_code();
+        u.recovery_hash = Some(recovery_hash(&code));
+        let mut w = self.store.write()?;
+        w.put_user(user_id, &u)?;
+        w.commit()?;
+        Ok(code)
+    }
+
+    /// Set a new password with the account's name and recovery code. Every
+    /// session of the account ends, and the code is used up: a new one is
+    /// returned in its place.
+    pub fn recover_account(&self, name: &str, code: &str, new_password: &str) -> Result<String> {
+        valid_password(new_password)?;
+        let r = self.store.read()?;
+        let found = match r.user_id_by_name(name)? {
+            Some(id) => r.user(id)?.map(|u| (id, u)),
+            None => None,
+        };
+        drop(r);
+        let given = recovery_hash(code);
+        let Some((id, mut u)) = found.filter(|(_, u)| {
+            matches!(u.source, UserSource::Local)
+                && u.recovery_hash.is_some_and(|h| h.iter().zip(given.iter()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0)
+        }) else {
+            return Err(LibraryError::Unauthorized("wrong name or recovery code".into()));
+        };
+        if u.status == UserStatus::Disabled {
+            return Err(forbidden("this account is disabled"));
+        }
+        let next = new_recovery_code();
+        u.password_hash = Some(hash_password(new_password)?);
+        u.recovery_hash = Some(recovery_hash(&next));
+        let mut w = self.store.write()?;
+        w.put_user(id, &u)?;
+        w.delete_sessions_of(id)?;
+        w.commit()?;
+        Ok(next)
     }
 
     /// Whether `actor` may act on an account that has `target` role.

@@ -99,6 +99,7 @@ async fn me(State(state): State<SharedState>, Extension(caller): Extension<Calle
             "up": votes.up.iter().collect::<Vec<u32>>(),
             "down": votes.down.iter().collect::<Vec<u32>>(),
             "approved": role.at_least(Role::User),
+            "has_recovery_code": lib.has_recovery_code(id)?,
             "may_decide_requests": may_decide,
         }))
     })

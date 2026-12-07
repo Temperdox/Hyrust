@@ -29,6 +29,8 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
         .route("/auth/password", post(change_password))
+        .route("/auth/recover", post(recover))
+        .route("/auth/recovery-code", post(recovery_code))
         .route("/auth/claim-owner", post(claim_owner))
         .route("/accounts/settings", get(settings_get).put(settings_put))
         .route("/users", get(users_list).post(users_create))
@@ -52,11 +54,13 @@ pub fn public_router() -> axum::Router<SharedState> {
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
         .route("/auth/password", post(change_password))
+        .route("/auth/recover", post(recover))
+        .route("/auth/recovery-code", post(recovery_code))
 }
 
 /// Paths anyone may call without a key or session.
 pub fn is_open(path: &str) -> bool {
-    ["/auth/config", "/auth/login", "/auth/signup", "/auth/logout"].iter().any(|p| path.ends_with(p)) || crate::identity::is_open(path)
+    ["/auth/config", "/auth/login", "/auth/signup", "/auth/logout", "/auth/recover"].iter().any(|p| path.ends_with(p)) || crate::identity::is_open(path)
 }
 
 pub fn actor(c: &Caller) -> Actor {
@@ -223,6 +227,53 @@ async fn change_password(
     let lib = Arc::clone(&state.library);
     blocking(move || lib.change_password(id, &body.old, &body.new, keep.as_deref())).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct Recovery {
+    name: String,
+    code: String,
+    password: String,
+}
+
+/// A forgotten password: the name and the account's recovery code set a
+/// new one. Wrong codes are counted like wrong passwords (see `guard`).
+/// Answers with the code that replaces the one just used.
+async fn recover(State(state): State<SharedState>, peer: Peer, headers: HeaderMap, Json(body): Json<Recovery>) -> ApiResult<Json<serde_json::Value>> {
+    let ip = crate::identity::client_ip(&state, peer.0, &headers).await;
+    if let Err(wait) = state.guard.check(ip, &body.name, hyrust_core::now_ms()) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("too many wrong tries: try again {}", crate::guard::in_words(wait)),
+        ));
+    }
+    let lib = Arc::clone(&state.library);
+    let name = body.name.clone();
+    match blocking(move || lib.recover_account(&body.name, &body.code, &body.password)).await {
+        Ok(code) => {
+            state.guard.succeeded(ip, &name);
+            Ok(Json(json!({ "recovery_code": code })))
+        }
+        Err(e) => {
+            if e.status == StatusCode::UNAUTHORIZED {
+                state.guard.failed(ip, &name, hyrust_core::now_ms());
+            }
+            Err(e)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct WithPassword {
+    password: String,
+}
+
+/// A new recovery code for the signed-in account, shown this once.
+async fn recovery_code(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Json(body): Json<WithPassword>) -> ApiResult<Json<serde_json::Value>> {
+    let id = caller.user_id.ok_or_else(|| ApiError::forbidden("sign in to an account to make its recovery code"))?;
+    let lib = Arc::clone(&state.library);
+    let code = blocking(move || lib.new_recovery_code(id, &body.password)).await?;
+    Ok(Json(json!({ "recovery_code": code })))
 }
 
 #[derive(Deserialize)]
