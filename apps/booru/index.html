@@ -954,13 +954,16 @@ const ambCv=document.createElement('canvas');ambCv.width=ambCv.height=16;const a
    pixels that are nearly white, nearly black or see-through; worked out
    once per cell and kept on it */
 function ambSample(im,c){if(!amb.on||c.dataset.amb!==undefined||!im.naturalWidth)return;let v='';
-  try{ambCx.clearRect(0,0,16,16);ambCx.drawImage(im,0,0,16,16);const d=ambCx.getImageData(0,0,16,16).data;let r=0,g=0,b=0,n=0;
+  try{ambCx.clearRect(0,0,16,16);ambCx.drawImage(im,0,0,16,16);const d=ambCx.getImageData(0,0,16,16).data,bins=Array.from({length:12},()=>[0,0,0,0]);
     for(let i=0;i<d.length;i+=4){const x=d[i],y=d[i+1],z=d[i+2];if(d[i+3]<128)continue;
-      /* only what has colour counts, and the more colour the more it counts: white paper, black ink and
-         greys say nothing (a page of line art would otherwise wash the ground out towards white) */
+      /* only what has colour counts: white paper, black ink and greys say nothing (a page of line art
+         would otherwise wash the ground out towards white) */
       const mx=Math.max(x,y,z),mn=Math.min(x,y,z),ch=mx-mn,li=(mx+mn)/2;if(ch<26||li>238||li<20)continue;
-      r+=x*ch;g+=y*ch;b+=z*ch;n+=ch;}
-    if(n)v=Math.round(r/n)+','+Math.round(g/n)+','+Math.round(b/n);}catch(e){}
+      /* each pixel goes to its slice of the colour wheel, one pixel one vote: the colour that covers the
+         most of the picture wins, not the loudest one (a small patch of red would outshout a wide sky) */
+      const h=mx===x?((y-z)/ch+6)%6:mx===y?(z-x)/ch+2:(x-y)/ch+4,b=bins[Math.floor(h*2)%12];b[0]+=x;b[1]+=y;b[2]+=z;b[3]++;}
+    let best=-1,top=0;for(let i=0;i<12;i++){const w=bins[i][3]+.5*(bins[(i+1)%12][3]+bins[(i+11)%12][3]);if(w>top){top=w;best=i;}}
+    if(best>=0&&bins[best][3]){const b=bins[best];v=Math.round(b[0]/b[3])+','+Math.round(b[1]/b[3])+','+Math.round(b[2]/b[3]);}}catch(e){}
   c.dataset.amb=v;ambIO.observe(c);}
 const ambIO=new IntersectionObserver(es=>{for(const e of es){if(e.isIntersecting)amb.seen.add(e.target);else amb.seen.delete(e.target);}ambQueue();});
 /* The colour is worked out once the cells on screen have stopped changing
@@ -1012,19 +1015,21 @@ function ambText(){const root=getComputedStyle(document.documentElement),clear=(
 function ambApply(){amb.raf=0;amb.first=0;
   /* The colour is the hue most of the screen leans to, not the average of
      everything: pictures of every colour average out to grey. Each cell
-     goes into one of twelve slices of the colour wheel by its hue, weighed
-     by how much colour it has; the heaviest slice (with its neighbours'
-     help) gives the colour. */
+     votes for one of twelve slices of the colour wheel with its own main
+     colour; the slice with the most votes (with its neighbours' help)
+     gives the colour. Reds and oranges count for less than half: skin,
+     fur and warm light put them in nearly every picture, and counted in
+     full the page would be red or orange whatever is on it. */
   const N=12,bins=Array.from({length:N},()=>[0,0,0,0]);let any=0;
   if(amb.on)for(const c of amb.seen){if(!c.isConnected){amb.seen.delete(c);ambIO.unobserve(c);continue;}
     const v=c.dataset.amb;if(!v||c.classList.contains('sblur'))continue;const p=v.split(',').map(Number),mx=Math.max(...p),mn=Math.min(...p),d=mx-mn;if(d<8)continue;
     const h=mx===p[0]?((p[1]-p[2])/d+6)%6:mx===p[1]?(p[2]-p[0])/d+2:(p[0]-p[1])/d+4,b=bins[Math.floor(h*2)%N];
-    b[0]+=p[0]*d;b[1]+=p[1]*d;b[2]+=p[2]*d;b[3]+=d;any++;}
+    b[0]+=p[0];b[1]+=p[1];b[2]+=p[2];b[3]++;any++;}
   /* nothing on screen to go by (another page, a search still loading, an
      empty list): the colour stays as it was; it only leaves with the setting */
   if(!any){if(!amb.on)ambPaint(null);return;}
-  let best=0,top=-1;for(let i=0;i<N;i++){const w=bins[i][3]+.5*(bins[(i+1)%N][3]+bins[(i+N-1)%N][3]);if(w>top){top=w;best=i;}}
-  const t=[0,0,0,0];for(const[k,f]of[[best,1],[(best+1)%N,.5],[(best+N-1)%N,.5]])for(let i=0;i<4;i++)t[i]+=bins[k][i]*f;
+  const warm=i=>i<=1||i===N-1?.45:1;let best=0,top=-1;for(let i=0;i<N;i++){const w=warm(i)*(bins[i][3]+.5*(bins[(i+1)%N][3]+bins[(i+N-1)%N][3]));if(w>top){top=w;best=i;}}
+  const t=bins[best];
   ambPaint(ambTone(t[0]/t[3],t[1]/t[3],t[2]/t[3]));}
 function setAmbient(patch){Object.assign(amb,patch);amb.last=undefined;try{localStorage.setItem('booru.ambient',JSON.stringify({on:amb.on,strength:amb.strength}))}catch(e){}
   if(amb.on)$$('#grid .cell').forEach(c=>{const im=c.querySelector('img');if(im&&im.complete)ambSample(im,c);});
