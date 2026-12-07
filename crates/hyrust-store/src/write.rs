@@ -756,6 +756,19 @@ impl WriteTxn {
         Ok(())
     }
 
+    /// What the quality scan found for a file.
+    pub fn set_quality(&mut self, file: u32, found: u32) -> Result<()> {
+        self.txn.open_table(tables::QUALITY)?.insert(file, found)?;
+        Ok(())
+    }
+
+    /// Forget every quality finding, for a scan from the start.
+    pub fn clear_quality(&mut self) -> Result<()> {
+        self.txn.delete_table(tables::QUALITY)?;
+        self.txn.open_table(tables::QUALITY)?;
+        Ok(())
+    }
+
     /// Add an entry to the audit log; returns its id.
     pub fn add_audit(&mut self, bytes: &[u8]) -> Result<u64> {
         let id = self.allocate(tables::META_NEXT_AUDIT_ID, 1)?;

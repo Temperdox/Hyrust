@@ -298,6 +298,15 @@ export function DuplicatesIcon() {
   );
 }
 
+export function QualityIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" {...stroke}>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M7 16v-3h3v-3h3V7h4" />
+    </svg>
+  );
+}
+
 export function BarChartIcon() {
   return (
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" {...stroke}>

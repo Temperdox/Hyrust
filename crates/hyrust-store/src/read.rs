@@ -828,6 +828,22 @@ impl ReadTxn {
         Ok(out)
     }
 
+    /// Every file the quality scan has looked at, with what it found. A
+    /// library made before the scan existed has none.
+    pub fn quality_all(&self) -> Result<Vec<(u32, u32)>> {
+        let t = match self.txn.open_table(tables::QUALITY) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut out = Vec::new();
+        for entry in t.iter()? {
+            let (k, v) = entry?;
+            out.push((k.value(), v.value()));
+        }
+        Ok(out)
+    }
+
     /// The newest `limit` audit entries, newest first. A library made
     /// before the log existed has none.
     pub fn audit_newest(&self, limit: usize) -> Result<Vec<(u64, Vec<u8>)>> {

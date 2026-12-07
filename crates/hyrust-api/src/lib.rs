@@ -261,6 +261,8 @@ pub fn router(state: SharedState) -> Router {
         .route("/files/discard", post(handlers::files_discard))
         .route("/files/arrange", post(handlers::files_arrange))
         .route("/duplicates", get(handlers::duplicates))
+        .route("/quality", get(handlers::quality_stats))
+        .route("/quality/scan", post(handlers::quality_scan).delete(handlers::quality_stop))
         .route("/duplicates/stats", get(handlers::duplicates_stats))
         .route("/duplicates/pairs", get(handlers::duplicates_pairs))
         .route("/duplicates/search", post(handlers::duplicates_search))

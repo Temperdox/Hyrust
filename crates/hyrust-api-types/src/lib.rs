@@ -762,6 +762,19 @@ pub struct DuplicateSearchResponse {
     pub elapsed_us: u64,
 }
 
+/// How far the quality scan has got.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct QualityStats {
+    /// Files in my files.
+    pub files: u64,
+    /// Of those, how many the scan has looked at.
+    pub scanned: u64,
+    /// Pictures found enlarged by half again or more.
+    pub enlarged: u64,
+    pub running: bool,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct DuplicateStats {

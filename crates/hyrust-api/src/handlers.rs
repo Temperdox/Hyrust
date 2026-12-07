@@ -397,6 +397,48 @@ pub async fn duplicates(
 
 // Duplicate filter
 
+pub async fn quality_stats(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<hyrust_api_types::QualityStats>> {
+    caller.require(Permission::SearchForAndFetchFiles)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.quality_stats()).await?))
+}
+
+#[derive(Deserialize, Default)]
+pub struct QualityScanBody {
+    /// Forget what was found and look at everything again.
+    #[serde(default)]
+    pub again: bool,
+}
+
+/// Start the quality scan in the background (it reads every picture once,
+/// so it takes a while on a large library); the stats say how far it is.
+pub async fn quality_scan(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    body: Option<Json<QualityScanBody>>,
+) -> ApiResult<Json<hyrust_api_types::QualityStats>> {
+    caller.require(Permission::EditFileRelationships)?;
+    let again = body.map(|b| b.0.again).unwrap_or(false);
+    let lib = Arc::clone(&state.library);
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = lib.quality_scan(again) {
+            tracing::warn!("quality scan: {e}");
+        }
+    });
+    // let it mark itself as running before the answer is read
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.quality_stats()).await?))
+}
+
+pub async fn quality_stop(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<hyrust_api_types::QualityStats>> {
+    caller.require(Permission::EditFileRelationships)?;
+    state.library.quality_scan_stop();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.quality_stats()).await?))
+}
+
 pub async fn duplicates_stats(
     State(state): State<SharedState>,
     Extension(caller): Extension<Caller>,

@@ -14,6 +14,7 @@ import {
   inboxQuery,
   newSearchPage,
   newDuplicatesPage,
+  newQualityPage,
   newStatsPage,
   newSubscriptionsPage,
   pageTitle,
@@ -25,6 +26,7 @@ import {
 import SearchPage from "./SearchPage";
 import DownloaderPage from "./DownloaderPage";
 import StatsPage from "./StatsPage";
+import QualityPage from "./QualityPage";
 import DuplicatesPage from "./DuplicatesPage";
 import SubscriptionsPage from "./SubscriptionsPage";
 import KeysPage from "./KeysPage";
@@ -46,6 +48,7 @@ import {
   BarChartIcon,
   CalendarCheckIcon,
   DuplicatesIcon,
+  QualityIcon,
   CogIcon,
   GridIcon,
   ImportIcon,
@@ -241,6 +244,8 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
         return <CalendarCheckIcon />;
       case "duplicates":
         return <DuplicatesIcon />;
+      case "quality":
+        return <QualityIcon />;
       case "stats":
         return <BarChartIcon />;
       case "keys":
@@ -367,6 +372,13 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
           <DuplicatesIcon />
         </button>
         <button
+          className={"rail-btn" + (active.kind === "quality" ? " active" : "")}
+          onClick={() => switchPage((p) => p.kind === "quality", newQualityPage)}
+          title="low quality: small pictures, and large ones that were blown up"
+        >
+          <QualityIcon />
+        </button>
+        <button
           className={"rail-btn" + (active.kind === "stats" ? " active" : "")}
           onClick={() => switchPage((p) => p.kind === "stats", newStatsPage)}
           title="statistics"
@@ -433,7 +445,7 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
               >
                 <span className="tab-icon">{pageIcon(p)}</span>
                 <span className="tab-title">{pageTitle(p)}</span>
-                {p.kind === "search" && totals[p.id] !== undefined && <span className="tab-count">{totals[p.id]!.toLocaleString()}</span>}
+                {(p.kind === "search" || p.kind === "quality") && totals[p.id] !== undefined && <span className="tab-count">{totals[p.id]!.toLocaleString()}</span>}
                 {ws.pages.length > 1 && (
                   <button
                     className="close"
@@ -476,6 +488,17 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
             <div key={p.id} className="page-slot" hidden={p.id !== active.id}>
               {p.kind === "search" ? (
                 <SearchPage
+                  page={p}
+                  active={p.id === active.id}
+                  onQueryChange={(query) => updatePage(p.id, { query })}
+                  onPageChange={(patch) => updatePage(p.id, patch)}
+                  onOpenSearch={openSearch}
+                  onStatus={setStatus}
+                  onTotal={(t) => setTotal(p.id, t)}
+                  onLibraryChanged={() => stats.refetch()}
+                />
+              ) : p.kind === "quality" ? (
+                <QualityPage
                   page={p}
                   active={p.id === active.id}
                   onQueryChange={(query) => updatePage(p.id, { query })}

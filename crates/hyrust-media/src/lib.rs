@@ -6,6 +6,7 @@
 
 pub mod hash;
 pub mod phash;
+pub mod quality;
 pub mod sniff;
 pub mod thumb;
 pub mod video;

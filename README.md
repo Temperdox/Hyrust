@@ -317,6 +317,27 @@ the other lacks stands out on the copy that has it. It is worked out in
 the browser on small copies of the two. Calling a pair alternates never
 moves tags or urls, whatever the merge toggle says.
 
+## Low quality pictures
+
+The button under duplicates on the rail opens a page of pictures that
+hold little detail: small ones, and large ones that were blown up from
+something small. A scan (started from the page; it reads every picture
+once, so a large library takes a while, and it can be stopped and carried
+on later) estimates how much each picture was enlarged, from two signs:
+pixels that repeat in runs (pixel doubling) and edges that are no longer
+sharp anywhere (smooth enlargement). The page lists pictures whose detail
+is worth less than a size you pick (a 4000 px picture enlarged four times
+counts as 1000 px), or the enlarged ones alone. Under its bar it is an
+ordinary files page, so tags narrow it and what is picked can be trashed.
+The same lists are search terms anywhere: `system:detail<600` and
+`system:enlarged>=2`.
+
+It is an estimate. Strong enlargements (three times and up) are found
+reliably; a mild smooth one (about twice) is often missed, and a picture
+that is soft everywhere (fog, a blurred photo, a soft painting) can read
+as enlarged. Only scanned files are listed; files added later are looked
+at by the next scan.
+
 ## File details
 
 F2 on a selected file (or `i` in the viewer) opens its details: hashes,

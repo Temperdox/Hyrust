@@ -1,4 +1,5 @@
 // Typed client for /api/v1. The types are generated from hyrust-api-types.
+import type { QualityStats } from "./bindings/QualityStats";
 import type { AuditEntry } from "./bindings/AuditEntry";
 import type { ReportUser } from "./bindings/ReportUser";
 import type { ReportedPost } from "./bindings/ReportedPost";
@@ -240,6 +241,15 @@ export class Client {
   }
   status() {
     return this.request<DaemonStatus>("GET", "/status");
+  }
+  qualityStats() {
+    return this.request<QualityStats>("GET", "/quality");
+  }
+  qualityScan(again: boolean) {
+    return this.request<QualityStats>("POST", "/quality/scan", { again });
+  }
+  qualityStop() {
+    return this.request<QualityStats>("DELETE", "/quality/scan");
   }
   duplicateStats() {
     return this.request<DuplicateStats>("GET", "/duplicates/stats");

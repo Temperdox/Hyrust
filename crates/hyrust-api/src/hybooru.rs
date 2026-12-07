@@ -437,8 +437,17 @@ async fn tags(
     }
     let lib = Arc::clone(&state.library);
     let (role, key) = (caller.role, caller.key_prefix.clone());
+    let user = crate::social::keeper(&caller);
     let hits = blocking(move || {
-        let hidden_tags = lib.hidden_tags_for(role, key.as_deref())?;
+        let mut hidden_tags = lib.hidden_tags_for(role, key.as_deref())?;
+        // Tags blocked for this account are not offered to it either.
+        if let Some(u) = user {
+            for t in lib.user_blocked_tags(u)? {
+                if !hidden_tags.contains(&t) {
+                    hidden_tags.push(t);
+                }
+            }
+        }
         let hidden = if hidden_tags.is_empty() { None } else { Some(lib.hidden_files_cached(&hidden_tags)?) };
         lib.autocomplete_visible(None, &prefix, 50, true, &hidden_tags, hidden.as_deref())
     })

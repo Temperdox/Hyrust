@@ -6274,3 +6274,41 @@ button.stream-profile-name {
   overflow: auto;
   padding: 6px 24px 8px;
 }
+
+/* The low quality page: a bar of choices and the scan over an ordinary files page. */
+.quality-page {
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.quality-bar {
+  margin: 14px 24px 0;
+  padding: 12px 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 20px;
+  align-items: center;
+}
+
+.quality-pick,
+.quality-scan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.quality-scan progress {
+  width: 140px;
+  accent-color: var(--accent);
+}
+
+.quality-note {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.quality-body {
+  min-height: 0;
+}

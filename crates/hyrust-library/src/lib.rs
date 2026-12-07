@@ -24,6 +24,7 @@ pub mod network;
 pub mod notices;
 mod ops;
 mod pages;
+mod quality;
 pub mod recover;
 pub mod reports;
 pub mod social;

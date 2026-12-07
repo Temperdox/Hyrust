@@ -103,6 +103,10 @@ pub const COLLECTIONS: TableDefinition<u64, &[u8]> = TableDefinition::new("colle
 pub const SUB_REQUESTS: TableDefinition<u64, &[u8]> = TableDefinition::new("sub_requests");
 /// The audit log: what was done by whom, as JSON, in order.
 pub const AUDIT: TableDefinition<u64, &[u8]> = TableDefinition::new("audit");
+/// What the quality scan found for a file: the long side its detail is
+/// worth in the low 24 bits, and ten times the enlargement it estimated
+/// above them (0: looked at, nothing to say, as for a video).
+pub const QUALITY: TableDefinition<u32, u32> = TableDefinition::new("quality");
 /// (tag service, bad tag) -> good tag: a sibling rule the service holds.
 pub const TAG_SIBLINGS: TableDefinition<(u16, u32), u32> = TableDefinition::new("tag_siblings");
 /// (tag service, child tag) -> postcard(Vec<u32>) parent tags the service holds.
@@ -199,6 +203,7 @@ pub fn create_all(txn: &WriteTransaction) -> Result<()> {
     txn.open_table(COLLECTIONS)?;
     txn.open_table(SUB_REQUESTS)?;
     txn.open_table(AUDIT)?;
+    txn.open_table(QUALITY)?;
     create_derived(txn)
 }
 

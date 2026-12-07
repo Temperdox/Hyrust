@@ -48,6 +48,9 @@ impl Library {
         // `system:job=N` (files a background job produced) is resolved here,
         // outside the index, which knows nothing about jobs.
         let mut job_filters: Vec<(bool, u64)> = Vec::new();
+        // `system:detail<N` and `system:enlarged>=N` (what the quality scan
+        // found) likewise.
+        let mut quality_filters: Vec<(bool, RoaringBitmap)> = Vec::new();
         let mut plain: Vec<String> = Vec::new();
         for t in terms {
             let (negate, body) = match t.strip_prefix('-') {
@@ -65,7 +68,10 @@ impl Library {
                     })?;
                     job_filters.push((negate, id));
                 }
-                None => plain.push(t.clone()),
+                None => match self.quality_term(body)? {
+                    Some(files) => quality_filters.push((negate, files)),
+                    None => plain.push(t.clone()),
+                },
             }
         }
         let query = Query {
@@ -74,6 +80,13 @@ impl Library {
             predicates: parse_terms(&plain)?,
         };
         let mut result = self.index.search(&query)?;
+        for (negate, files) in quality_filters {
+            if negate {
+                result -= files;
+            } else {
+                result &= files;
+            }
+        }
         for (negate, id) in job_filters {
             let bm = self.job_file_bitmap(id)?;
             if negate {
