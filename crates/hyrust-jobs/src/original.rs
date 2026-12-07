@@ -92,8 +92,11 @@ pub async fn e621_turn(url: &str) {
     let mut last = LAST.lock().await;
     if let Some(at) = *last {
         let gap = std::time::Duration::from_secs(10);
-        if at.elapsed() < gap {
-            tokio::time::sleep(gap - at.elapsed()).await;
+        // Read the clock once: a second reading can pass the gap, and
+        // subtracting a longer time from a shorter one panics.
+        let wait = gap.saturating_sub(at.elapsed());
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
         }
     }
     *last = Some(std::time::Instant::now());
