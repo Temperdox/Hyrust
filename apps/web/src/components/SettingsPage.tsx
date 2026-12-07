@@ -25,6 +25,7 @@ import {
 } from "../state/streamMode";
 import { formatSize } from "./tags";
 import { LibraryCard } from "./LibrarySetup";
+import TagInput from "./TagInput";
 
 /// "8 GB", "512 MB" from a byte count (null: not set).
 function gb(bytes: bigint | number | null | undefined): string {
@@ -699,9 +700,9 @@ function TagRulesCard() {
     <>
       {pairs.map((p, i) => (
         <div className="pair-row" key={i}>
-          <input value={p[0]} placeholder={left} spellCheck={false} onChange={(e) => set(pairs.map((x, j) => (j === i ? [e.target.value, x[1]] : x)))} />
+          <TagInput value={p[0]} placeholder={left} onChange={(t) => set(pairs.map((x, j) => (j === i ? [t, x[1]] : x)))} />
           <span className="muted">→</span>
-          <input value={p[1]} placeholder={right} spellCheck={false} onChange={(e) => set(pairs.map((x, j) => (j === i ? [x[0], e.target.value] : x)))} />
+          <TagInput value={p[1]} placeholder={right} onChange={(t) => set(pairs.map((x, j) => (j === i ? [x[0], t] : x)))} />
           <button className="small danger" onClick={() => set(pairs.filter((_, j) => j !== i))}>
             remove
           </button>
