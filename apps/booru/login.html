@@ -42,25 +42,25 @@
   <h1>booru<b>·</b></h1>
   <div class="tabs hidden" id="tabs"><button id="t-in" class="cur" type="button">sign in</button><button id="t-up" type="button">sign up</button></div>
   <form id="f-in">
-    <input id="in-name" placeholder="name" autocomplete="username" autofocus>
-    <input id="in-pass" type="password" placeholder="password" autocomplete="current-password">
+    <input aria-label="name" id="in-name" placeholder="name" autocomplete="username" autofocus>
+    <input aria-label="password" id="in-pass" type="password" placeholder="password" autocomplete="current-password">
     <button class="go" id="in-go">sign in</button>
     <a class="lnk" id="forgot" href="#">forgot password?</a>
   </form>
   <form id="f-up" class="hidden">
-    <input id="up-name" placeholder="name (3 to 32: letters, digits, _ - .)" autocomplete="username">
-    <input id="up-pass" type="password" placeholder="password (8 or more)" autocomplete="new-password">
-    <input id="up-pass2" type="password" placeholder="password again" autocomplete="new-password">
-    <input id="up-invite" class="hidden" placeholder="invite code" autocomplete="off" spellcheck="false">
+    <input aria-label="name" id="up-name" placeholder="name (3 to 32: letters, digits, _ - .)" autocomplete="username">
+    <input aria-label="password" id="up-pass" type="password" placeholder="password (8 or more)" autocomplete="new-password">
+    <input aria-label="password again" id="up-pass2" type="password" placeholder="password again" autocomplete="new-password">
+    <input aria-label="invite code" id="up-invite" class="hidden" placeholder="invite code" autocomplete="off" spellcheck="false">
     <p class="note" id="up-note"></p>
     <button class="go" id="up-go">sign up</button>
   </form>
   <form id="f-rec" class="hidden">
     <p class="note">Enter your name and the recovery code you made in settings, and choose a new password. No code? Ask an admin: they can set a new password for you.</p>
-    <input id="rc-name" placeholder="name" autocomplete="username">
-    <input id="rc-code" placeholder="recovery code (XXXXX-XXXXX-XXXXX-XXXXX)" autocomplete="off" spellcheck="false">
-    <input id="rc-pass" type="password" placeholder="new password (8 or more)" autocomplete="new-password">
-    <input id="rc-pass2" type="password" placeholder="new password again" autocomplete="new-password">
+    <input aria-label="name" id="rc-name" placeholder="name" autocomplete="username">
+    <input aria-label="recovery code" id="rc-code" placeholder="recovery code (XXXXX-XXXXX-XXXXX-XXXXX)" autocomplete="off" spellcheck="false">
+    <input aria-label="new password" id="rc-pass" type="password" placeholder="new password (8 or more)" autocomplete="new-password">
+    <input aria-label="new password again" id="rc-pass2" type="password" placeholder="new password again" autocomplete="new-password">
     <button class="go" id="rc-go">set new password</button>
     <a class="lnk" id="rc-back" href="#">back to sign in</a>
   </form>

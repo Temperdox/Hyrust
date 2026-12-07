@@ -3,4 +3,4 @@
 /**
  * What to do with reported posts.
  */
-export type ReportAction = "remove" | "blacklist" | "dismiss";
+export type ReportAction = "remove" | "blacklist" | "blocktags" | "dismiss";

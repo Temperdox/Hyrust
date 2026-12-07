@@ -1,3 +1,4 @@
+import { pressable } from "./a11y";
 import Select from "./Select";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -670,7 +671,7 @@ function CollectionPanel({
 
   return (
     <section ref={root} className={"card sub-panel tint-" + collectionState(s) + (s.paused ? " paused" : "") + (open ? " open" : " closed")}>
-      <header className="sub-hero" onClick={onToggle} role="button" aria-expanded={open} title={stateHint(collectionState(s))}>
+      <header className="sub-hero" onClick={onToggle} {...pressable(onToggle)} aria-expanded={open} title={stateHint(collectionState(s))}>
         <span className={"chev" + (open ? " open" : "")}>
           <ChevronIcon />
         </span>
@@ -679,7 +680,7 @@ function CollectionPanel({
           <div className="facts">{open ? facts.map((f, i) => <span key={i}>{f}</span>) : <span>{summarise(s)}</span>}</div>
         </div>
         <HeatGlyph s={s} />
-        <div className="actions" onClick={(e) => e.stopPropagation()}>
+        <div className="actions" role="presentation" onClick={(e) => e.stopPropagation()}>
           <button
             className="small"
             onClick={() => onAction("run")}

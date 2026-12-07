@@ -394,14 +394,20 @@ the accounts page.
 
 ### Reported posts and the audit log
 
-Anyone with an approved account can report a post on the booru, with a
-few words about why. In the app, the accounts page has a post review card
-for those who may review (the account settings name the least role, and
-any accounts besides). It lists the accounts with reports waiting rather
-than the posts; opening one shows what that account reported as a grid
-that can be searched by tags. The picked posts are removed (sent to the
-trash), hidden from the account that reported them and nobody else, or
-the reports are dismissed.
+Anyone with an approved account can report a post on the booru. The
+report names which of the post's tags are the trouble (one at least, when
+the post has any), with a few words about why if they like. In the app,
+the accounts page has a post review card for those who may review (the
+account settings name the least role, and any accounts besides). It lists
+the accounts with reports waiting rather than the posts; opening one shows
+what that account reported as a grid that can be searched by tags, each
+post with the tags its report named. For the picked posts a reviewer can:
+
+- block the image for the account that reported it, and nobody else;
+- block a tag for that account, picked from the tags the reports named:
+  the account then sees no post with that tag, and nobody else is affected;
+- delete the image (it goes to the trash, gone for everyone);
+- dismiss the reports.
 
 Each of those, and every change to accounts, invites, the account
 settings and subscription requests, is a line in the audit log, which has

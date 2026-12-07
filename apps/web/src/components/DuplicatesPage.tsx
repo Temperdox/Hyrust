@@ -1,3 +1,4 @@
+import { pressable } from "./a11y";
 import Select from "./Select";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -541,7 +542,7 @@ function Side({
           <video src={client.contentUrl(file.id)} controls muted loop controlsList="nofullscreen" onDoubleClick={(e) => e.preventDefault()} />
         )}
       </div>
-      <div className="dupes-facts" onClick={onCompare} title="compare tags and details of both files">
+      <div className="dupes-facts" onClick={onCompare} {...pressable(onCompare)} title="compare tags and details of both files">
         <div className="fact-head">
           <b>{label}</b>
           <span className="muted">file {file.id}</span>

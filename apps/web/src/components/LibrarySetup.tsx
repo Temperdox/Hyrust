@@ -171,7 +171,7 @@ export function LibraryDialog({
     );
   }
   return (
-    <div className="modal" onMouseDown={(e) => !busy && e.target === e.currentTarget && onClose()}>
+    <div className="modal" role="presentation" onMouseDown={(e) => !busy && e.target === e.currentTarget && onClose()}>
       <div className="dialog setup-dialog" role="dialog" aria-label="library">
         <div className="dialog-head">
           <strong>{status.needs_welcome ? "Welcome to Hyrust" : "Library"}</strong>

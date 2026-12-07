@@ -620,6 +620,10 @@
   .dlg .acts button.b{padding:9px 18px;font-size:13px;border-radius:10px}
   .dlg .acts button.b.quiet{background:color-mix(in srgb,var(--fg) 10%,var(--bg2));color:var(--fg)}
   .dlg .acts button.b.quiet:hover{background:color-mix(in srgb,var(--fg) 18%,var(--bg2));color:var(--fg);filter:none}
+  /* the report dialog's tags: two columns that scroll, so a post with many tags still fits */
+  .rep-tags{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;max-height:230px;overflow:auto;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--bg)}
+  .dlg .rep-tags label.chk{margin:0;font-weight:500;min-width:0;cursor:pointer} .rep-tags label.chk span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dlg .acts button.b:disabled{opacity:.5;cursor:default}
   /* dialogs that pick from lists: the blacklist's two boxes, the collections' rows */
   .dlg form.wide{width:min(720px,100%)}
   .pick2{display:grid;grid-template-columns:1fr 1fr;gap:14px} @media(max-width:620px){.pick2{grid-template-columns:1fr}}
@@ -728,7 +732,7 @@
 </style>
 
 <header id="top">
-  <a class="tbrand" onclick="goHome()" title="all posts">booru<b>·</b></a>
+  <a class="tbrand" href="./" onclick="goHome();return false" title="all posts">booru<b>·</b></a>
   <nav class="nav" id="nav" aria-label="pages"></nav>
   <div id="who" class="who"></div>
 </header>
@@ -737,12 +741,12 @@
 <aside id="side">
   <div class="side-h">Posts <span class="count" id="count"></span></div>
   <form class="sform" onsubmit="event.preventDefault();doSearch()">
-    <input id="search" placeholder="search tags…" autocomplete="off" spellcheck="false">
-    <button type="submit" title="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg></button>
+    <input id="search" aria-label="search tags" placeholder="search tags…" autocomplete="off" spellcheck="false">
+    <button type="submit" title="search" aria-label="search"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg></button>
   </form>
-  <div class="side-tools"><button class="tool" id="surprise-btn" title="put what is listed in a new order: most like what you favourited and voted up, least looked at first" onclick="surpriseMe()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.900-5.100L5 10l5.100-1.900z"/><path d="M19 15l.8 2.200L22 18l-2.200.8L19 21l-.8-2.200L16 18l2.200-.8z"/></svg> surprise me</button><button class="tool" id="layout-btn" title="layout settings" onclick="toggleLayoutPop()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg> layout</button></div>
+  <div class="side-tools"><button class="tool" id="surprise-btn" title="put what is listed in a new order: most like what you favourited and voted up, least looked at first" onclick="surpriseMe()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.900-5.100L5 10l5.100-1.900z"/><path d="M19 15l.8 2.200L22 18l-2.200.8L19 21l-.8-2.200L16 18l2.200-.8z"/></svg> surprise me</button><button class="tool" id="layout-btn" title="layout settings" onclick="toggleLayoutPop()"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg> layout</button></div>
   <button class="tool wide hidden" id="reset-view" title="back to the usual order" onclick="resetView()">reset view</button>
-  <div class="side-h" id="side-tags-h" onclick="$('#side').classList.toggle('open')">Tags <span class="tgl">show / hide</span></div>
+  <div class="side-h" id="side-tags-h" role="button" tabindex="0" onclick="$('#side').classList.toggle('open')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}">Tags <span class="tgl">show / hide</span></div>
   <ul class="stags" id="stags"></ul>
   <div class="side-empty hidden" id="stags-empty">no tags on these posts</div>
 </aside>
@@ -777,14 +781,14 @@
     <div class="post-side">
       <button class="b pbtn" onclick="closePost()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg>back to search</button>
       <form class="sform" onsubmit="event.preventDefault();postSearch()">
-        <input id="psearch" placeholder="search tags…" autocomplete="off" spellcheck="false">
-        <button type="submit" title="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg></button>
+        <input id="psearch" aria-label="search tags" placeholder="search tags…" autocomplete="off" spellcheck="false">
+        <button type="submit" title="search" aria-label="search"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg></button>
       </form>
       <div class="pacts" id="pacts"></div>
       <div id="ptags"></div>
       <div class="pinfo" id="pinfo"></div>
     </div>
-    <div class="post-main"><img id="pimg" alt="" onclick="viewFromPost()"><video id="pvid" controls loop playsinline style="display:none;max-width:100%;max-height:100%;object-fit:contain"></video></div>
+    <div class="post-main"><img id="pimg" alt="the post: press to look at it larger" role="button" tabindex="0" onclick="viewFromPost()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"><video id="pvid" controls loop playsinline style="display:none;max-width:100%;max-height:100%;object-fit:contain"></video></div>
   </div>
 </div>
 <div id="settings">
@@ -794,10 +798,10 @@
       <h3>your account</h3>
       <p class="hint" id="ac-hint">How you appear here, and what you see. Kept with your account, on any device you sign in from.</p>
       <div class="acct-top"><span id="ac-avatar"></span>
-        <div class="acct-av"><input type="file" id="ac-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+        <div class="acct-av"><input type="file" id="ac-file" aria-label="a picture for your account" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
           <button class="b" onclick="$('#ac-file').click()">choose a picture</button><button class="b" id="ac-avdel" onclick="removeAvatar()">remove</button>
           <span class="note">you choose the part to show; kept with your account on the server</span></div></div>
-      <div class="reqform hidden" id="ac-name-row"><input id="ac-name" maxlength="32" placeholder="your name here" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter')renameMe()"><button class="b" onclick="renameMe()">change name</button></div>
+      <div class="reqform hidden" id="ac-name-row"><input id="ac-name" aria-label="your name" maxlength="32" placeholder="your name here" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter')renameMe()"><button class="b" onclick="renameMe()">change name</button></div>
       <label class="fl">about you<textarea id="ac-bio" class="short" maxlength="500"></textarea></label>
       <div class="two">
         <label class="fl">blacklist<span class="note">one search per line; posts any line catches are left out of your listings</span><textarea id="ac-black" spellcheck="false" placeholder="one search per line"></textarea></label>
@@ -806,10 +810,10 @@
       <div class="set-actions"><button class="b" onclick="saveAccount()">save</button><span class="note" id="ac-note"></span></div>
       <div id="ac-secrets">
       <h3 class="sub">password</h3>
-      <div class="reqform"><input type="password" id="ac-old" placeholder="current password" autocomplete="current-password"><input type="password" id="ac-new" placeholder="new password (8 or more)" autocomplete="new-password"><button class="b" onclick="changePassword()">change</button></div>
+      <div class="reqform"><input type="password" id="ac-old" aria-label="current password" placeholder="current password" autocomplete="current-password"><input type="password" id="ac-new" aria-label="new password" placeholder="new password (8 or more)" autocomplete="new-password"><button class="b" onclick="changePassword()">change</button></div>
       <h3 class="sub">account recovery</h3>
       <p class="hint" id="rc-hint"></p>
-      <div class="reqform"><input type="password" id="rc-pass" placeholder="your password" autocomplete="current-password"><button class="b" id="rc-go" onclick="makeRecovery()">make a recovery code</button></div>
+      <div class="reqform"><input type="password" id="rc-pass" aria-label="your password" placeholder="your password" autocomplete="current-password"><button class="b" id="rc-go" onclick="makeRecovery()">make a recovery code</button></div>
       <div class="rcode hidden" id="rc-box"><code id="rc-code"></code><button class="b" onclick="copyText($('#rc-code').textContent);toast('copied')">copy</button>
         <span class="note">Shown this once. Keep it somewhere safe, away from your password: with your name it sets a new password.</span></div>
       </div>
@@ -822,7 +826,7 @@
       <div class="st-switches">
         <label class="chk"><input type="checkbox" id="st-blur-on"> blur posts</label>
         <label class="chk"><input type="checkbox" id="st-hide-on"> hide posts</label>
-        <div class="slider">blur strength <input type="range" id="st-strength" min="4" max="60"><b id="st-strength-v"></b></div>
+        <div class="slider">blur strength <input type="range" id="st-strength" aria-label="blur strength" min="4" max="60"><b id="st-strength-v"></b></div>
       </div>
       <p class="hint st-phint"><b>profiles</b> Tick the ones to use: stream mode blurs and hides what any ticked profile lists. Click a name to edit it.</p>
       <div class="st-profiles" id="st-profiles"></div>
@@ -835,11 +839,11 @@
         <div class="stream-cols">
           <div>
             <div class="st-label">blur these</div>
-            <textarea id="st-blur" spellcheck="false" placeholder="*"></textarea>
+            <textarea id="st-blur" aria-label="blur list: one search per line" spellcheck="false" placeholder="*"></textarea>
           </div>
           <div>
             <div class="st-label">hide these</div>
-            <textarea id="st-hide" spellcheck="false" placeholder="one search per line"></textarea>
+            <textarea id="st-hide" aria-label="hide list: one search per line" spellcheck="false" placeholder="one search per line"></textarea>
           </div>
         </div>
         <div class="set-actions"><button class="b" id="st-save" onclick="saveStreamLists()">save profile</button><span class="note" id="st-note"></span></div>
@@ -853,7 +857,7 @@
         Drag a piece back to the left, or onto the bin, to remove it. The line underneath is the search; type or paste a
         line there to see it as pieces.</p>
       <div class="bk" id="bk"></div>
-      <div class="pz-out"><input id="pz-line" spellcheck="false" autocomplete="off" placeholder="the search appears here"><span class="pz-count" id="pz-count"></span></div>
+      <div class="pz-out"><input id="pz-line" aria-label="the search the blocks make" spellcheck="false" autocomplete="off" placeholder="the search appears here"><span class="pz-count" id="pz-count"></span></div>
       <p class="pz-say" id="pz-say"></p>
       <div class="set-actions">
         <button class="b" id="pz-blur" onclick="pzAdd('blur')">add to blur list</button>
@@ -902,7 +906,7 @@ dog</code><span>two lines: two searches; a post <b>any line</b> catches</span></
       <p class="hint">Off unless you turn it on. The whole page (behind the posts, the bars, the sidebar and these cards) takes the average colour of the thumbnails on screen (white and black left out) and shifts as you scroll; the theme's own glow stays on top of it. Blurred posts are not counted. <b>It needs hardware acceleration in your browser and costs extra processing and battery</b>: leave it off on a slow device or if scrolling stutters. Kept in this browser.</p>
       <div class="st-switches">
         <label class="chk"><input type="checkbox" id="amb-on"> colour the background from the posts on screen</label>
-        <div class="slider">strength <input type="range" id="amb-strength" min="10" max="100"><b id="amb-strength-v"></b></div>
+        <div class="slider">strength <input type="range" id="amb-strength" aria-label="background colour strength" min="10" max="100"><b id="amb-strength-v"></b></div>
       </div>
     </section>
     <section class="card">
@@ -917,13 +921,13 @@ dog</code><span>two lines: two searches; a post <b>any line</b> catches</span></
   <div class="lp-row">View<div class="seg" data-k="view"><button data-v="grid">Grid</button><button data-v="list">List</button></div></div>
   <div class="lp-row">Image Crop<div class="seg" data-k="crop"><button data-v="crop">Crop</button><button data-v="full">Full</button></div></div>
   <div class="lp-row">Card Size<div class="seg col" data-k="size">
-    <button data-v="small"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="3" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="3" width="4.5" height="4.5" rx="1"/><rect x="3" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="3" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="16.5" width="4.5" height="4.5" rx="1"/></svg>Small</button>
-    <button data-v="medium"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>Medium</button>
-    <button data-v="large"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>Large</button></div></div>
+    <button data-v="small"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="3" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="3" width="4.5" height="4.5" rx="1"/><rect x="3" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="3" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="16.5" width="4.5" height="4.5" rx="1"/></svg>Small</button>
+    <button data-v="medium"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>Medium</button>
+    <button data-v="large"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>Large</button></div></div>
   <div class="lp-row">Hover Text<div class="seg col" data-k="hover">
-    <button data-v="short"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M7.5 10h9"/></svg>Short</button>
-    <button data-v="long"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M7.5 9h9M7.5 12.5h9M7.5 16h6"/></svg>Long</button>
-    <button data-v="none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M4 20 20 4"/></svg>None</button></div></div>
+    <button data-v="short"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M7.5 10h9"/></svg>Short</button>
+    <button data-v="long"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M7.5 9h9M7.5 12.5h9M7.5 16h6"/></svg>Long</button>
+    <button data-v="none"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M4 20 20 4"/></svg>None</button></div></div>
   <div class="lp-row">Corner Ribbons<button class="sw" data-k="ribbons" title="format and length on videos and animations"></button></div>
   <div class="lp-row">Sticky Searchbar<button class="sw" data-k="sticky"></button></div>
 </div>
@@ -936,8 +940,8 @@ dog</code><span>two lines: two searches; a post <b>any line</b> catches</span></
 <div id="ss" aria-hidden="true"><div id="ss-note"></div></div>
 <div id="ss-panel" aria-label="slideshow settings"></div>
 <div id="ss-dock"><div id="ss-keys" aria-label="keys">
-  <span><kbd data-key="ArrowLeft" aria-label="left arrow"><svg viewBox="0 0 24 24"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></kbd>previous</span>
-  <span><kbd data-key="ArrowRight" aria-label="right arrow"><svg viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg></kbd>next</span>
+  <span><kbd data-key="ArrowLeft" aria-label="left arrow"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></kbd>previous</span>
+  <span><kbd data-key="ArrowRight" aria-label="right arrow"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg></kbd>next</span>
   <span><kbd class="wide" data-key=" ">space</kbd><i id="ss-pause-word" style="font-style:normal">pause</i></span>
   <span><kbd data-key="Escape">esc</kbd>stop</span></div>
 <button id="ss-go" class="b" onclick="ssToggle()">start slideshow</button></div>
@@ -1643,9 +1647,22 @@ const FLAG='<svg viewBox="0 0 24 24" aria-hidden="true" style="fill:none;stroke:
 async function reportPost(id){
   if(ME.reported.has(id)){const got=await ask({title:'Take the report back?',text:'The staff will no longer be asked to look at post #'+id+'.',ok:'take it back'});if(!got)return;
     act(send('DELETE',`/api/post/${id}/report`).then(()=>{ME.reported.delete(id);renderPacts();toast('report taken back');}));return;}
-  const got=await ask({title:'Report post #'+id,text:'The staff will look at it. They can remove it, or hide it from you alone.',ok:'report',
-    fields:[{name:'reason',label:'why (optional)',placeholder:'what is wrong with it?',max:300}]});if(!got)return;
-  act(send('PUT',`/api/post/${id}/report`,{reason:got.reason||''}).then(()=>{ME.reported.add(id);renderPacts();toast('reported: the staff will look at it');}));}
+  // the post's tags, to pick the ones that are the trouble from
+  let tags;try{const p=state.post&&state.post.id===id&&state.post.tags?state.post:await api('/api/post/'+id);tags=Object.keys(p.tags||{}).sort();}catch(e){toast(e.message,1);return;}
+  const got=await new Promise(done=>{const d=$('#dlg'),was=document.activeElement;
+    d.innerHTML=`<form><h3 id="dlg-title">Report post #${id}</h3>`+
+      `<p>${tags.length?'Pick the tags that are the trouble: one at least. ':'This post has no tags to pick from. '}The staff can remove the post, hide it from you alone, or hide everything with one of its tags from you alone.</p>`+
+      (tags.length?`<div class="rep-tags" role="group" aria-label="the tags of the post">${tags.map(t=>`<label class="chk"><input type="checkbox" value="${esc(t)}"><span>${esc(t)}</span></label>`).join('')}</div>`:'')+
+      `<label>why (optional)<input name="reason" maxlength="300" placeholder="what is wrong with it?" autocomplete="off"></label>`+
+      `<div class="acts"><button type="button" class="b quiet" data-no>cancel</button><button type="submit" class="b"${tags.length?' disabled':''}>report</button></div></form>`;
+    const form=d.firstChild,go=form.querySelector('[type=submit]'),picked=()=>[...form.querySelectorAll('.rep-tags input:checked')].map(x=>x.value),
+      end=v=>{dlgEnd=null;d.classList.add('hidden');d.innerHTML='';d.onmousedown=null;try{was&&was.focus();}catch(e){}done(v);};dlgEnd=end;
+    if(tags.length)form.querySelector('.rep-tags').onchange=()=>{const n=picked().length;go.disabled=!n;go.textContent=n?`report (${n} ${n===1?'tag':'tags'})`:'report';};
+    form.onsubmit=e=>{e.preventDefault();const t=picked();if(t.length||!tags.length)end({tags:t,reason:form.elements.reason.value.trim()});};
+    form.querySelector('[data-no]').onclick=()=>end(null);d.onmousedown=e=>{if(e.target===d)end(null);};
+    d.classList.remove('hidden');form.querySelector('.rep-tags input,[name=reason]').focus();});
+  if(!got)return;
+  act(send('PUT',`/api/post/${id}/report`,got).then(()=>{ME.reported.add(id);renderPacts();toast('reported: the staff will look at it');}));}
 
 /* a small menu at the pointer: {title}, {label, on, act}, or null for a line */
 function showMenu(x,y,items){const m=$('#ctx');m.innerHTML='';

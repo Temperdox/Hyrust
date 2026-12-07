@@ -34,7 +34,7 @@ export default function ConfirmDialog({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onCancel]);
   return (
-    <div className="modal" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+    <div className="modal" role="presentation" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
       <div className="dialog confirm-dialog" role="alertdialog" aria-label={title}>
         <div className="dialog-head">
           <strong>{title}</strong>

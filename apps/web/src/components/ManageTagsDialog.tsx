@@ -80,7 +80,7 @@ export default function ManageTagsDialog({
   }
 
   return (
-    <div className="modal" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal" role="presentation" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog manage-tags" role="dialog" aria-label="manage tags">
         <div className="dialog-head">
           <strong>manage tags</strong>
@@ -195,10 +195,12 @@ export default function ManageTagsDialog({
             }}
           />
           {hits.length > 0 && (
-            <ul className="suggestions static">
+            <ul className="suggestions static" role="listbox" aria-label="tag suggestions">
               {hits.map((h, i) => (
                 <li
                   key={h.tag}
+                  role="option"
+                  aria-selected={i === highlight}
                   className={i === highlight ? "active" : ""}
                   onMouseDown={() => {
                     edit.mutate({ add: [h.tag] });

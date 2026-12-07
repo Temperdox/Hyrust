@@ -183,9 +183,9 @@ export default function SearchPanel({
         onBlur={() => setTimeout(() => setFocused(false), 150)}
       />
       {focused && anchor && hits.length > 0 && (
-        <ul className="suggestions floating" style={{ left: anchor.left, top: anchor.top, width: anchor.width }}>
+        <ul className="suggestions floating" role="listbox" aria-label="tag suggestions" style={{ left: anchor.left, top: anchor.top, width: anchor.width }}>
           {hits.map((h, i) => (
-            <li key={h.tag} className={(i === highlight ? "active " : "") + namespaceClass(h.tag)} onMouseDown={() => add((negative ? "-" : "") + h.tag)}>
+            <li key={h.tag} role="option" aria-selected={i === highlight} className={(i === highlight ? "active " : "") + namespaceClass(h.tag)} onMouseDown={() => add((negative ? "-" : "") + h.tag)}>
               <span className={"tag" + (negative ? " neg" : "")}>
                 {negative ? "-" : ""}
                 {h.tag}
@@ -223,10 +223,12 @@ export default function SearchPanel({
             </button>
           </span>
         </div>
-        <ul className="listbox predicates" tabIndex={0} onKeyDown={onListKey}>
+        <ul className="listbox predicates" role="listbox" aria-label="search terms" tabIndex={0} onKeyDown={onListKey}>
           {query.terms.map((t) => (
             <li
               key={t}
+              role="option"
+              aria-selected={selectedTerm === t}
               className={
                 (t.startsWith("system:") ? "ns ns-system" : namespaceClass(t.replace(/^-/, ""))) +
                 (t.startsWith("-") ? " negative" : "") +

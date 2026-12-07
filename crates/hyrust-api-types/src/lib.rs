@@ -952,6 +952,8 @@ pub struct ReportedPost {
     /// The file's content hash, for a link to it.
     pub sha256: String,
     pub mime: String,
+    /// The tags of the post the account named as the trouble.
+    pub tags: Vec<String>,
 }
 
 /// What to do with reported posts.
@@ -963,6 +965,9 @@ pub enum ReportAction {
     Remove,
     /// Hide the posts from the account that reported them, and nobody else.
     Blacklist,
+    /// Hide every post with the given tags from the account that reported
+    /// these, and nobody else; the reports are settled.
+    BlockTags,
     /// Leave the posts as they are and clear the reports.
     Dismiss,
 }
@@ -972,6 +977,9 @@ pub enum ReportAction {
 pub struct ResolveReportsBody {
     pub files: Vec<u32>,
     pub action: ReportAction,
+    /// For `BlockTags`: the tags to hide from the account.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -979,6 +987,9 @@ pub struct ResolveReportsBody {
 pub struct NewReport {
     #[serde(default)]
     pub reason: String,
+    /// Which of the post's tags are the trouble: one at least.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// A line of the audit log: what was done, by whom, and whether it can be

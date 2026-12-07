@@ -126,10 +126,12 @@ export default function TagListInput({
         }}
       />
       {anchor && hits.length > 0 && (
-        <ul className="suggestions floating" style={{ left: anchor.left, top: anchor.top, width: anchor.width }}>
+        <ul className="suggestions floating" role="listbox" aria-label="tag suggestions" style={{ left: anchor.left, top: anchor.top, width: anchor.width }}>
           {hits.map((h, i) => (
             <li
               key={h.tag}
+              role="option"
+              aria-selected={i === highlight}
               className={(i === highlight ? "active " : "") + namespaceClass(h.tag)}
               onMouseDown={(e) => {
                 e.preventDefault();

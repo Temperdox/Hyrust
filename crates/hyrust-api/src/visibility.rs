@@ -18,7 +18,16 @@ pub async fn hidden(state: &SharedState, caller: &Caller) -> Result<Option<Arc<R
     Ok(blocking(move || {
         let rules = lib.hidden_for(role, prefix.as_deref())?;
         let own = match user {
-            Some(u) => lib.user_hidden(u)?,
+            Some(u) => {
+                // The posts hidden from this account, and every post with a
+                // tag blocked for it.
+                let mut own = lib.user_hidden(u)?;
+                let tags = lib.user_blocked_tags(u)?;
+                if !tags.is_empty() {
+                    own |= &*lib.hidden_files_cached(&tags)?;
+                }
+                own
+            }
             None => RoaringBitmap::new(),
         };
         if own.is_empty() {

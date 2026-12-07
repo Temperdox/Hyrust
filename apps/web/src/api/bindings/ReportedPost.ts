@@ -11,4 +11,8 @@ reason: string, at_ms: number,
 /**
  * The file's content hash, for a link to it.
  */
-sha256: string, mime: string, };
+sha256: string, mime: string, 
+/**
+ * The tags of the post the account named as the trouble.
+ */
+tags: Array<string>, };

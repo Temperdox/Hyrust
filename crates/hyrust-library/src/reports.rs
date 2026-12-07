@@ -4,9 +4,11 @@
 //!   with a few words if it likes. Those who may review (the account
 //!   settings name the least role, and any accounts besides) see the
 //!   accounts with reports waiting, and each one's reported posts. A report
-//!   ends one of three ways: the post is removed (sent to the trash, gone
-//!   for everyone), the post is hidden from the account that reported it
-//!   and nobody else, or the report is dismissed.
+//!   names which of the post's tags are the trouble. It ends one of four
+//!   ways: the post is removed (sent to the trash, gone for everyone), the
+//!   post is hidden from the account that reported it and nobody else,
+//!   tags are blocked for that account (every post with one of them is
+//!   hidden from it, and nobody else), or the report is dismissed.
 //! * **The audit log.** What was done to reports, accounts and requests,
 //!   by whom, in order. A line that can be undone carries what it takes to
 //!   put things back.
@@ -24,6 +26,10 @@ use crate::{Library, LibraryError, Result};
 
 const REPORTS: &str = "reports";
 const HIDDEN: &str = "hidden";
+const BLOCKED_TAGS: &str = "blocked_tags";
+/// Tags a report can name, and tags that can be blocked for one account.
+pub const MAX_REPORT_TAGS: usize = 20;
+pub const MAX_BLOCKED_TAGS: usize = 500;
 /// Reports one account can have waiting.
 pub const MAX_REPORTS: usize = 500;
 pub const MAX_REASON: usize = 300;
@@ -44,6 +50,8 @@ pub(crate) struct Report {
     #[serde(default)]
     reason: String,
     at_ms: u64,
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 /// What it takes to put a change back.
@@ -58,6 +66,9 @@ pub(crate) struct Undo {
     /// Files to show an account again.
     #[serde(default)]
     pub(crate) unhide: Option<(u32, Vec<u32>)>,
+    /// Tags to stop blocking for an account.
+    #[serde(default)]
+    pub(crate) unblock_tags: Option<(u32, Vec<String>)>,
     /// An account's role as it was.
     #[serde(default)]
     pub(crate) role: Option<(u32, Role)>,
@@ -111,6 +122,27 @@ fn put_hidden(w: &mut WriteTxn, user: u32, bm: &RoaringBitmap) -> Result<()> {
     Ok(())
 }
 
+fn blocked_of(bytes: Option<Vec<u8>>) -> Result<Vec<String>> {
+    Ok(match bytes {
+        Some(b) => decode_json(&b)?,
+        None => Vec::new(),
+    })
+}
+
+fn put_blocked(w: &mut WriteTxn, user: u32, tags: &[String]) -> Result<()> {
+    if tags.is_empty() {
+        w.put_user_data(user, BLOCKED_TAGS, None)?;
+    } else {
+        w.put_user_data(user, BLOCKED_TAGS, Some(&encode_json(&tags)?))?;
+    }
+    Ok(())
+}
+
+/// A tag as the library keeps it: lower case, spaces for underscores.
+fn tidy_tag(t: &str) -> String {
+    t.replace('_', " ").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
 fn posts(n: usize) -> String {
     if n == 1 { "1 post".into() } else { format!("{n} posts") }
 }
@@ -131,14 +163,30 @@ impl Library {
         Ok(self.store.read()?.user(id)?.map(|u| u.name).unwrap_or_else(|| format!("account {id}")))
     }
 
-    /// Report a post. Reporting it again changes what was written.
-    pub fn report_post(&self, user: u32, file: u32, reason: &str) -> Result<()> {
+    /// Report a post, naming which of its tags are the trouble (one at
+    /// least). Reporting it again changes what was written.
+    pub fn report_post(&self, user: u32, file: u32, reason: &str, tags: &[String]) -> Result<()> {
         let reason: String = reason.split_whitespace().collect::<Vec<_>>().join(" ");
         if reason.chars().count() > MAX_REASON {
             return Err(invalid(format!("the reason is {MAX_REASON} characters at most")));
         }
-        if self.store.read()?.file(FileId::new(file))?.is_none() {
+        let Some(detail) = self.detail(FileId::new(file))? else {
             return Err(invalid(format!("no post {file}")));
+        };
+        let mut named: Vec<String> = tags.iter().map(|t| tidy_tag(t)).filter(|t| !t.is_empty()).collect();
+        named.sort();
+        named.dedup();
+        // Only tags the post shows count.
+        let shown: std::collections::BTreeSet<String> = detail.tags.iter().flat_map(|s| s.display.iter().map(|t| tidy_tag(t))).collect();
+        // A post with no tags at all can still be reported.
+        if named.is_empty() && !shown.is_empty() {
+            return Err(invalid("pick at least one of the post's tags: which of them is the trouble?"));
+        }
+        if named.len() > MAX_REPORT_TAGS {
+            return Err(invalid(format!("a report names {MAX_REPORT_TAGS} tags at most")));
+        }
+        if let Some(stray) = named.iter().find(|t| !shown.contains(*t)) {
+            return Err(invalid(format!("the post has no tag {stray:?}")));
         }
         let mut w = self.store.write()?;
         let mut list = reports_of(w.user_data(user, REPORTS)?)?;
@@ -146,7 +194,7 @@ impl Library {
         if list.len() >= MAX_REPORTS {
             return Err(invalid(format!("{MAX_REPORTS} reports can wait at a time; some of yours have to be looked at first")));
         }
-        list.push(Report { file, reason, at_ms: now_ms() });
+        list.push(Report { file, reason, at_ms: now_ms(), tags: named });
         put_reports(&mut w, user, &list)?;
         w.commit()?;
         self.emit(Change::ReportsChanged);
@@ -178,6 +226,11 @@ impl Library {
             Some(b) => decode_bitmap(&b)?,
             None => RoaringBitmap::new(),
         })
+    }
+
+    /// The tags blocked for one account alone: it sees no post with one.
+    pub fn user_blocked_tags(&self, user: u32) -> Result<Vec<String>> {
+        blocked_of(self.store.read()?.user_data(user, BLOCKED_TAGS)?)
     }
 
     /// The accounts with reports waiting, the newest report first.
@@ -212,14 +265,15 @@ impl Library {
                 continue;
             }
             let Some(f) = r.file(FileId::new(rep.file))? else { continue };
-            out.push(ReportedPost { file: rep.file, reason: rep.reason, at_ms: rep.at_ms, sha256: f.meta.sha256.to_hex(), mime: f.meta.mime.mime_type().to_string() });
+            out.push(ReportedPost { file: rep.file, reason: rep.reason, at_ms: rep.at_ms, sha256: f.meta.sha256.to_hex(), mime: f.meta.mime.mime_type().to_string(), tags: rep.tags });
         }
         Ok(out)
     }
 
     /// Deal with some of an account's reports: remove the posts, hide them
-    /// from that account, or dismiss the reports. Returns how many.
-    pub fn resolve_reports(&self, actor: &Actor, user: u32, files: &[u32], action: ReportAction) -> Result<u32> {
+    /// from that account, block tags for that account, or dismiss the
+    /// reports. Returns how many reports were settled.
+    pub fn resolve_reports(&self, actor: &Actor, user: u32, files: &[u32], action: ReportAction, tags: &[String]) -> Result<u32> {
         if !self.may_review_reports(actor)? {
             return Err(forbidden("you may not review reported posts"));
         }
@@ -227,6 +281,12 @@ impl Library {
         let mine: Vec<u32> = self.my_reports(user)?.into_iter().filter(|f| files.contains(f)).collect();
         if mine.is_empty() {
             return Ok(0);
+        }
+        let mut block: Vec<String> = tags.iter().map(|t| tidy_tag(t)).filter(|t| !t.is_empty()).collect();
+        block.sort();
+        block.dedup();
+        if action == ReportAction::BlockTags && block.is_empty() {
+            return Err(invalid("name the tags to block"));
         }
         let mut undo = Undo::default();
         if action == ReportAction::Remove {
@@ -266,6 +326,17 @@ impl Library {
                 put_hidden(&mut w, user, &bm)?;
                 undo.unhide = Some((user, new));
                 format!("hid {} from {name}, who reported {}", posts(mine.len()), if mine.len() == 1 { "it" } else { "them" })
+            }
+            ReportAction::BlockTags => {
+                let mut list = blocked_of(w.user_data(user, BLOCKED_TAGS)?)?;
+                let new: Vec<String> = block.iter().filter(|t| !list.contains(*t)).cloned().collect();
+                list.extend(new.iter().cloned());
+                if list.len() > MAX_BLOCKED_TAGS {
+                    return Err(invalid(format!("{MAX_BLOCKED_TAGS} tags can be blocked for one account")));
+                }
+                put_blocked(&mut w, user, &list)?;
+                undo.unblock_tags = Some((user, new));
+                format!("blocked {} for {name}, settling {}", block.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>().join(", "), posts(mine.len()))
             }
             ReportAction::Dismiss => format!("dismissed {name}'s report of {}", posts(mine.len())),
         };
@@ -339,6 +410,11 @@ impl Library {
             }
             put_hidden(&mut w, *user, &bm)?;
         }
+        if let Some((user, tags)) = &undo.unblock_tags {
+            let mut list = blocked_of(w.user_data(*user, BLOCKED_TAGS)?)?;
+            list.retain(|t| !tags.contains(t));
+            put_blocked(&mut w, *user, &list)?;
+        }
         // Reports go back to accounts that are still here.
         let mut by_user: std::collections::BTreeMap<u32, Vec<Report>> = Default::default();
         for (u, r) in undo.reports {
@@ -383,8 +459,13 @@ mod tests {
         Actor { role, name: name.into(), user_id: Some(u.id) }
     }
 
+    /// A file tagged "bad thing".
     fn file(lib: &Library, bytes: &[u8]) -> u32 {
-        lib.import_bytes(bytes.to_vec(), None, &Default::default()).unwrap().id
+        let id = lib.import_bytes(bytes.to_vec(), None, &Default::default()).unwrap().id;
+        let service = lib.services().unwrap().into_iter().find(|s| s.kind == hyrust_core::ServiceKind::LocalTags).unwrap().id;
+        let edit = crate::TagEdit { add: vec![hyrust_core::Tag::parse("bad thing").unwrap()], remove: Vec::new() };
+        lib.edit_tags(FileId::new(id), service, &edit).unwrap();
+        id
     }
 
     fn here(lib: &Library) -> RoaringBitmap {
@@ -399,12 +480,17 @@ mod tests {
         let moderator = account(&lib, "moe", Role::Moderator);
         let (a, b, c) = (file(&lib, b"one"), file(&lib, b"two"), file(&lib, b"three"));
         let (ann_id, bob_id) = (ann.user_id.unwrap(), bob.user_id.unwrap());
+        // as the booru writes it: underscores for spaces
+        let tag = vec!["Bad_Thing".to_string()];
 
-        lib.report_post(ann_id, a, "  not   for here ").unwrap();
-        lib.report_post(ann_id, b, "").unwrap();
-        lib.report_post(ann_id, c, "").unwrap();
-        lib.report_post(bob_id, a, "").unwrap();
-        assert!(lib.report_post(ann_id, 9999, "").is_err());
+        lib.report_post(ann_id, a, "  not   for here ", &tag).unwrap();
+        lib.report_post(ann_id, b, "", &tag).unwrap();
+        lib.report_post(ann_id, c, "", &tag).unwrap();
+        lib.report_post(bob_id, a, "", &tag).unwrap();
+        // a report names a tag, and one the post has
+        assert!(lib.report_post(bob_id, b, "", &[]).is_err());
+        assert!(lib.report_post(bob_id, b, "", &["not on it".to_string()]).is_err());
+        assert!(lib.report_post(ann_id, 9999, "", &tag).is_err());
 
         // a user may not review; a moderator may, and sees who has reports waiting
         assert!(lib.report_users(&ann).is_err());
@@ -419,18 +505,20 @@ mod tests {
         assert_eq!(lib.reported_posts(&moderator, ann_id, Some(&only)).unwrap().len(), 1);
 
         // hidden from the one who reported it, and nobody else
-        assert_eq!(lib.resolve_reports(&moderator, ann_id, &[b], ReportAction::Blacklist).unwrap(), 1);
+        assert_eq!(lib.resolve_reports(&moderator, ann_id, &[b], ReportAction::Blacklist, &[]).unwrap(), 1);
         assert!(lib.user_hidden(ann_id).unwrap().contains(b));
         assert!(lib.user_hidden(bob_id).unwrap().is_empty());
         assert!(here(&lib).contains(b));
 
         // removed: gone for everyone, and everyone's report of it is settled
-        assert_eq!(lib.resolve_reports(&moderator, ann_id, &[a], ReportAction::Remove).unwrap(), 1);
+        assert_eq!(lib.resolve_reports(&moderator, ann_id, &[a], ReportAction::Remove, &[]).unwrap(), 1);
         assert!(!here(&lib).contains(a));
         assert!(lib.my_reports(bob_id).unwrap().is_empty());
 
+        assert_eq!(posts[0].tags, vec!["bad thing".to_string()]);
+
         // dismissed: the post stays, the report goes
-        assert_eq!(lib.resolve_reports(&moderator, ann_id, &[c], ReportAction::Dismiss).unwrap(), 1);
+        assert_eq!(lib.resolve_reports(&moderator, ann_id, &[c], ReportAction::Dismiss, &[]).unwrap(), 1);
         assert!(lib.report_users(&moderator).unwrap().is_empty());
 
         // the log has a line for each, newest first, and each can be undone
@@ -449,6 +537,16 @@ mod tests {
         back.sort_unstable();
         assert_eq!(back, vec![a, b, c]);
         assert_eq!(lib.my_reports(bob_id).unwrap(), vec![a]);
+
+        // a tag blocked for the one who reported: kept for that account alone, and undone from the log
+        assert!(lib.resolve_reports(&moderator, ann_id, &[c], ReportAction::BlockTags, &[]).is_err());
+        assert_eq!(lib.resolve_reports(&moderator, ann_id, &[c], ReportAction::BlockTags, &tag).unwrap(), 1);
+        assert_eq!(lib.user_blocked_tags(ann_id).unwrap(), vec!["bad thing".to_string()]);
+        assert!(lib.user_blocked_tags(bob_id).unwrap().is_empty());
+        assert_eq!(lib.hidden_files(&lib.user_blocked_tags(ann_id).unwrap()).unwrap().len(), 3);
+        let line = &lib.audit(&moderator).unwrap()[0];
+        lib.undo_audit(&moderator, line.id).unwrap();
+        assert!(lib.user_blocked_tags(ann_id).unwrap().is_empty());
         assert!(lib.audit(&moderator).unwrap().iter().all(|l| !l.can_undo && l.undone_by.as_deref() == Some("moe")));
     }
 

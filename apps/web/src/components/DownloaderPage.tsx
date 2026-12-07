@@ -1,3 +1,4 @@
+import { pressable } from "./a11y";
 import Select from "./Select";
 import RouteSelect from "./RouteSelect";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -248,7 +249,7 @@ export default function DownloaderPage({
 
           {source === "files" && (
             <>
-              <div className="dropzone" onClick={() => fileInput.current?.click()}>
+              <div className="dropzone" onClick={() => fileInput.current?.click()} {...pressable(() => fileInput.current?.click())}>
                 {dragging ? "drop to import" : "drag files here, or click to choose"}
               </div>
               <input ref={fileInput} type="file" multiple hidden onChange={(e) => e.target.files && enqueue(e.target.files)} />
@@ -408,7 +409,7 @@ function JobRow({
   const finished = j.done + j.skipped + j.failed;
   const pct = j.total ? (100 * finished) / j.total : 0;
   return (
-    <div className={"job-row" + (selected ? " selected" : "")} onClick={onSelect}>
+    <div className={"job-row" + (selected ? " selected" : "")} onClick={onSelect} {...pressable(onSelect)} aria-pressed={selected}>
       <div className="job-head">
         <span className={"state-badge " + j.state}>{j.state}</span>
         <span className="job-name">
@@ -421,7 +422,7 @@ function JobRow({
           {j.skipped ? ` · ${j.skipped} skipped` : ""}
           {j.failed ? ` · ${j.failed} failed` : ""}
         </span>
-        <span className="job-actions" onClick={(e) => e.stopPropagation()}>
+        <span className="job-actions" role="presentation" onClick={(e) => e.stopPropagation()}>
           {(j.state === "running" || j.state === "queued") && (
             <button className="small" onClick={() => onAction("pause")}>
               pause

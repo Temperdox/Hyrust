@@ -61,7 +61,7 @@ export default function FileDetailsDialog({ id, onClose }: { id: number; onClose
   const dirty = draft !== null;
 
   return (
-    <div className="modal" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal" role="presentation" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog file-details" role="dialog" aria-label="file details">
         <div className="dialog-head">
           <strong>file {id}</strong>

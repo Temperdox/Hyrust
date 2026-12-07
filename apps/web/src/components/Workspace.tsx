@@ -418,8 +418,15 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
               <div
                 key={p.id}
                 role="tab"
+                aria-selected={p.id === active.id}
+                tabIndex={0}
                 className={"tab" + (p.id === active.id ? " active" : "")}
                 onClick={() => setWs((w) => ({ ...w, activeId: p.id }))}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+                  e.preventDefault();
+                  setWs((w) => ({ ...w, activeId: p.id }));
+                }}
                 onAuxClick={(e) => {
                   if (e.button === 1) closePage(p.id);
                 }}

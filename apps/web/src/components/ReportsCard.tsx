@@ -8,8 +8,9 @@ import { namespaceClass } from "./tags";
 /// Posts people reported on the booru. The list is of the accounts with
 /// reports waiting, not of the posts, so it stays short; opening one shows
 /// what that account reported as a grid that can be searched by tags. The
-/// picked posts are removed (sent to the trash), hidden from that account
-/// alone, or the reports dismissed. Every one of those is in the audit log
+/// picked posts are deleted (sent to the trash), blocked for that account
+/// alone, or the reports dismissed; or tags the reports named are blocked
+/// for that account, so it sees no post with one of them. Every one of those is in the audit log
 /// and can be undone there.
 ///
 /// Stream mode does not reach in here: a reviewer has to see what was
@@ -62,13 +63,17 @@ function Reported({ user, onStatus }: { user: ReportUser; onStatus: (s: string) 
     const here = new Set(posts.data.map((p) => p.file));
     setPicked((was) => (Array.from(was).every((f) => here.has(f)) ? was : new Set(Array.from(was).filter((f) => here.has(f)))));
   }, [posts.data]);
+  // The tags to block for the account, picked from those its reports named.
+  const [blockTags, setBlockTags] = useState<Set<string>>(new Set());
   const resolve = useMutation({
-    mutationFn: (action: ReportAction) => client.resolveReports(user.user, { files: Array.from(picked), action }),
+    mutationFn: (action: ReportAction) => client.resolveReports(user.user, { files: Array.from(picked), action, tags: action === "blocktags" ? Array.from(blockTags) : [] }),
     onSuccess: (r, action) => {
       setError(null);
       setPicked(new Set());
       const n = `${r.files} ${r.files === 1 ? "post" : "posts"}`;
-      onStatus(action === "remove" ? `removed ${n}` : action === "blacklist" ? `hid ${n} from ${user.user_name}` : `dismissed ${n}`);
+      const t = Array.from(blockTags).join(", ");
+      setBlockTags(new Set());
+      onStatus(action === "remove" ? `deleted ${n}` : action === "blacklist" ? `blocked ${n} for ${user.user_name}` : action === "blocktags" ? `blocked ${t} for ${user.user_name}` : `dismissed ${n}`);
       void qc.invalidateQueries({ queryKey: ["reports"] });
       void qc.invalidateQueries({ queryKey: ["reported-posts"] });
       void qc.invalidateQueries({ queryKey: ["audit"] });
@@ -107,6 +112,17 @@ function Reported({ user, onStatus }: { user: ReportUser; onStatus: (s: string) 
       return next;
     });
   const none = picked.size === 0 || resolve.isPending;
+  // The tags the picked reports named, the most named first.
+  const named = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const p of list) if (picked.has(p.file)) for (const t of p.tags) count.set(t, (count.get(t) ?? 0) + 1);
+    return [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [list, picked]);
+  // A tag no picked report names any more is no longer picked to block.
+  useEffect(() => {
+    const here = new Set(named.map((n) => n[0]));
+    setBlockTags((was) => (Array.from(was).every((t) => here.has(t)) ? was : new Set(Array.from(was).filter((t) => here.has(t)))));
+  }, [named]);
   return (
     <div className="reported">
       <form
@@ -165,9 +181,12 @@ function Reported({ user, onStatus }: { user: ReportUser; onStatus: (s: string) 
       {list.length === 0 && <p className="muted keys-empty">{posts.isLoading ? "loading" : q ? "none of the reported posts match" : "nothing left to review"}</p>}
       <div className="reported-grid">
         {list.map((p) => (
-          <button key={p.file} type="button" className={"reported-post" + (picked.has(p.file) ? " picked" : "")} aria-pressed={picked.has(p.file)} title={p.reason || "no reason given"} onClick={() => toggle(p.file)}>
+          <button key={p.file} type="button" className={"reported-post" + (picked.has(p.file) ? " picked" : "")} aria-pressed={picked.has(p.file)} title={[p.tags.join(", "), p.reason].filter(Boolean).join(" · ") || "nothing said"} onClick={() => toggle(p.file)}>
             <img src={client.thumbnailUrl(p.file)} alt={`post ${p.file}`} loading="lazy" />
-            <span className="reported-why">{p.reason || <i>no reason given</i>}</span>
+            <span className="reported-why">
+              <span className="reported-tags">{p.tags.length > 0 ? p.tags.join(", ") : <i>no tags named</i>}</span>
+              {p.reason && <span className="muted">{p.reason}</span>}
+            </span>
             <a className="reported-open" href={client.contentUrl(p.file)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="open the file in a new tab">
               open
             </a>
@@ -175,17 +194,50 @@ function Reported({ user, onStatus }: { user: ReportUser; onStatus: (s: string) 
         ))}
       </div>
       {error && <p className="error">{error}</p>}
+      {named.length > 0 && (
+        <div className="reported-block" role="group" aria-label={`tags to block for ${user.user_name}`}>
+          <span className="muted small-note">tags the picked reports name; pick the ones to block for {user.user_name}:</span>
+          <div className="reported-chips">
+            {named.map(([t, n]) => (
+              <button
+                key={t}
+                type="button"
+                className={"small" + (blockTags.has(t) ? " primary" : "")}
+                aria-pressed={blockTags.has(t)}
+                onClick={() =>
+                  setBlockTags((was) => {
+                    const next = new Set(was);
+                    if (!next.delete(t)) next.add(t);
+                    return next;
+                  })
+                }
+              >
+                {t}
+                {named.length > 1 && picked.size > 1 ? ` (${n})` : ""}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="reported-acts">
         <span className="muted small-note">{picked.size} picked</span>
         <span className="spacer" />
         <button className="small" disabled={none} title="leave the posts as they are and clear the reports" onClick={() => resolve.mutate("dismiss")}>
           dismiss
         </button>
-        <button className="small primary" disabled={none} title={`hide the posts from ${user.user_name} and nobody else`} onClick={() => resolve.mutate("blacklist")}>
-          blacklist for {user.user_name}
+        <button className="small primary" disabled={none} title={`hide the picked posts from ${user.user_name} and nobody else`} onClick={() => resolve.mutate("blacklist")}>
+          block {picked.size === 1 ? "this image" : "these images"} for {user.user_name}
+        </button>
+        <button
+          className="small primary"
+          disabled={none || blockTags.size === 0}
+          title={blockTags.size === 0 ? "pick the tags to block above" : `hide every post with ${blockTags.size === 1 ? "this tag" : "one of these tags"} from ${user.user_name} and nobody else`}
+          onClick={() => resolve.mutate("blocktags")}
+        >
+          block {blockTags.size === 1 ? "the tag" : blockTags.size > 1 ? `${blockTags.size} tags` : "a tag"} for {user.user_name}
         </button>
         <button className="small danger" disabled={none} title="send the posts to the trash: gone for everyone" onClick={() => resolve.mutate("remove")}>
-          remove
+          delete
         </button>
       </div>
     </div>

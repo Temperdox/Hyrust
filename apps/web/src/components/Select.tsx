@@ -1,4 +1,4 @@
-import { Children, isValidElement, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
+import { Children, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 interface Option {
@@ -49,6 +49,7 @@ export default function Select({ value, onChange, children, className, id, title
   const options = optionsOf(children);
   const current = options.findIndex((o) => o.value === String(value));
   const [open, setOpen] = useState(false);
+  const listId = useId();
   const [at, setAt] = useState(current);
   const [box, setBox] = useState<{ left: number; top?: number; bottom?: number; width: number; max: number } | null>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -160,6 +161,7 @@ export default function Select({ value, onChange, children, className, id, title
         role="combobox"
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listId : undefined}
         onClick={() => (open ? close() : show())}
         onKeyDown={onKey}
       >
@@ -178,6 +180,7 @@ export default function Select({ value, onChange, children, className, id, title
         createPortal(
           <ul
             ref={list}
+            id={listId}
             className="select-list"
             role="listbox"
             style={{ left: box.left, top: box.top, bottom: box.bottom, minWidth: box.width, maxHeight: box.max }}

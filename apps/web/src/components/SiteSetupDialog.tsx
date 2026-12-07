@@ -29,7 +29,7 @@ export default function SiteSetupDialog({ onOpenSettings, onOpenSubscriptions }:
   if (!notice) return null;
   const site = notice.key!.slice("site-setup:".length);
   return (
-    <div className="modal" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+    <div className="modal" role="presentation" onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div className="dialog site-setup" role="alertdialog" aria-label={notice.title}>
         <div className="dialog-head">
           <strong>{notice.title}</strong>

@@ -497,9 +497,9 @@ async fn report(
 ) -> ApiResult<Json<Value>> {
     let user = approved(&caller)?;
     post_seen(&state, &caller, id).await?;
-    let reason = body.map(|b| b.0.reason).unwrap_or_default();
+    let body = body.map(|b| b.0).unwrap_or_default();
     let lib = Arc::clone(&state.library);
-    blocking(move || lib.report_post(user, id, &reason)).await?;
+    blocking(move || lib.report_post(user, id, &body.reason, &body.tags)).await?;
     Ok(Json(json!({ "reported": true })))
 }
 
@@ -550,7 +550,7 @@ async fn resolve_reports(
 ) -> ApiResult<Json<Value>> {
     let lib = Arc::clone(&state.library);
     let actor = crate::accounts::actor(&caller);
-    let n = blocking(move || lib.resolve_reports(&actor, user, &body.files, body.action)).await?;
+    let n = blocking(move || lib.resolve_reports(&actor, user, &body.files, body.action, &body.tags)).await?;
     Ok(Json(json!({ "files": n })))
 }
 
