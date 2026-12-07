@@ -50,6 +50,7 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/api/users/{id}/avatar", get(avatar))
         .route("/api/post/{id}/favourite", put(favourite).delete(unfavourite))
         .route("/api/post/{id}/vote", put(vote))
+        .route("/api/me/views", post(views))
         .route("/api/collections", get(collections).post(create_collection))
         .route("/api/collections/{id}", get(collection).patch(update_collection).delete(delete_collection))
         .route("/api/collections/{id}/files", post(collection_files))
@@ -219,6 +220,31 @@ async fn favourite(State(state): State<SharedState>, Extension(caller): Extensio
     let lib = Arc::clone(&state.library);
     blocking(move || lib.set_favourite(user, id, true)).await?;
     Ok(Json(json!({ "favourite": true })))
+}
+
+#[derive(Deserialize)]
+struct ViewsBody {
+    #[serde(default)]
+    ids: Vec<u32>,
+}
+
+/// The posts the account opened since it last said: kept so "surprise me"
+/// can put what it has not looked at first. Only posts it may see count.
+async fn views(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Json(body): Json<ViewsBody>) -> ApiResult<Json<Value>> {
+    let user = signed_in(&caller)?;
+    caller.require(Permission::SearchForAndFetchFiles)?;
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    let lib = Arc::clone(&state.library);
+    let kept = blocking(move || {
+        let may = visible(&lib, hidden.as_deref())?;
+        let mut ids: Vec<u32> = body.ids.into_iter().filter(|i| may.contains(*i)).take(hyrust_library::social::MAX_VIEWS).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        lib.record_views(user, &ids)?;
+        Ok(ids.len())
+    })
+    .await?;
+    Ok(Json(json!({ "recorded": kept })))
 }
 
 async fn unfavourite(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u32>) -> ApiResult<Json<Value>> {

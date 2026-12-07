@@ -22,7 +22,10 @@
 //!   (`blacklist=false` shows it), and can be narrowed to its favourites
 //!   (`favourites=true`), to the new posts of the searches it follows
 //!   (`feed=true`) or to a collection (`collection=<id>`; without a query,
-//!   in the collection's own order). The rest of what accounts keep is in
+//!   in the collection's own order). `surprise=<number>` puts any of these
+//!   in a "surprise me" order: most like what the account favourited or
+//!   voted up and least looked at first (a shuffle for anyone else); a new
+//!   number is a new order. The rest of what accounts keep is in
 //!   `crate::social`.
 //! * `GET /files/f<sha256>.<ext>` the file (byte ranges, so videos seek)
 //! * `GET /files/t<sha256>.thumbnail` its thumbnail
@@ -143,6 +146,35 @@ pub struct PostsQuery {
     feed: String,
     #[serde(default)]
     collection: Option<u64>,
+    /// "Surprise me": the listing in the order `Library::surprise_order`
+    /// gives for this number, whatever sort the query names.
+    #[serde(default)]
+    surprise: Option<u64>,
+}
+
+/// One "surprise me" order, kept while its pages are read: the order
+/// depends on what the account has looked at, which changes as it looks,
+/// and pages worked out one by one would repeat and skip posts.
+type SurpriseKey = (Option<u32>, u64, String, bool, bool, Option<u64>, bool);
+static SURPRISES: std::sync::Mutex<Vec<(SurpriseKey, Arc<Vec<u32>>)>> = std::sync::Mutex::new(Vec::new());
+const SURPRISES_KEPT: usize = 16;
+
+fn surprise_cached(key: &SurpriseKey) -> Option<Arc<Vec<u32>>> {
+    let mut kept = SURPRISES.lock().unwrap_or_else(|e| e.into_inner());
+    let at = kept.iter().position(|(k, _)| k == key)?;
+    let hit = kept.remove(at);
+    let order = Arc::clone(&hit.1);
+    kept.push(hit); // the most recently used last
+    Some(order)
+}
+
+fn surprise_keep(key: SurpriseKey, order: Arc<Vec<u32>>) {
+    let mut kept = SURPRISES.lock().unwrap_or_else(|e| e.into_inner());
+    kept.retain(|(k, _)| *k != key);
+    if kept.len() >= SURPRISES_KEPT {
+        kept.remove(0);
+    }
+    kept.push((key, order));
 }
 
 fn on(flag: &str) -> bool {
@@ -201,6 +233,7 @@ async fn posts(
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "sign in with an account for this"));
     }
     let (show_blacklisted, collection, page, plain) = (off(&q.blacklist), q.collection, q.page, q.query.trim().is_empty());
+    let (surprise, query_text) = (q.surprise, q.query.trim().to_string());
     let (total, posts, tags) = blocking(move || {
         // What this listing leaves out: what the content rules hide, what
         // the account's blacklist catches, and everything outside the set
@@ -242,6 +275,44 @@ async fn posts(
             outside -= only;
             hide |= outside;
         }
+        // The page's most common tags, each with how many visible files in
+        // the library carry it.
+        let side_tags = |page_ids: &[u32]| -> hyrust_library::Result<Vec<Value>> {
+            let mut tags = Vec::new();
+            if first && !page_ids.is_empty() {
+                let ids: Vec<FileId> = page_ids.iter().map(|i| FileId::new(*i)).collect();
+                for e in lib.tag_summary(None, &ids, SIDEBAR_TAGS, true)? {
+                    let t = e.tag.to_string();
+                    let mut files = lib.search_bitmap(std::slice::from_ref(&t), None, None).unwrap_or_default();
+                    if let Some(h) = hidden.as_deref() {
+                        files -= h;
+                    }
+                    tags.push(json!([out_tag(&t), files.len()]));
+                }
+            }
+            Ok(tags)
+        };
+        if let Some(seed) = surprise {
+            // Everything the listing holds, in the surprise order.
+            let mut all = lib.search_bitmap(&req.terms, None, None)?;
+            all -= &hide;
+            let key: SurpriseKey = (user, seed, query_text, favourites, feed, collection, show_blacklisted);
+            // one order per number: asking again with the same number (the
+            // next page, or the page re-read as the library changes) gets
+            // the same order; a new number is a new order
+            let order = match surprise_cached(&key) {
+                Some(o) => o,
+                None => {
+                    let o = Arc::new(lib.surprise_order(user, &all, seed)?);
+                    surprise_keep(key, Arc::clone(&o));
+                    o
+                }
+            };
+            // what has gone since (deleted, hidden) is left out
+            let ids: Vec<u32> =
+                order.iter().copied().filter(|f| all.contains(*f)).skip(page.saturating_mul(PAGE_SIZE)).take(PAGE_SIZE).collect();
+            return Ok((all.len(), posts_json(&lib, &ids)?, side_tags(&ids)?));
+        }
         if let Some(files) = ordered {
             // A collection, in the order its files were added.
             let mine = crate::social::visible(&lib, Some(&hide))?;
@@ -249,23 +320,8 @@ async fn posts(
             let ids: Vec<u32> = files.iter().copied().skip(page.saturating_mul(PAGE_SIZE)).take(PAGE_SIZE).collect();
             return Ok((files.len() as u64, posts_json(&lib, &ids)?, Vec::new()));
         }
-        let hidden = hidden.as_deref();
         let res = lib.search_filtered(&req, (!hide.is_empty()).then_some(&hide))?;
-        // The page's most common tags, each with how many visible files in
-        // the library carry it.
-        let mut tags = Vec::new();
-        if first && !res.ids.is_empty() {
-            let ids: Vec<FileId> = res.ids.iter().map(|i| FileId::new(*i)).collect();
-            for e in lib.tag_summary(None, &ids, SIDEBAR_TAGS, true)? {
-                let t = e.tag.to_string();
-                let mut files = lib.search_bitmap(std::slice::from_ref(&t), None, None).unwrap_or_default();
-                if let Some(h) = hidden {
-                    files -= h;
-                }
-                tags.push(json!([out_tag(&t), files.len()]));
-            }
-        }
-        Ok((res.total as u64, posts_json(&lib, &res.ids)?, tags))
+        Ok((res.total as u64, posts_json(&lib, &res.ids)?, side_tags(&res.ids)?))
     })
     .await?;
     let mut out = json!({ "posts": posts, "total": total, "pageSize": PAGE_SIZE });

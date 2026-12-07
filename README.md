@@ -343,6 +343,11 @@ follows or blacklists it. An account still waiting for approval (the
 "unverified" role) can sign in and keep a profile and favourites, and
 gets the rest once approved.
 
+"Surprise me" puts whatever is listed in a new order: the posts most like
+the ones the account favourited or voted up, and least looked at, first
+(a shuffle for a guest, or with nothing liked yet). The booru keeps which
+posts an account has opened for this, up to "three times or more".
+
 No other service is needed to host this: Hyrust keeps the accounts itself
 (passwords as Argon2id hashes, sessions as hashed random tokens). Wrong
 passwords make guessing wait (five from one place for one name, then

@@ -32,6 +32,12 @@ const AVATAR: &str = "avatar";
 const FAVOURITES: &str = "fav";
 const UP: &str = "up";
 const DOWN: &str = "down";
+/// The posts an account has opened: once or more, twice or more, three
+/// times or more. Three sets say "how often" well enough to order by, and
+/// stay small where a count per post would not.
+const SEEN: [&str; 3] = ["seen1", "seen2", "seen3"];
+/// Views taken in one call.
+pub const MAX_VIEWS: usize = 200;
 
 pub const MAX_BIO: usize = 500;
 pub const MAX_LINES: usize = 200;
@@ -127,6 +133,14 @@ struct RequestRecord {
     reply: String,
     #[serde(default)]
     subscription: Option<u64>,
+}
+
+/// SplitMix64's finisher: a well-mixed number from any number.
+fn mix(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 fn bitmap(bytes: Option<Vec<u8>>) -> Result<RoaringBitmap> {
@@ -307,6 +321,115 @@ impl Library {
         w.put_post_score(file, (u, d))?;
         w.commit()?;
         Ok((u, d))
+    }
+
+    // Views and the surprise order
+
+    /// The account opened these posts (in the viewer or on their pages).
+    pub fn record_views(&self, user: u32, files: &[u32]) -> Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let mut w = self.store.write()?;
+        let mut seen = Vec::with_capacity(SEEN.len());
+        for kind in SEEN {
+            seen.push(bitmap(w.user_data(user, kind)?)?);
+        }
+        for file in files.iter().take(MAX_VIEWS) {
+            // into the first set that does not have it yet
+            for level in seen.iter_mut() {
+                if level.insert(*file) {
+                    break;
+                }
+            }
+        }
+        for (kind, bm) in SEEN.iter().zip(&seen) {
+            put_bitmap(&mut w, user, kind, bm)?;
+        }
+        w.commit()?;
+        Ok(())
+    }
+
+    /// How often the account has opened each post: 0 to 3 (3 is "three
+    /// times or more").
+    pub fn view_levels(&self, user: u32) -> Result<[RoaringBitmap; 3]> {
+        let r = self.store.read()?;
+        Ok([bitmap(r.user_data(user, SEEN[0])?)?, bitmap(r.user_data(user, SEEN[1])?)?, bitmap(r.user_data(user, SEEN[2])?)?])
+    }
+
+    /// `candidates` in a "surprise me" order for `user`: what is most like
+    /// the posts they favourited or voted up, and least looked at, first.
+    ///
+    /// Taste is the tags most common among the liked posts, each weighed by
+    /// how telling it is (a tag half the library carries says little): a
+    /// candidate's taste is the sum of the weights of those tags it has.
+    /// Each time the account has opened a post takes it further down, and
+    /// the liked posts themselves go last (they are known). `seed` adds a
+    /// measure of chance, so asking again gives another order.
+    ///
+    /// With nothing liked, or no account, the order is a shuffle by `seed`.
+    pub fn surprise_order(&self, user: Option<u32>, candidates: &RoaringBitmap, seed: u64) -> Result<Vec<u32>> {
+        const TASTE_TAGS: usize = 48;
+        const SAMPLE: u64 = 2000;
+        let chance = |id: u32| (mix(seed ^ (id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 11) as f64 / (1u64 << 53) as f64;
+        let (liked, down, seen) = match user {
+            Some(u) => {
+                let v = self.votes(u)?;
+                (self.favourites(u)? | v.up, v.down, Some(self.view_levels(u)?))
+            }
+            None => (RoaringBitmap::new(), RoaringBitmap::new(), None),
+        };
+        let mut scored: Vec<(f64, u32)>;
+        if liked.is_empty() {
+            scored = candidates.iter().map(|id| (chance(id), id)).collect();
+        } else {
+            // the liked posts' commonest tags, from an even sample of them
+            let step = (liked.len() / SAMPLE).max(1) as usize;
+            let sample: Vec<hyrust_core::FileId> = liked.iter().step_by(step).map(hyrust_core::FileId::new).collect();
+            let library = self.search_bitmap(&["system:everything".to_string()], None, None)?.len().max(1) as f64;
+            let mut tags: Vec<(f64, RoaringBitmap)> = Vec::new();
+            for e in self.tag_summary(None, &sample, TASTE_TAGS * 3, true)? {
+                let files = self.search_bitmap(&[e.tag.to_string()], None, None).unwrap_or_default();
+                if files.is_empty() {
+                    continue;
+                }
+                let share = e.count as f64 / sample.len() as f64;
+                let telling = (library / files.len() as f64).ln().max(0.0);
+                if share * telling > 0.0 {
+                    tags.push((share * telling, files));
+                }
+            }
+            tags.sort_by(|a, b| b.0.total_cmp(&a.0));
+            tags.truncate(TASTE_TAGS);
+            let mut taste: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
+            for (w, files) in &tags {
+                for id in files & candidates {
+                    *taste.entry(id).or_default() += w;
+                }
+            }
+            let top = taste.values().copied().fold(0.0f64, f64::max).max(f64::MIN_POSITIVE);
+            let seen = seen.unwrap_or_default();
+            scored = candidates
+                .iter()
+                .map(|id| {
+                    let like = taste.get(&id).copied().unwrap_or(0.0) / top;
+                    let looked = if liked.contains(id) || down.contains(id) {
+                        1.5
+                    } else if seen[2].contains(id) {
+                        0.8
+                    } else if seen[1].contains(id) {
+                        0.55
+                    } else if seen[0].contains(id) {
+                        0.3
+                    } else {
+                        0.0
+                    };
+                    (like - looked + 0.3 * chance(id), id)
+                })
+                .collect();
+        }
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        Ok(scored.into_iter().map(|(_, id)| id).collect())
     }
 
     // Collections
@@ -630,6 +753,30 @@ mod tests {
         assert!(lib.profile(ann).unwrap().has_avatar);
         lib.set_avatar(ann, None).unwrap();
         assert!(lib.avatar(ann).unwrap().is_none() && !lib.profile(ann).unwrap().has_avatar);
+    }
+
+    #[test]
+    fn views_count_up_to_three_and_a_surprise_without_likes_is_a_shuffle() {
+        let (_d, lib) = lib();
+        let ann = account(&lib, "ann", Role::User).user_id.unwrap();
+        lib.record_views(ann, &[4, 5]).unwrap();
+        lib.record_views(ann, &[5]).unwrap();
+        for _ in 0..4 {
+            lib.record_views(ann, &[6]).unwrap();
+        }
+        let seen = lib.view_levels(ann).unwrap().map(|b| b.iter().collect::<Vec<_>>());
+        assert_eq!(seen, [vec![4, 5, 6], vec![5, 6], vec![6]], "once, twice, three times or more");
+
+        // nothing liked: every candidate once, in an order the number decides
+        let all: RoaringBitmap = (1..=200).collect();
+        let a = lib.surprise_order(Some(ann), &all, 1).unwrap();
+        let mut sorted = a.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (1..=200).collect::<Vec<u32>>());
+        assert_eq!(a, lib.surprise_order(Some(ann), &all, 1).unwrap(), "the same number, the same order");
+        assert_ne!(a, lib.surprise_order(Some(ann), &all, 2).unwrap(), "another number, another order");
+        assert_ne!(a, (1..=200).collect::<Vec<u32>>());
+        assert_eq!(lib.surprise_order(None, &all, 1).unwrap().len(), 200, "and for no account at all");
     }
 
     #[test]
