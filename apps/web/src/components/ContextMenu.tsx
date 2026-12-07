@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 export interface MenuItem {
   label: string;
@@ -15,11 +16,15 @@ export interface MenuSection {
 export default function ContextMenu({
   x,
   y,
+  above,
   sections,
   onClose,
 }: {
   x: number;
   y: number;
+  /// The top of the button the menu hangs from: where the menu does not
+  /// fit below, it opens upwards from here instead.
+  above?: number;
   sections: MenuSection[];
   onClose: () => void;
 }) {
@@ -49,9 +54,12 @@ export default function ContextMenu({
   useLayoutEffect(() => {
     if (ref.current) setHeight(ref.current.offsetHeight);
   }, [sections]);
-  const top = Math.max(8, Math.min(y, window.innerHeight - height - 8));
+  const fits = y + height <= window.innerHeight - 8;
+  const top = !fits && above !== undefined && above - height - 4 >= 8 ? above - height - 4 : Math.max(8, Math.min(y, window.innerHeight - height - 8));
 
-  return (
+  // Drawn on the page itself, not inside whatever opened it: a list that
+  // fades at its edges, or scrolls, would fade or cut the menu with it.
+  return createPortal(
     <div className="context-menu" ref={ref} style={{ left, top, width, maxHeight: "calc(100vh - 16px)", overflowY: "auto" }}>
       {sections.map((s, i) => (
         <div className="menu-section" key={i}>
@@ -71,6 +79,7 @@ export default function ContextMenu({
           ))}
         </div>
       ))}
-    </div>
+    </div>,
+    document.body,
   );
 }

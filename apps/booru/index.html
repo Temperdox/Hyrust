@@ -973,14 +973,17 @@ function ambQueue(){const now=performance.now();if(!amb.first)amb.first=now;clea
 /* the average of the cells on screen becomes the page's ground */
 const AMB_EL=[document.body,...$$('#top,#side,.status,#post,#settings,#page')];   /* the surfaces that show the colour */
 function ambPaint(rgb){if(rgb===amb.last)return;amb.last=rgb;
-  for(const el of AMB_EL){if(rgb)el.style.setProperty('--amb',`rgb(${rgb})`);el.style.setProperty('--amb-s',rgb?amb.strength+'%':'0%');}
+  for(const el of AMB_EL){if(rgb)el.style.setProperty('--amb',`rgb(${rgb})`);el.style.setProperty('--amb-s',rgb?ambMix()+'%':'0%');}
   ambText();}
 /* The ambient colour gives the page its hue, not its brightness: however
    light the pictures are, the ground stays as dark as a dark theme's is. */
-const AMB_LIGHT=.24,AMB_SAT=.6;
+const AMB_LIGHT=.27;
+/* how much of the ground the colour takes: the slider's 10 to 100 is 46% to 100% */
+const ambMix=()=>Math.round(40+amb.strength*.6);
 function ambTone(r,g,b){r/=255;g/=255;b/=255;const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;let h=0,l=(mx+mn)/2,s=d?d/(1-Math.abs(2*l-1)):0;
   if(d)h=mx===r?((g-b)/d+6)%6:mx===g?(b-r)/d+2:(r-g)/d+4;
-  l=Math.min(l,AMB_LIGHT);s=Math.min(s,AMB_SAT);
+  /* dark, and as vivid as a colour that dark can be: an average of many pictures is always muddier than any of them */
+  l=AMB_LIGHT;if(d>.03)s=clamp(s*2.2,.55,.9);
   const c=(1-Math.abs(2*l-1))*s,x=c*(1-Math.abs(h%2-1)),m=l-c/2,[R,G,B]=h<1?[c,x,0]:h<2?[x,c,0]:h<3?[0,c,x]:h<4?[0,x,c]:h<5?[x,0,c]:[c,0,x];
   return [R,G,B].map(v=>Math.round((v+m)*255)).join(',');}
 /* Text keeps its distance from the ground. The words on the surfaces the
@@ -1001,18 +1004,28 @@ const mixRgb=(a,b,t)=>a.map((v,i)=>Math.round(v+(b[i]-v)*t));
 function ambText(){const root=getComputedStyle(document.documentElement),clear=()=>{for(const el of TXT_EL)for(const[v]of TXT)el.style.removeProperty(v);};
   const a=amb.on&&amb.last?amb.last.split(',').map(Number):null,bg2=rgbOf(root.getPropertyValue('--bg2'));
   if(!a||!bg2){clear();return;}
-  const ground=mixRgb(bg2,a,amb.strength/100),white=[255,255,255],dark=mixRgb(rgbOf(root.getPropertyValue('--bg'))||[0,0,0],[0,0,0],.5);
+  const ground=mixRgb(bg2,a,ambMix()/100),white=[255,255,255],dark=mixRgb(rgbOf(root.getPropertyValue('--bg'))||[0,0,0],[0,0,0],.5);
   const pole=contrast(white,ground)>=contrast(dark,ground)?white:dark;
   for(const[v,want]of TXT){const c=rgbOf(root.getPropertyValue(v));if(!c)continue;let out=null;
     if(contrast(c,ground)<want){out=pole;for(let t=.1;t<1;t+=.1){const m=mixRgb(c,pole,t);if(contrast(m,ground)>=want){out=m;break;}}}
     for(const el of TXT_EL){if(out)el.style.setProperty(v,`rgb(${out.join(',')})`);else el.style.removeProperty(v);}}}
-function ambApply(){amb.raf=0;amb.first=0;let r=0,g=0,b=0,n=0;
+function ambApply(){amb.raf=0;amb.first=0;
+  /* The colour is the hue most of the screen leans to, not the average of
+     everything: pictures of every colour average out to grey. Each cell
+     goes into one of twelve slices of the colour wheel by its hue, weighed
+     by how much colour it has; the heaviest slice (with its neighbours'
+     help) gives the colour. */
+  const N=12,bins=Array.from({length:N},()=>[0,0,0,0]);let any=0;
   if(amb.on)for(const c of amb.seen){if(!c.isConnected){amb.seen.delete(c);ambIO.unobserve(c);continue;}
-    const v=c.dataset.amb;if(!v||c.classList.contains('sblur'))continue;const p=v.split(',');r+=+p[0];g+=+p[1];b+=+p[2];n++;}
+    const v=c.dataset.amb;if(!v||c.classList.contains('sblur'))continue;const p=v.split(',').map(Number),mx=Math.max(...p),mn=Math.min(...p),d=mx-mn;if(d<8)continue;
+    const h=mx===p[0]?((p[1]-p[2])/d+6)%6:mx===p[1]?(p[2]-p[0])/d+2:(p[0]-p[1])/d+4,b=bins[Math.floor(h*2)%N];
+    b[0]+=p[0]*d;b[1]+=p[1]*d;b[2]+=p[2]*d;b[3]+=d;any++;}
   /* nothing on screen to go by (another page, a search still loading, an
      empty list): the colour stays as it was; it only leaves with the setting */
-  if(!n){if(!amb.on)ambPaint(null);return;}
-  ambPaint(ambTone(r/n,g/n,b/n));}
+  if(!any){if(!amb.on)ambPaint(null);return;}
+  let best=0,top=-1;for(let i=0;i<N;i++){const w=bins[i][3]+.5*(bins[(i+1)%N][3]+bins[(i+N-1)%N][3]);if(w>top){top=w;best=i;}}
+  const t=[0,0,0,0];for(const[k,f]of[[best,1],[(best+1)%N,.5],[(best+N-1)%N,.5]])for(let i=0;i<4;i++)t[i]+=bins[k][i]*f;
+  ambPaint(ambTone(t[0]/t[3],t[1]/t[3],t[2]/t[3]));}
 function setAmbient(patch){Object.assign(amb,patch);amb.last=undefined;try{localStorage.setItem('booru.ambient',JSON.stringify({on:amb.on,strength:amb.strength}))}catch(e){}
   if(amb.on)$$('#grid .cell').forEach(c=>{const im=c.querySelector('img');if(im&&im.complete)ambSample(im,c);});
   renderAmbientUi();ambQueue();}

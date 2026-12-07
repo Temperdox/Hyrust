@@ -609,7 +609,7 @@ function CollectionPanel({
   const [settings, setSettings] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState<number | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; i: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; above?: number; i: number } | null>(null);
   const root = useRef<HTMLElement>(null);
   useEffect(() => {
     if (flash) root.current?.querySelector(".q-row.flash")?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -744,7 +744,7 @@ function CollectionPanel({
                     title="more"
                     onClick={(e) => {
                       const r = e.currentTarget.getBoundingClientRect();
-                      setMenu({ x: r.right - 260, y: r.bottom + 4, i });
+                      setMenu({ x: r.right - 260, y: r.bottom + 4, above: r.top, i });
                     }}
                   >
                     <DotsIcon />
@@ -782,6 +782,7 @@ function CollectionPanel({
         <ContextMenu
           x={menu.x}
           y={menu.y}
+          above={menu.above}
           onClose={() => setMenu(null)}
           sections={[
             {
