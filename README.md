@@ -364,8 +364,11 @@ places to draw from (home, posts, favourites, any collections), and how
 long pictures stay and fade. Under "frequency" a tag can be made to come
 up more or less often (high, medium, low, rare). The show covers the
 screen; the stop button and a guide to the keys come back when the mouse
-moves. The arrow keys skip forward and back, space pauses and resumes,
-and Escape stops it.
+moves, with a settings panel on the left (folded until clicked) that
+changes the timing, the tags, the places and stream mode while the show
+runs. The arrow keys skip forward and back, space pauses and resumes, and
+Escape stops it. While paused the button says so and stays; the wheel
+zooms and a drag moves the picture.
 
 A Hyrust that takes no sign-in (`--no-auth`) has no accounts, but its one
 person keeps the same things on the booru: a picture, a name of their

@@ -366,8 +366,34 @@
   .ss-frow{display:flex;align-items:stretch;gap:8px;margin-bottom:8px} .ss-frow .sform{flex:1;min-width:0;margin:0} .ss-frow .seg{flex:none}
   .ss-frow .seg button{padding:5px 11px} .ss-frow button.b{padding:0 9px} .ss-frow button.b svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
   .ss-time .slider{margin-top:12px} .ss-time .slider span{flex:none;width:118px} .ss-time .slider b{min-width:52px} .ss-time .chk{margin:14px 0 0}
-  #ss-dock{position:fixed;right:22px;bottom:52px;z-index:201;display:flex;align-items:center;gap:18px;pointer-events:none;opacity:1;transition:opacity .15s ease}
-  #ss-dock.gone{opacity:0;transition:opacity 1.2s ease} #ss-dock.gone *{pointer-events:none!important}
+  #ss-dock{position:fixed;right:22px;bottom:52px;z-index:201;display:flex;align-items:stretch;gap:18px;pointer-events:none;opacity:1;transition:opacity .15s ease}
+  /* gone: the guide fades, and the button with it unless the show is paused, when it stays to say so */
+  #ss-keys,#ss-go{opacity:1;transition:opacity .15s ease,transform .06s}
+  #ss-dock.gone #ss-keys,#ss-dock.gone:not(.paused) #ss-go{opacity:0;pointer-events:none!important;transition:opacity 1.2s ease}
+  #ss-go svg{width:13px;height:13px;fill:currentColor}
+  #ss-panel{position:fixed;left:22px;top:50%;transform:translateY(-50%);z-index:201;width:268px;max-height:calc(100vh - 150px);overflow:auto;display:none;
+    padding:14px;border-radius:12px;background:rgba(12,14,20,.78);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(8px);color:#c9d1e0;font-size:12px;
+    opacity:1;transition:opacity .15s ease}
+  #ss-panel.run{display:block} #ss-panel.gone{opacity:0;pointer-events:none;transition:opacity 1.2s ease}
+  /* collapsed to its heading until it is asked for */
+  #ss-panel:not(.open){width:auto;padding:0;overflow:visible}
+  #ssp-head{display:flex;align-items:center;gap:9px;width:100%;padding:0;border:0;background:transparent;color:#eef2f8;font-family:var(--mono);font-size:12px;font-weight:700;cursor:pointer}
+  #ss-panel:not(.open) #ssp-head{padding:11px 14px} #ss-panel.open #ssp-head{margin-bottom:14px}
+  #ssp-head svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+  #ssp-head .chev{margin-left:auto;transition:transform .15s} #ss-panel.open #ssp-head .chev{transform:rotate(90deg)}
+  #ssp-head:hover{color:var(--accent)}
+  #ss-panel h4{margin:14px 0 8px;font-size:11px;font-weight:700;color:#8e98ad;text-transform:lowercase} #ss-panel h4:first-of-type{margin-top:0}
+  .ssp-row{display:flex;align-items:center;gap:8px;margin-bottom:6px} .ssp-row>span{flex:1;min-width:0} .ssp-row b{min-width:44px;text-align:center;color:#eef2f8}
+  .ssp-row button.st{width:26px;height:26px;border-radius:7px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.06);color:#eef2f8;
+    font-family:var(--mono);font-size:15px;line-height:1;cursor:pointer} .ssp-row button.st:hover{border-color:var(--accent);color:var(--accent)}
+  .ssp-tags{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px} .ssp-tags:empty{display:none}
+  .ssp-tags button{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:3px 8px;border-radius:999px;border:1px solid rgba(255,255,255,.2);
+    background:rgba(255,255,255,.06);color:#eef2f8;font-family:var(--mono);font-size:11.5px;cursor:pointer}
+  .ssp-tags button.not{color:var(--g3)} .ssp-tags button:hover{border-color:var(--g3)} .ssp-tags button i{font-style:normal;opacity:.6}
+  #ss-panel .sform{margin:0;background:rgba(0,0,0,.35)} #ss-panel .chk{margin:0 0 6px;color:#dbe1ec;font-size:12px}
+  #ss-panel .chk span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #ssp-places{max-height:170px;overflow:auto} #ssp-note{margin-top:10px;color:var(--g2);line-height:1.5} #ssp-note:empty{display:none}
+  #ss.paused{cursor:zoom-in} #ss.paused.zoomed{cursor:grab} #ss.paused.drag{cursor:grabbing}
   #ss-keys{display:none;align-items:center;gap:16px;padding:8px 14px;border-radius:10px;background:rgba(12,14,20,.72);border:1px solid rgba(255,255,255,.14);
     backdrop-filter:blur(6px);color:#c9d1e0;font-size:12px;white-space:nowrap}
   #ss-dock.run #ss-keys{display:flex}
@@ -383,18 +409,17 @@
     transition:transform .06s}
   #ss-go:hover{color:var(--bg);border-color:transparent;background:linear-gradient(120deg,var(--accent),var(--g1));filter:brightness(1.12)}
   #ss-go.show{display:inline-flex} #ss-go:disabled{opacity:.6;cursor:default}
-  #ss-go.run{color:var(--fg);background:rgba(12,14,20,.72);border-color:rgba(255,255,255,.22);backdrop-filter:blur(6px)}
-  #ss-go.run:hover{background:rgba(30,34,46,.85);filter:none}
+  #ss-go.run{padding-top:0;padding-bottom:0}
   #ss{position:fixed;inset:0;z-index:200;background:#000;opacity:0;visibility:hidden;transition:opacity .9s ease,visibility 0s linear .9s;overflow:hidden}
   #ss.on{opacity:1;visibility:visible;transition:opacity .9s ease}
   #ss.idle{cursor:none}
-  #ss .ss-el{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0}
+  #ss .ss-el{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transform-origin:0 0;user-select:none;-webkit-user-drag:none}
   #ss.fill .ss-el{object-fit:cover}
   #ss-note{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#9aa3b5;font-size:13px}
   #toast{position:fixed;bottom:34px;left:50%;transform:translateX(-50%);z-index:99;padding:9px 16px;border-radius:7px;
     font-size:12px;background:var(--bg2);border:1px solid var(--box);opacity:0;transition:opacity .3s}
   #toast.top{top:24px;bottom:auto}
-  .ac{position:fixed;z-index:80;background:var(--bg2);border:1px solid var(--box);border-radius:8px;max-height:360px;
+  .ac{position:fixed;z-index:205;background:var(--bg2);border:1px solid var(--box);border-radius:8px;max-height:360px;
     overflow:auto;box-shadow:0 14px 44px rgba(0,0,0,.6)}
   .ac-item{display:flex;align-items:center;gap:8px;padding:7px 11px;cursor:pointer;font-size:12.5px;white-space:nowrap}
   .ac-item:hover,.ac-item.sel{background:color-mix(in srgb,var(--accent) 16%, var(--bg2))}
@@ -904,6 +929,7 @@ dog</code><span>two lines: two searches; a post <b>any line</b> catches</span></
   </div>
 </div>
 <div id="ss" aria-hidden="true"><div id="ss-note"></div></div>
+<div id="ss-panel" aria-label="slideshow settings"></div>
 <div id="ss-dock"><div id="ss-keys" aria-label="keys">
   <span><kbd data-key="ArrowLeft" aria-label="left arrow"><svg viewBox="0 0 24 24"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></kbd>previous</span>
   <span><kbd data-key="ArrowRight" aria-label="right arrow"><svg viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg></kbd>next</span>
@@ -1356,7 +1382,7 @@ const isBlurred=id=>caught('blur',id), isHidden=id=>caught('hide',id);
 function streamReady(kind){refreshMatcher(kind);return SM[kind].ready;}
 function blurMedia(postId){const id=postId??state.posts[state.idx]?.id,on=id!=null&&isBlurred(id);
   for(const el of postId!=null?[$('#pimg'),$('#pvid')]:[vimg,$('#vvid')])el.classList.toggle('sblur',on);}
-function applyBlur(){$$('.cell,.sthumb').forEach(c=>c.classList.toggle('sblur',isBlurred(+c.dataset.id)));ambQueue();
+function applyBlur(){$$('.cell,.sthumb').forEach(c=>c.classList.toggle('sblur',isBlurred(+c.dataset.id)));ambQueue();ssStream();
   if(viewer.classList.contains('on'))blurMedia();if($('#post').classList.contains('on')&&state.postId!=null)blurMedia(state.postId);}
 function renderStreamUi(){const on=stream.enabled||stream.hideEnabled,pill=$('#spill');
   pill.classList.toggle('on',on);pill.textContent=on?'stream mode active':'stream mode';
@@ -1840,8 +1866,8 @@ let tT;function toast(m,bad,top){const t=$('#toast');t.textContent=m;t.style.col
 /* ---------- fuzzy tag autocomplete (*token*), completes the last space-separated token ---------- */
 let acItems=[],acSel=-1,acT=null,acEl=null;
 function lastTok(){const v=acEl.value,i=acEl.dataset.single?-1:v.lastIndexOf(' ');return{pre:i<0?'':v.slice(0,i+1),tok:v.slice(i+1)};}
-async function runAC(){const {tok}=lastTok();if(tok.trim().length<1){closeAC();return;}
-  try{const d=await api(`/api/tags?query=${encodeURIComponent('*'+tok.trim()+'*')}`);
+async function runAC(){const tok=lastTok().tok.trim().replace(/^-/,'');if(tok.length<1){closeAC();return;}
+  try{const d=await api(`/api/tags?query=${encodeURIComponent('*'+tok+'*')}`);
     acItems=Object.entries(d.tags||{}).sort((a,b)=>b[1]-a[1]).slice(0,14);
     acSel=acItems.length?0:-1; acItems.length?renderAC():closeAC();
   }catch(e){closeAC();}}
@@ -1852,7 +1878,7 @@ function renderAC(){const el=$('#ac'),s=(acEl.closest('.sform')||acEl).getBoundi
     return `<div class="ac-item${i===acSel?' sel':''}" data-t="${esc(t)}">${disp}<span class="ac-cnt">${(it[1]||0).toLocaleString()}</span></div>`;}).join('');
   el.classList.remove('hidden');
   $$('#ac .ac-item').forEach(d=>d.addEventListener('mousedown',ev=>{ev.preventDefault();acceptAC(d.dataset.t);}));}
-function acceptAC(tag){const {pre}=lastTok();
+function acceptAC(tag){const {pre,tok}=lastTok();if(tok.trim().startsWith('-'))tag='-'+tag;
   /* a builder tag box: tell Blockly's editor (it listens for input; ours skips this one) */
   if(acEl.dataset.single){acEl.value=tag;acEl.dispatchEvent(new CustomEvent('input'));}else acEl.value=pre+tag+' ';
   closeAC();acEl.focus();}
@@ -2196,6 +2222,7 @@ function ssFreqRow(f,i){return `<div class="ss-frow" data-i="${i}"><div class="s
 function ssDrawFreq(){const el=$('#ss-freq');if(!el)return;el.innerHTML=ss.freq.map(ssFreqRow).join('');el.querySelectorAll('.ss-ftag').forEach(i=>attachAC(i,true));}
 async function openSlideshow(){closeSettings();PAGE.again=openSlideshow;let cs=[];
   try{cs=(await send('GET','/api/collections')).collections;}catch(e){}
+  SS.colls=cs;
   const places=[...(ME.user?[['feed','home']]:[]),['all','posts'],...(ME.user?[['favs','favourites']]:[])];
   /* a place that is gone (a deleted collection, signed out since) is not asked for */
   const there=new Set([...places.map(p=>p[0]),...cs.map(c=>'c'+c.id)]);ss.locs=ss.locs.filter(l=>there.has(l));
@@ -2227,35 +2254,103 @@ async function openSlideshow(){closeSettings();PAGE.again=openSlideshow;let cs=[
   $('#ss-freq').addEventListener('input',tagIn);$('#ss-freq').addEventListener('focusout',tagIn);}
 const ssLocParam=l=>l==='feed'?'&feed=true':l==='favs'?'&favourites=true':l[0]==='c'?'&collection='+l.slice(1):'';
 const ssGet=(s,pg)=>api(`/api/post?query=${encodeURIComponent(s.q)}&page=${pg}${s.param}`);
-function ssToggle(){SS.on?ssStop():ssStart();}
+/* the button: starts, stops, and while the show is paused lets it go on */
+function ssToggle(){if(SS.on&&SS.paused){ssPause();ssWake();}else if(SS.on)ssStop();else ssStart();}
+/* one search per frequency line, each without the tags of the lines before it, and one for the rest: no
+   picture is in two of them, so a line's weight is exactly its pictures'. Asked once per place. */
+async function ssBuild(){await Promise.all([streamReady('hide'),streamReady('blur')]);
+  const tags=[];for(const f of ss.freq){const t=f.tag.trim().replace(/^-+/,'').replace(/\s+/g,'_');if(t&&!tags.some(x=>x.t===t))tags.push({t,w:SS_W[f.w]||1});}
+  const lines=tags.map((x,i)=>({q:[ss.q,x.t,...tags.slice(0,i).map(y=>'-'+y.t)].filter(Boolean).join(' '),w:x.w}));
+  lines.push({q:[ss.q,...tags.map(y=>'-'+y.t)].filter(Boolean).join(' '),w:1});
+  const srcs=[];for(const l of ss.locs)for(const ln of lines)srcs.push({q:ln.q,w:ln.w,param:ssLocParam(l),total:0,pages:{}});
+  await Promise.all(srcs.map(async s=>{const d=await ssGet(s,0);s.total=d.total||0;s.pages[0]=d.posts||[];}));
+  return srcs.filter(s=>s.total>0);}
 async function ssStart(){const btn=$('#ss-go');if(btn.disabled)return;
   if($('#ss-q')){ss.q=$('#ss-q').value.trim();ssSave();}
   if(!ss.locs.length){toast('tick at least one place to show pictures from',1);return;}
   btn.disabled=true;btn.textContent='gathering…';
-  try{await Promise.all([streamReady('hide'),streamReady('blur')]);
-    /* one search per frequency line, each without the tags of the lines before it, and one for the rest:
-       no picture is in two of them, so a line's weight is exactly its pictures' */
-    const tags=[];for(const f of ss.freq){const t=f.tag.trim().replace(/^-+/,'').replace(/\s+/g,'_');if(t&&!tags.some(x=>x.t===t))tags.push({t,w:SS_W[f.w]||1});}
-    const lines=tags.map((x,i)=>({q:[ss.q,x.t,...tags.slice(0,i).map(y=>'-'+y.t)].filter(Boolean).join(' '),w:x.w}));
-    lines.push({q:[ss.q,...tags.map(y=>'-'+y.t)].filter(Boolean).join(' '),w:1});
-    const srcs=[];for(const l of ss.locs)for(const ln of lines)srcs.push({q:ln.q,w:ln.w,param:ssLocParam(l),total:0,pages:{}});
-    await Promise.all(srcs.map(async s=>{const d=await ssGet(s,0);s.total=d.total||0;s.pages[0]=d.posts||[];}));
-    SS.sources=srcs.filter(s=>s.total>0);
+  try{SS.sources=await ssBuild();
     if(!SS.sources.length){toast('nothing to show: no picture in those places has those tags',1);return;}
   }catch(e){toast('could not start: '+e.message,1);return;}
   finally{btn.disabled=false;btn.textContent='start slideshow';}
-  SS.on=true;SS.hist=[];SS.at=-1;SS.shown=new Set();SS.ahead=null;SS.gen++;
+  SS.on=true;SS.hist=[];SS.at=-1;SS.shown=new Set();SS.ahead=null;SS.gen++;SS.paused=false;SS.panelOpen=false;SS.note='';
   const el=$('#ss');el.querySelectorAll('.ss-el').forEach(x=>x.remove());el.classList.toggle('fill',!!ss.fill);el.classList.add('on');$('#ss-note').textContent='';
-  btn.textContent='stop slideshow';btn.classList.add('run','show');$('#ss-dock').classList.add('run');SS.paused=false;ssPauseUi();document.body.style.overflow='hidden';closeAC();if(document.activeElement)document.activeElement.blur();
+  btn.classList.add('run','show');$('#ss-dock').classList.add('run');$('#ss-panel').classList.add('run');ssPanel();ssPauseUi();
+  document.body.style.overflow='hidden';closeAC();if(document.activeElement)document.activeElement.blur();
   try{SS.lock=await navigator.wakeLock.request('screen');}catch(e){}   /* the screen stays awake where the browser allows */
   ssWake();ssNext(false);}
 function ssStop(){if(!SS.on)return;SS.on=false;SS.gen++;clearTimeout(SS.timer);clearTimeout(SS.btnT);SS.ahead=null;
-  const el=$('#ss'),btn=$('#ss-go');el.classList.remove('on','idle');setTimeout(()=>{if(!SS.on)el.querySelectorAll('.ss-el').forEach(x=>{if(x.pause)x.pause();x.remove();});},950);
-  btn.textContent='start slideshow';btn.classList.remove('run');$('#ss-dock').classList.remove('run','gone');SS.paused=false;document.body.style.overflow='';renderNav();
+  const el=$('#ss'),btn=$('#ss-go');el.classList.remove('on','idle');clearTimeout(SS.rbT);setTimeout(()=>{if(!SS.on)el.querySelectorAll('.ss-el').forEach(x=>{if(x.pause)x.pause();x.remove();});},950);
+  SS.paused=false;ssZoomReset();btn.textContent='start slideshow';btn.classList.remove('run');$('#ss-dock').classList.remove('run','gone','paused');$('#ss-panel').classList.remove('run','gone');el.classList.remove('paused','zoomed','drag');closeAC();
+  /* what was changed from the panel shows on the page under the show */
+  if(PAGE.kind==='slideshow')openSlideshow();document.body.style.overflow='';renderNav();
   if(SS.lock){SS.lock.release().catch(()=>{});SS.lock=null;}}
-/* the stop button and the keys beside it: there at once on a move of the mouse, gone again half a cycle later */
-function ssWake(){const btn=$('#ss-dock');btn.classList.remove('gone');$('#ss').classList.remove('idle');clearTimeout(SS.btnT);
-  SS.btnT=setTimeout(()=>{if(SS.on){btn.classList.add('gone');$('#ss').classList.add('idle');}},Math.max(600,ss.interval*500));}
+/* the stop button, the keys beside it and the panel on the left: there at once on a move of the mouse, gone
+   again half a cycle later, unless the mouse rests on the panel or something in it is being typed into */
+function ssWake(){const dock=$('#ss-dock'),pan=$('#ss-panel');dock.classList.remove('gone');pan.classList.remove('gone');$('#ss').classList.remove('idle');clearTimeout(SS.btnT);
+  SS.btnT=setTimeout(()=>{if(!SS.on)return;if(pan.matches(':hover')||pan.contains(document.activeElement)){ssWake();return;}
+    dock.classList.add('gone');pan.classList.add('gone');if(!SS.paused)$('#ss').classList.add('idle');},Math.max(600,ss.interval*500));}
+/* ---- the panel on the left of a running show: timing, tags, places, stream mode ---- */
+const SS_STEP={interval:[1,2,120],fadeOut:[.5,0,10],fadeIn:[.5,0,10]};
+function ssPanel(){const pan=$('#ss-panel'),toks=ss.q.split(/\s+/).filter(Boolean);
+  const places=[...(ME.user?[['feed','home']]:[]),['all','posts'],...(ME.user?[['favs','favourites']]:[]),...(SS.colls||[]).map(c=>['c'+c.id,esc(c.name)])];
+  const row=(k,label)=>`<div class="ssp-row"><span>${label}</span><button class="st" data-k="${k}" data-d="-1" aria-label="less ${label}">−</button><b data-v="${k}">${ssSecs(ss[k])}</b><button class="st" data-k="${k}" data-d="1" aria-label="more ${label}">+</button></div>`;
+  pan.classList.toggle('open',!!SS.panelOpen);
+  const head=`<button id="ssp-head" aria-expanded="${!!SS.panelOpen}" title="${SS.panelOpen?'fold the settings away':'timing, tags, places and stream mode'}">`+
+    `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>settings`+
+    `<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>`;
+  if(!SS.panelOpen){pan.innerHTML=head;return;}
+  pan.innerHTML=head+`<h4>timing</h4>`+row('interval','cycle interval')+row('fadeOut','fade out')+row('fadeIn','fade in')+
+    `<h4>tags</h4><div class="ssp-tags">${toks.map(t=>`<button class="${t[0]==='-'?'not':''}" data-t="${esc(t)}" title="take this tag away">${esc(t)}<i>×</i></button>`).join('')}</div>`+
+    `<div class="sform"><input id="ssp-add" placeholder="add a tag, or -tag to leave out" autocomplete="off" spellcheck="false" aria-label="add a tag"></div>`+
+    `<h4>places</h4><div id="ssp-places">${places.map(p=>`<label class="chk"><input type="checkbox" data-ploc="${p[0]}"${ss.locs.includes(p[0])?' checked':''}><span>${p[1]}</span></label>`).join('')}</div>`+
+    `<h4>stream</h4><div class="ssp-row"><span>stream mode</span><button class="sw${stream.enabled||stream.hideEnabled?' on':''}" id="ssp-stream" aria-label="stream mode"></button></div>`+
+    `<div id="ssp-note">${esc(SS.note||'')}</div>`;
+  attachAC($('#ssp-add'),true);}
+function ssAddTags(v){const have=ss.q.split(/\s+/).filter(Boolean);let n=0;
+  for(const t of v.trim().split(/\s+/).filter(Boolean)){if(!have.includes(t)){have.push(t);n++;}}
+  if(!n)return;ss.q=have.join(' ');ssSave();ssPanel();$('#ssp-add').focus();ssRebuild();}
+$('#ss-panel').addEventListener('click',e=>{const st=e.target.closest('button.st'),tg=e.target.closest('button[data-t]');
+  if(e.target.closest('#ssp-head')){SS.panelOpen=!SS.panelOpen;ssPanel();}
+  else if(st){const k=st.dataset.k,[step,min,max]=SS_STEP[k];ss[k]=clamp(Math.round((ss[k]+step*+st.dataset.d)*10)/10,min,max);ssSave();
+    $('#ss-panel').querySelector(`b[data-v="${k}"]`).textContent=ssSecs(ss[k]);
+    /* a new cycle time counts from now */
+    if(k==='interval'&&!SS.paused){clearTimeout(SS.timer);SS.timer=setTimeout(()=>ssNext(false),ss.interval*1000);}}
+  else if(tg){ss.q=ss.q.split(/\s+/).filter(t=>t&&t!==tg.dataset.t).join(' ');ssSave();ssPanel();ssRebuild();}
+  else if(e.target.closest('#ssp-stream'))toggleStream();});
+$('#ss-panel').addEventListener('change',e=>{if(!e.target.dataset.ploc)return;
+  ss.locs=[...$('#ss-panel').querySelectorAll('input[data-ploc]:checked')].map(x=>x.dataset.ploc);ssSave();ssRebuild();});
+/* a tag picked from the list (it tells with an input event of its own), or typed and entered */
+$('#ss-panel').addEventListener('input',e=>{if(e.target.id==='ssp-add'&&e instanceof CustomEvent)ssAddTags(e.target.value);});
+$('#ss-panel').addEventListener('keydown',e=>{if(e.target.id!=='ssp-add')return;
+  if(e.key==='Enter'){e.preventDefault();ssAddTags(e.target.value);}else if(e.key==='Escape'){e.target.value='';e.target.blur();}});
+/* the tags or places changed while the show runs: what it draws from is gathered again, and the pictures
+   already on their way are dropped. With nothing to show it goes on with what it had, and says so. */
+function ssRebuild(){clearTimeout(SS.rbT);SS.rbT=setTimeout(async()=>{const n=SS.rb=(SS.rb||0)+1,say=m=>{SS.note=m;const el=$('#ssp-note');if(el)el.textContent=m;};
+  if(!ss.locs.length){say('Tick at least one place: still showing the pictures chosen before.');return;}
+  try{const srcs=await ssBuild();if(n!==SS.rb||!SS.on)return;
+    if(!srcs.length){say('Nothing has those tags in those places: still showing the pictures chosen before.');return;}
+    SS.sources=srcs;SS.shown.clear();SS.ahead=null;ssAhead();say('');}
+  catch(e){say('could not gather the pictures: '+e.message);}},450);}
+/* stream mode turned on or off, or its lists changed: the picture on the screen blurs or clears at once, one
+   that is now hidden gives way to the next, and what was loaded ahead is drawn again */
+function ssStream(){const sw=$('#ssp-stream');if(sw)sw.classList.toggle('on',stream.enabled||stream.hideEnabled);if(!SS.on)return;
+  $$('#ss .ss-el').forEach(e=>e.classList.toggle('sblur',isBlurred(+e.dataset.id)));
+  Promise.all([streamReady('hide'),streamReady('blur')]).then(()=>{if(!SS.on)return;
+    $$('#ss .ss-el').forEach(e=>e.classList.toggle('sblur',isBlurred(+e.dataset.id)));SS.ahead=null;ssAhead();
+    const cur=SS.hist[SS.at];if(cur&&isHidden(cur.id)){SS.hist=SS.hist.filter(p=>!isHidden(p.id));SS.at=SS.hist.length-1;ssNext(true);}});}
+/* ---- paused: the wheel zooms about the pointer, a drag moves the picture ---- */
+const ssTop=()=>{const a=$$('#ss .ss-el');return a[a.length-1]||null;};
+function ssZoomSet(el){const W=innerWidth,H=innerHeight,z=SS.z;SS.zx=clamp(SS.zx,W-W*z,0);SS.zy=clamp(SS.zy,H-H*z,0);
+  el.style.transform=z>1?`translate(${SS.zx}px,${SS.zy}px) scale(${z})`:'';$('#ss').classList.toggle('zoomed',z>1);}
+function ssZoomReset(){SS.z=1;SS.zx=0;SS.zy=0;$$('#ss .ss-el').forEach(e=>{e.style.transform='';});$('#ss').classList.remove('zoomed','drag');}
+$('#ss').addEventListener('wheel',e=>{if(!SS.on||!SS.paused)return;e.preventDefault();const el=ssTop();if(!el)return;
+  const z0=SS.z||1,z=clamp(z0*(e.deltaY<0?1.18:1/1.18),1,12);SS.zx=e.clientX-(e.clientX-(SS.zx||0))*z/z0;SS.zy=e.clientY-(e.clientY-(SS.zy||0))*z/z0;SS.z=z;ssZoomSet(el);},{passive:false});
+$('#ss').addEventListener('pointerdown',e=>{if(!SS.on||!SS.paused||e.button!==0||(SS.z||1)<=1)return;const el=ssTop();if(!el)return;e.preventDefault();
+  const st=$('#ss');st.setPointerCapture(e.pointerId);st.classList.add('drag');let lx=e.clientX,ly=e.clientY;
+  const move=m=>{SS.zx+=m.clientX-lx;SS.zy+=m.clientY-ly;lx=m.clientX;ly=m.clientY;ssZoomSet(el);},
+    up=()=>{st.removeEventListener('pointermove',move);st.removeEventListener('pointerup',up);st.removeEventListener('pointercancel',up);st.classList.remove('drag');};
+  st.addEventListener('pointermove',move);st.addEventListener('pointerup',up);st.addEventListener('pointercancel',up);});
 addEventListener('mousemove',e=>{if(!SS.on)return;if(e.clientX===SS.mx&&e.clientY===SS.my)return;SS.mx=e.clientX;SS.my=e.clientY;ssWake();},{passive:true});
 for(const ev of ['touchstart','mousedown'])addEventListener(ev,()=>{if(SS.on)ssWake();},{passive:true});
 /* a picture not shown yet this round, by weight; when every try lands on shown ones the round starts over */
@@ -2268,14 +2363,14 @@ async function ssPick(again){for(let n=0;n<14;n++){
   if(!again&&SS.shown.size){SS.shown.clear();return ssPick(true);}
   return null;}
 /* the picture or video, loaded and ready to fade in; null when it will not load */
-function ssLoad(p){return new Promise(done=>{const vid=isVid(p),el=document.createElement(vid?'video':'img');el.className='ss-el'+(isBlurred(p.id)?' sblur':'');
+function ssLoad(p){return new Promise(done=>{const vid=isVid(p),el=document.createElement(vid?'video':'img');el.className='ss-el'+(isBlurred(p.id)?' sblur':'');el.dataset.id=p.id;el.draggable=false;
   const t=setTimeout(()=>done(null),20000),ok=()=>{clearTimeout(t);done(el);},bad=()=>{clearTimeout(t);done(null);};
   if(vid){el.muted=true;el.loop=true;el.playsInline=true;el.preload='auto';el.onloadeddata=ok;el.onerror=bad;}else{el.alt='';el.onload=ok;el.onerror=bad;}
   el.src=full(p);});}
 function ssAhead(){const gen=SS.gen;SS.ahead=(async()=>{for(let n=0;n<4;n++){const p=await ssPick();if(!p||gen!==SS.gen)return null;const el=await ssLoad(p);if(el)return{p,el};SS.shown.add(p.id);}return null;})().catch(()=>null);}
 /* a crossfade: the new picture fades in over the one on the screen while that one fades out, never by way of
    black; a skip by hand takes half the time */
-function ssShow(el,manual){++SS.gen;const k=manual?.5:1,out=ss.fadeOut*1000*k,inn=ss.fadeIn*1000*k,stage=$('#ss');
+function ssShow(el,manual){++SS.gen;ssZoomReset();el.classList.toggle('sblur',isBlurred(+el.dataset.id));const k=manual?.5:1,out=ss.fadeOut*1000*k,inn=ss.fadeIn*1000*k,stage=$('#ss');
   const old=[...stage.querySelectorAll('.ss-el')];
   for(const o of old){o.style.transition=`opacity ${out}ms ease`;o.style.opacity='0';setTimeout(()=>{if(o.pause)o.pause();o.remove();},out+60);}
   stage.appendChild(el);if(el.play)el.play().catch(()=>{});
@@ -2291,10 +2386,13 @@ async function ssNext(manual){if(!SS.on)return;const gen=SS.gen;clearTimeout(SS.
 async function ssPrev(){if(!SS.on||SS.at<=0)return;const gen=SS.gen;clearTimeout(SS.timer);const p=SS.hist[SS.at-1],el=await ssLoad(p);if(gen!==SS.gen)return;
   SS.at--;if(el)ssShow(el,true);else ssPrev();}
 /* space holds the show on the picture it is at, and lets it go on again a cycle later; the arrows still skip while it is held */
-function ssPauseUi(){$('#ss-pause-word').textContent=SS.paused?'resume':'pause';}
+function ssPauseUi(){$('#ss-pause-word').textContent=SS.paused?'resume':'pause';const btn=$('#ss-go');
+  btn.innerHTML=SS.paused?'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="5" height="16" rx="1"/><rect x="14" y="4" width="5" height="16" rx="1"/></svg>paused':'stop slideshow';
+  btn.title=SS.paused?'paused: click, or press space, to go on':'';$('#ss-dock').classList.toggle('paused',!!SS.paused);
+  $('#ss').classList.toggle('paused',!!SS.paused);if(SS.paused)$('#ss').classList.remove('idle');else ssZoomReset();}
 function ssPause(){SS.paused=!SS.paused;clearTimeout(SS.timer);if(!SS.paused)SS.timer=setTimeout(()=>ssNext(false),ss.interval*1000);ssPauseUi();}
 /* the arrows skip, space pauses, Escape stops; nothing under the show hears a key meant for it. The key lights up on the guide. */
-addEventListener('keydown',e=>{if(!SS.on)return;const k=e.key;if(k!=='ArrowRight'&&k!=='ArrowLeft'&&k!=='Escape'&&k!==' ')return;
+addEventListener('keydown',e=>{if(!SS.on)return;if(e.target.closest&&e.target.closest('#ss-panel input'))return;const k=e.key;if(k!=='ArrowRight'&&k!=='ArrowLeft'&&k!=='Escape'&&k!==' ')return;
   e.preventDefault();e.stopImmediatePropagation();
   const cap=$('#ss-keys').querySelector(`kbd[data-key="${k}"]`);if(cap){cap.classList.add('hit');setTimeout(()=>cap.classList.remove('hit'),220);}
   if(k===' '){if(!e.repeat){ssPause();ssWake();}}else if(k==='ArrowRight')ssNext(true);else if(k==='ArrowLeft')ssPrev();else ssStop();},true);
