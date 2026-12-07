@@ -1,5 +1,8 @@
 // Typed client for /api/v1. The types are generated from hyrust-api-types.
 import type { AffectedResponse } from "./bindings/AffectedResponse";
+import type { SourceTags } from "./bindings/SourceTags";
+import type { SourceTagsApplied } from "./bindings/SourceTagsApplied";
+import type { SourceTagsMissing } from "./bindings/SourceTagsMissing";
 import type { BackupEntry } from "./bindings/BackupEntry";
 import type { BackupSettingsBody } from "./bindings/BackupSettingsBody";
 import type { BackupStatus } from "./bindings/BackupStatus";
@@ -449,6 +452,19 @@ export class Client {
   }
   setContentRules(body: ContentRules) {
     return this.request<ContentRules>("PUT", "/content-rules", body);
+  }
+  sourceTags() {
+    return this.request<SourceTags>("GET", "/source-tags");
+  }
+  setSourceTags(enabled: boolean) {
+    return this.request<SourceTags>("PUT", "/source-tags", { enabled });
+  }
+  /// Sites whose files already in the library lack their source tag.
+  sourceTagsMissing() {
+    return this.request<SourceTagsMissing>("GET", "/source-tags/missing");
+  }
+  applySourceTags(sites: string[]) {
+    return this.request<SourceTagsApplied>("POST", "/source-tags/apply", { sites });
   }
   taggingRules() {
     return this.request<TaggingRules>("GET", "/tagging-rules");

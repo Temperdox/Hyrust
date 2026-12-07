@@ -207,6 +207,13 @@ cover `inbox`, `archive`, `filetype=`, `size`, `width`, `height`, `duration`,
 `frames`, `imported` (as an age, e.g. `system:imported<7d`), and `has audio`
 or `no audio`.
 
+## Source tags
+
+Every download is tagged with the site it was read from: a file from e621
+gets `source:e621`. The settings page has the switch, and can give the tag
+to files already in the library: it lists, per site, how many files lack
+the tag, and tags those of the sites you tick.
+
 ## Network routes, cookies, FlareSolverr
 
 The settings page (gear in the rail) holds network routes: named proxies

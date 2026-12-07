@@ -1296,6 +1296,43 @@ pub struct ClearAiTagsResponse {
     pub tags: u32,
 }
 
+/// Whether downloads are tagged with the site they came from (`source:e621`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SourceTags {
+    pub enabled: bool,
+}
+
+/// A site whose files already in the library lack its `source:` tag.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SourceTagSite {
+    /// As in the tag: `e621` for `source:e621`.
+    pub site: String,
+    /// Files from it without the tag.
+    pub files: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SourceTagsMissing {
+    pub sites: Vec<SourceTagSite>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SourceTagsApplyBody {
+    /// The sites to tag the files of, as `SourceTagSite::site`.
+    pub sites: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SourceTagsApplied {
+    /// Files that gained a tag.
+    pub files: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct TaggingRules {

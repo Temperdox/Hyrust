@@ -175,6 +175,12 @@ impl DownloaderSet {
     /// the most complex class within each mask that accepts the URL.
     pub fn url_class_for(&self, url: &str) -> Option<&UrlClass> {
         let domain = urls::domain_of(url).ok()?;
+        self.classes_for_domain(&domain).into_iter().find(|c| c.matches(url))
+    }
+
+    /// The url classes that can hold a url of `domain`, in the order they
+    /// are tried. Worth keeping per domain when many urls are classified.
+    pub fn classes_for_domain(&self, domain: &str) -> Vec<&UrlClass> {
         // Group by mask in first-seen order.
         let mut groups: Vec<(usize, Vec<&UrlClass>)> = Vec::new();
         let mut mask_keys: Vec<String> = Vec::new();
@@ -195,18 +201,15 @@ impl DownloaderSet {
         }
         let mut matching: Vec<(usize, Vec<&UrlClass>)> = groups
             .into_iter()
-            .filter(|(_, cs)| cs[0].domain_mask.matches(&domain))
+            .filter(|(_, cs)| cs[0].domain_mask.matches(domain))
             .collect();
         matching.sort_by_key(|(complexity, _)| std::cmp::Reverse(*complexity));
+        let mut out = Vec::new();
         for (_, mut classes) in matching {
             classes.sort_by_cached_key(|c| std::cmp::Reverse(c.sorting_complexity_key()));
-            for c in classes {
-                if c.matches(url) {
-                    return Some(c);
-                }
-            }
+            out.extend(classes);
         }
-        None
+        out
     }
 
     pub fn parser_for(&self, class: &UrlClass) -> Option<&PageParser> {

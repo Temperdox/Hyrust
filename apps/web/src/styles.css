@@ -5730,6 +5730,19 @@ button.folder.wanted .folder-name {
 
 /* ---- stream mode: switches, then profiles, then the profile being edited ---- */
 
+.source-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.source-sites {
+  display: grid;
+  gap: 4px;
+  max-height: 260px;
+  overflow: auto;
+}
+
 .stream-switches {
   display: flex;
   flex-wrap: wrap;

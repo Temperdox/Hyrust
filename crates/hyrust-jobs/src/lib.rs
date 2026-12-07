@@ -27,6 +27,7 @@ use hyrust_core::{
     FileId, JobItemStatus, JobKind, JobRecord, JobState, LogLevel, ServiceId, now_ms,
 };
 use hyrust_downloader::{DownloaderSet, Plan, PostData, URL_SUB_GALLERY};
+use hyrust_library::tagging::site_name;
 use hyrust_library::{ImportOptions, Library, LibraryError};
 use hyrust_net::Fetcher;
 use thiserror::Error;
@@ -480,7 +481,7 @@ impl Runner {
         if send.find_original && !send.whole_page && let Some(image) = images.first() {
             params.find_original = Some(image.clone());
             params.seen_site =
-                page.as_deref().or(link.as_deref()).and_then(hyrust_net::host_of).map(|h| h.trim_start_matches("www.").to_string());
+                page.as_deref().or(link.as_deref()).and_then(site_name);
         }
         let params = &params;
         if let Some((url, mode)) = parsed {
@@ -518,6 +519,7 @@ impl Runner {
                     // the page is every image's source: dedupe by the image's own url
                     shared_source: true,
                     referer: page.clone(),
+                    site: page.as_deref().and_then(site_name),
                     ..Default::default()
                 };
                 (u.clone(), serde_json::to_string(&post).ok())
@@ -835,6 +837,7 @@ impl Runner {
                                 title: params.seen_title.clone(),
                                 shared_source: true,
                                 referer: Some(page.clone()),
+                                site: site_name(&page),
                                 ..Default::default()
                             };
                             (u.clone(), serde_json::to_string(&post).ok())
@@ -1072,6 +1075,7 @@ impl Runner {
                         _ => false,
                     };
                     Ok(JobContext {
+                        source_tags: lib.source_tags_on()?,
                         behind,
                         opts,
                         parsed_tag_service,
@@ -1084,6 +1088,80 @@ impl Runner {
                 })
                 .await?,
         ))
+    }
+
+    /// Files in "my files" that came from a site and do not carry its
+    /// `source:` tag, by site. A file is from a site when one of its urls
+    /// is a post page a downloader knows, or any address (a post, or the
+    /// file itself on the site's file host) of a site a downloader reads
+    /// posts from. Urls on a host no downloader knows (a file host with a
+    /// name of its own) say nothing.
+    fn source_tags_missing_sync(lib: &Library, downloaders: &RwLock<DownloaderSet>) -> hyrust_library::Result<Vec<(String, Vec<u32>)>> {
+        let set = downloaders.read().expect("downloader lock poisoned");
+        let mut by_domain: HashMap<String, Vec<&hyrust_downloader::UrlClass>> = HashMap::new();
+        let mut by_site: HashMap<String, Vec<u32>> = HashMap::new();
+        let post_sites: HashSet<String> =
+            set.url_classes.iter().filter(|c| c.is_post()).flat_map(|c| c.domain_mask.raw_domains.iter()).filter_map(|d| site_name(d)).collect();
+        let files = lib.search_bitmap(&["system:everything".to_string()], None, None)?;
+        let read = lib.store.read().map_err(LibraryError::from)?;
+        for id in files.iter() {
+            let mut sites: Vec<String> = Vec::new();
+            for url in read.file_urls(FileId::new(id)).map_err(LibraryError::from)? {
+                let Some(site) = site_name(&url) else { continue };
+                if sites.contains(&site) {
+                    continue;
+                }
+                let from = post_sites.contains(&site) || {
+                    let Ok(domain) = hyrust_downloader::urls::domain_of(&url) else { continue };
+                    let classes = by_domain.entry(domain).or_insert_with_key(|d| set.classes_for_domain(d));
+                    classes.iter().find(|c| c.matches(&url)).is_some_and(|c| c.is_post())
+                };
+                if from {
+                    sites.push(site);
+                }
+            }
+            for site in sites {
+                by_site.entry(site).or_default().push(id);
+            }
+        }
+        drop(read);
+        let mut out = Vec::new();
+        for (site, ids) in by_site {
+            let have = lib.search_bitmap(&[format!("source:{site}")], None, None)?;
+            let missing: Vec<u32> = ids.into_iter().filter(|id| !have.contains(*id)).collect();
+            if !missing.is_empty() {
+                out.push((site, missing));
+            }
+        }
+        out.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
+        Ok(out)
+    }
+
+    /// How many files of each site lack its `source:` tag.
+    pub async fn source_tags_missing(&self) -> Result<Vec<(String, u64)>> {
+        let (lib, set) = (Arc::clone(&self.lib), Arc::clone(&self.downloaders));
+        blocking(move || Ok(Self::source_tags_missing_sync(&lib, &set)?.into_iter().map(|(s, ids)| (s, ids.len() as u64)).collect())).await
+    }
+
+    /// Give the files of `sites` that lack it their `source:` tag, in the
+    /// tag service downloads write to. Returns how many files were tagged.
+    pub async fn source_tags_apply(&self, sites: Vec<String>) -> Result<u64> {
+        let (lib, set) = (Arc::clone(&self.lib), Arc::clone(&self.downloaders));
+        blocking(move || {
+            let service = lib.resolve_service("downloader tags").map(|s| s.id).or_else(|_| lib.default_tag_service().map(|s| s.id))?;
+            let mut tagged = 0;
+            for (site, ids) in Self::source_tags_missing_sync(&lib, &set)? {
+                if !sites.contains(&site) {
+                    continue;
+                }
+                let Ok(tag) = hyrust_core::Tag::parse(&format!("source:{site}")) else { continue };
+                let ids: Vec<FileId> = ids.into_iter().map(FileId::new).collect();
+                lib.edit_tags_many(&ids, service, &hyrust_library::TagEdit { add: vec![tag], remove: Vec::new() })?;
+                tagged += ids.len() as u64;
+            }
+            Ok(tagged)
+        })
+        .await
     }
 
     /// The lookup services whose key is in the network settings, in the
@@ -1314,6 +1392,7 @@ impl Runner {
                         .iter()
                         .map(PostData::from_post)
                         .filter(|d| !d.file_urls.is_empty())
+                        .map(|d| PostData { site: site_name(&normalised), ..d })
                         .collect();
                     // A gallery parser that put every post page into one
                     // post (an HTML parser without a subsidiary) still
@@ -1452,6 +1531,7 @@ impl Runner {
                     }
                 }
                 let mut data = PostData::from_post(&first);
+                data.site = site_name(&normalised);
                 if !data.source_urls.contains(&normalised) {
                     data.source_urls.insert(0, normalised);
                 }
@@ -1574,16 +1654,19 @@ impl Runner {
         let lib = Arc::clone(&self.lib);
         let post = post.clone();
         let service = ctx.parsed_tag_service;
+        // The site the post was read from, as a tag of its own.
+        let source = post.site.as_ref().filter(|_| ctx.source_tags).map(|s| format!("source:{s}"));
         blocking(move || {
             let mut urls: Vec<String> = post.source_urls.clone();
             urls.extend(post.file_urls.iter().cloned());
             urls.sort();
             urls.dedup();
             lib.add_file_urls(file, &urls)?;
-            if !post.tags.is_empty() {
+            if !post.tags.is_empty() || source.is_some() {
                 let tags: Vec<hyrust_core::Tag> = post
                     .tags
                     .iter()
+                    .chain(source.iter())
                     .filter_map(|t| hyrust_core::Tag::parse(t).ok())
                     .collect();
                 lib.edit_tags(
@@ -1715,6 +1798,8 @@ impl Runner {
 }
 
 struct JobContext {
+    /// Tag each download with the site it came from (`source:e621`).
+    source_tags: bool,
     opts: ImportOptions,
     parsed_tag_service: ServiceId,
     file_limit: u32,
@@ -1994,7 +2079,7 @@ mod tests {
         let (job, _, _) = runner.create_web(&send(62), &p).await.unwrap();
         assert_eq!(wait_final(&lib, job.id).await.files, 1);
         assert!(note(job.id).contains(&format!("{NO_ORIGINAL} e621 could not fetch the image itself")), "{}", note(job.id));
-        assert_eq!(lib.search_bitmap(&["source:social.example".to_string()], None, None).unwrap().len(), 1);
+        assert_eq!(lib.search_bitmap(&["source:social".to_string()], None, None).unwrap().len(), 1);
         assert_eq!(ASKED.load(Ordering::SeqCst), 2);
     }
 
@@ -2100,7 +2185,7 @@ mod tests {
             "{}",
             note(job.id)
         );
-        assert_eq!(lib.search_bitmap(&["source:social.example".to_string()], None, None).unwrap().len(), 2);
+        assert_eq!(lib.search_bitmap(&["source:social".to_string()], None, None).unwrap().len(), 2);
         assert_eq!(asked(), (3, 2));
     }
 
@@ -2192,7 +2277,7 @@ mod tests {
         assert!(tagged("hat").contains(file.raw()) && tagged("creator:painter").contains(file.raw()));
         let urls = lib.store.read().unwrap().file_urls(file).unwrap();
         assert!(urls.iter().any(|u| u.ends_with("/data/2.png")) && !urls.iter().any(|u| u.ends_with("/data/31.png")), "{urls:?}");
-        assert!(tagged("source:social.example").is_empty());
+        assert!(tagged("source:social").is_empty());
         let after: ImportJobParams = serde_json::from_str(&done.params).unwrap();
         assert_eq!((after.find_original, after.tags.len()), (None, 0));
 
@@ -2202,7 +2287,7 @@ mod tests {
             let done = wait_final(&lib, job.id).await;
             assert_eq!((done.state, done.total, done.files), (JobState::Done, 1, 1), "{done:?}");
             let file = lib.job_item(job.id, 0).unwrap().unwrap().file_id.unwrap();
-            assert!(tagged("source:social.example").contains(file), "picture {n}");
+            assert!(tagged("source:social").contains(file), "picture {n}");
             let note = lib.job_item(job.id, 0).unwrap().unwrap().note;
             assert!(note.contains(NO_ORIGINAL), "{note}");
             assert!(note.ends_with(if n == 32 { "SauceNAO does not know the image" } else { "(saucenao.com, api_key)" }), "{note}");
@@ -2210,7 +2295,7 @@ mod tests {
             let urls = lib.store.read().unwrap().file_urls(FileId::new(file)).unwrap();
             assert!(urls.iter().any(|u| u.ends_with(&format!("/data/{n}.png"))), "{urls:?}");
             let after: ImportJobParams = serde_json::from_str(&done.params).unwrap();
-            assert_eq!((after.find_original, after.tags), (None, vec!["source:social.example".to_string()]));
+            assert_eq!((after.find_original, after.tags), (None, vec!["source:social".to_string()]));
         }
         assert_eq!(ASKED.load(Ordering::SeqCst), 3);
 
@@ -2223,7 +2308,8 @@ mod tests {
         let (job, _, _) = runner.create_web(&WebSendBody { find_original: false, ..send(35) }, &p).await.unwrap();
         wait_final(&lib, job.id).await;
         assert_eq!(ASKED.load(Ordering::SeqCst), 3);
-        assert_eq!(tagged("source:social.example").len(), 2);
+        // Whatever is taken as it was sent says where it was seen.
+        assert_eq!(tagged("source:social").len(), 4);
     }
 
     #[tokio::test]
@@ -2327,6 +2413,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn downloads_are_not_tagged_with_their_site_when_that_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        assert!(lib.source_tags_on().unwrap(), "on unless turned off");
+        lib.set_source_tags_on(false).unwrap();
+        let base = fake_booru().await;
+        let host = base.trim_start_matches("http://").to_string();
+        let runner = Runner::with_downloaders(Arc::clone(&lib), fetcher(), 1, local_set(&host));
+        let _loop = runner.start();
+        let params = ImportJobParams { gug: Some("local tag search".into()), query: Some("rating:safe".into()), ..Default::default() };
+        let job = runner.create(JobKind::Gallery, "g", &params, Vec::new()).await.unwrap();
+        let done = wait_final(&lib, job.id).await;
+        assert_eq!((done.state, done.files), (JobState::Done, 3), "{done:?}");
+        assert!(lib.search_bitmap(&["source:127.0.0.1".to_string()], None, None).unwrap().is_empty());
+        // The pass over files already here still knows where they came
+        // from, and lists the site their posts name as a source as well.
+        assert_eq!(runner.source_tags_missing().await.unwrap(), vec![("127.0.0.1".to_string(), 3), ("fake".to_string(), 3)]);
+    }
+
+    #[tokio::test]
     async fn gallery_walks_pages_and_posts_carry_tags() {
         let dir = tempfile::tempdir().unwrap();
         let lib = Arc::new(Library::init(dir.path()).unwrap());
@@ -2370,6 +2476,26 @@ mod tests {
             d.notes
         );
         assert_eq!(d.tags[0].service_name, "downloader tags");
+
+        // Every post says which site it came from, so the pass over the
+        // files already here finds nothing to do.
+        let sourced = || lib.search_bitmap(&["source:127.0.0.1".to_string()], None, None).unwrap().len();
+        assert_eq!(sourced(), 3);
+        let missing = || async { runner.source_tags_missing().await.unwrap().into_iter().filter(|(s, _)| s != "fake").collect::<Vec<_>>() };
+        assert!(missing().await.is_empty());
+        // The tag taken off: the pass names the site, and puts the tag
+        // back on the sites asked for and no other.
+        let service = lib.resolve_service("downloader tags").unwrap().id;
+        let tag = hyrust_core::Tag::parse("source:127.0.0.1").unwrap();
+        lib.edit_tags_many(&files, service, &hyrust_library::TagEdit { add: Vec::new(), remove: vec![tag] }).unwrap();
+        assert_eq!(sourced(), 0);
+        assert_eq!(missing().await, vec![("127.0.0.1".to_string(), 3)]);
+        assert_eq!(runner.source_tags_apply(vec!["elsewhere".into()]).await.unwrap(), 0);
+        assert_eq!(runner.source_tags_apply(vec!["127.0.0.1".into()]).await.unwrap(), 3);
+        assert_eq!(sourced(), 3);
+        assert!(missing().await.is_empty());
+        // The site the posts name as their source was not asked for.
+        assert!(lib.search_bitmap(&["source:fake".to_string()], None, None).unwrap().is_empty());
 
         // The same gallery again: everything is known by url.
         let job2 = runner

@@ -464,6 +464,7 @@ export default function SettingsPage({ active, onStatus }: { active: boolean; on
           onAdd={(c) => putCookies.mutate(c)}
           onDelete={(domain, name) => deleteCookies.mutate({ domain, name })}
         />
+        <SourceTagsCard active={active} />
         <section className="card">
           <div className="card-head">
             <h3>companion extension</h3>
@@ -499,6 +500,77 @@ export default function SettingsPage({ active, onStatus }: { active: boolean; on
         </section>
       </aside>
     </div>
+  );
+}
+
+/// Whether downloads are tagged with their site, and the same for the
+/// files already here: found per site first, tagged for the sites ticked.
+function SourceTagsCard({ active }: { active: boolean }) {
+  const client = useClient();
+  const qc = useQueryClient();
+  const setting = useQuery({ queryKey: ["source-tags"], queryFn: () => client.sourceTags(), enabled: active });
+  const toggle = useMutation({
+    mutationFn: (on: boolean) => client.setSourceTags(on),
+    onSuccess: (d) => qc.setQueryData(["source-tags"], d),
+  });
+  const missing = useMutation({ mutationFn: () => client.sourceTagsMissing() });
+  const [picked, setPicked] = useState<string[]>([]);
+  const apply = useMutation({
+    mutationFn: (sites: string[]) => client.applySourceTags(sites),
+    onSuccess: () => {
+      setPicked([]);
+      missing.mutate();
+      void qc.invalidateQueries({ queryKey: ["search"] });
+    },
+  });
+  const sites = missing.data?.sites ?? [];
+  const count = sites.filter((s) => picked.includes(s.site)).reduce((n, s) => n + s.files, 0);
+  const error = toggle.error ?? missing.error ?? apply.error;
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h3>source tags</h3>
+      </div>
+      <label className="inline stream-toggle">
+        <input type="checkbox" checked={setting.data?.enabled ?? true} disabled={!setting.data || toggle.isPending} onChange={(e) => toggle.mutate(e.target.checked)} />
+        <b>tag each download with its site</b>
+        <span className="muted">
+          a file read from e621 gets <code>source:e621</code>
+        </span>
+      </label>
+      <p className="muted small-note">
+        Files already here can get the tag too. A file counts for every site it has an address on, so a site that another names as the source of its posts is
+        listed as well: tick only the sites you want.
+      </p>
+      <div className="source-actions">
+        <button className="small" disabled={missing.isPending || apply.isPending} onClick={() => missing.mutate()}>
+          {missing.isPending ? "looking…" : "find files without their tag"}
+        </button>
+        {count > 0 && (
+          <button className="small primary" disabled={apply.isPending} onClick={() => apply.mutate(picked)}>
+            {apply.isPending ? "tagging…" : `tag ${count.toLocaleString()} files`}
+          </button>
+        )}
+      </div>
+      {missing.data && sites.length === 0 && <p className="muted small-note">Every file from a known site has its tag.</p>}
+      {sites.length > 0 && (
+        <div className="source-sites">
+          {sites.map((s) => (
+            <label key={s.site} className="inline">
+              <input
+                type="checkbox"
+                checked={picked.includes(s.site)}
+                onChange={(e) => setPicked((p) => (e.target.checked ? [...p, s.site] : p.filter((x) => x !== s.site)))}
+              />
+              <code>source:{s.site}</code>
+              <span className="muted">{s.files.toLocaleString()} files</span>
+            </label>
+          ))}
+        </div>
+      )}
+      {apply.data && !apply.isPending && <p className="muted small-note">Tagged {apply.data.files.toLocaleString()} files.</p>}
+      {error && <p className="error small-note">{(error as Error).message}</p>}
+    </section>
   );
 }
 

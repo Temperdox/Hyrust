@@ -833,6 +833,10 @@ pub struct PostData {
     /// own url class asks for none (a browser's "send to Hyrust").
     #[serde(default)]
     pub referer: Option<String>,
+    /// The site the post was read from, as its files are tagged
+    /// (`source:e621`). None for a bare file address.
+    #[serde(default)]
+    pub site: Option<String>,
 }
 
 impl PostData {
@@ -856,6 +860,7 @@ impl PostData {
             title: p.title(),
             shared_source: false,
             referer: None,
+            site: None,
         }
     }
 }

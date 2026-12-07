@@ -29,6 +29,43 @@ pub fn host_of(url: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
+/// The name a site's files are tagged with (`source:e621`): the host's own
+/// name, without what is in front of it or the ending after it. So
+/// `https://static1.e621.net/data/1.png` is `e621`, `www.site.co.uk` is `site`.
+pub fn site_name(url: &str) -> Option<String> {
+    let host = host_of(url)?;
+    if host.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return Some(host);
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let n = labels.len();
+    // `co.uk`, `com.au`, `ne.jp`: a country's ending of two parts.
+    let ending = if n >= 3 && labels[n - 1].len() == 2 && ["co", "com", "net", "org", "ne", "or", "ac", "gov", "edu"].contains(&labels[n - 2]) {
+        2
+    } else {
+        1
+    };
+    let name = if n > ending { labels[n - ending - 1] } else { labels[0] };
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+const SOURCE_TAGS_KEY: &str = "source_tags";
+
+impl Library {
+    /// Whether a download is tagged with the site it came from
+    /// (`source:e621`). On unless turned off.
+    pub fn source_tags_on(&self) -> Result<bool> {
+        Ok(self.store.read()?.setting(SOURCE_TAGS_KEY)?.as_deref() != Some("off"))
+    }
+
+    pub fn set_source_tags_on(&self, on: bool) -> Result<bool> {
+        let mut w = self.store.write()?;
+        w.put_setting(SOURCE_TAGS_KEY, if on { "on" } else { "off" })?;
+        w.commit()?;
+        Ok(on)
+    }
+}
+
 /// True when `host` is `site` or under it (`static1.e621.net` for `e621.net`).
 pub fn host_is(host: &str, site: &str) -> bool {
     host == site || host.strip_suffix(site).is_some_and(|h| h.ends_with('.'))
@@ -266,6 +303,21 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_site_is_named_by_its_own_name() {
+        for (url, name) in [
+            ("https://e621.net/posts/1", "e621"),
+            ("https://static1.e621.net/data/ab/cd.png", "e621"),
+            ("https://www.Example.co.uk/a", "example"),
+            ("rule34.xxx/index.php?page=post", "rule34"),
+            ("http://127.0.0.1:8080/posts/2", "127.0.0.1"),
+            ("http://localhost/x", "localhost"),
+        ] {
+            assert_eq!(site_name(url).as_deref(), Some(name), "{url}");
+        }
+        assert_eq!(site_name(""), None);
+    }
 
     #[test]
     fn ai_tags_come_off_files_from_a_site_and_nothing_else() {

@@ -1111,6 +1111,50 @@ pub async fn tagging_rules_put(
     Ok(Json(blocking(move || lib.set_tagging_rules(body)).await?))
 }
 
+pub async fn source_tags_get(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+) -> ApiResult<Json<hyrust_api_types::SourceTags>> {
+    caller.require(Permission::ManageDatabase)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(hyrust_api_types::SourceTags { enabled: blocking(move || lib.source_tags_on()).await? }))
+}
+
+pub async fn source_tags_put(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<hyrust_api_types::SourceTags>,
+) -> ApiResult<Json<hyrust_api_types::SourceTags>> {
+    caller.require(Permission::ManageDatabase)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(hyrust_api_types::SourceTags { enabled: blocking(move || lib.set_source_tags_on(body.enabled)).await? }))
+}
+
+/// The sites whose files already here lack their `source:` tag, with counts.
+pub async fn source_tags_missing(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+) -> ApiResult<Json<hyrust_api_types::SourceTagsMissing>> {
+    caller.require(Permission::ManageDatabase)?;
+    let sites = state.jobs.source_tags_missing().await?;
+    Ok(Json(hyrust_api_types::SourceTagsMissing {
+        sites: sites.into_iter().map(|(site, files)| hyrust_api_types::SourceTagSite { site, files: files as u32 }).collect(),
+    }))
+}
+
+/// Tag the files already here that came from the named sites.
+pub async fn source_tags_apply(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<hyrust_api_types::SourceTagsApplyBody>,
+) -> ApiResult<Json<hyrust_api_types::SourceTagsApplied>> {
+    caller.require(Permission::ManageDatabase)?;
+    caller.require(Permission::EditFileTags)?;
+    let files = state.jobs.source_tags_apply(body.sites.clone()).await?;
+    tracing::info!(files, sites = body.sites.len(), by = %caller.name, "source tags applied to files already in the library");
+    Ok(Json(hyrust_api_types::SourceTagsApplied { files: files as u32 }))
+}
+
 /// Take model-applied tags off the files from some sites or with some tags.
 pub async fn clear_ai_tags(
     State(state): State<SharedState>,
