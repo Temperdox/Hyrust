@@ -61,6 +61,8 @@ const PATHS: Record<string, ReactNode> = {
   ),
   undo: <path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" />,
   plus: <path d="M12 5v14M5 12h14" />,
+  pause: <path d="M8 5v14M16 5v14" />,
+  play: <path d="M7 4.5v15l12-7.5z" />,
   minus: <path d="M5 12h14" />,
   search: (
     <>
@@ -84,6 +86,9 @@ const PATHS: Record<string, ReactNode> = {
 // come before the broad ones ("copy tags" is a copy, not a tag).
 const RULES: [RegExp, string][] = [
   [/^paste/, "paste"],
+  [/^pause/, "pause"],
+  [/^resume/, "play"],
+  [/^empty/, "trash"],
   [/^copy/, "copy"],
   [/full view/, "expand"],
   [/new tab|open last run/, "external"],

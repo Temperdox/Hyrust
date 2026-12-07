@@ -29,6 +29,8 @@ import DuplicatesPage from "./DuplicatesPage";
 import SubscriptionsPage from "./SubscriptionsPage";
 import KeysPage from "./KeysPage";
 import AccountsPage from "./AccountsPage";
+import ConfirmDialog from "./ConfirmDialog";
+import ContextMenu, { type MenuSection } from "./ContextMenu";
 import AuditCard from "./AuditCard";
 import SettingsPage from "./SettingsPage";
 import Downloads from "./JobToasts";
@@ -71,6 +73,78 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
   useEffect(() => saveWorkspace(ws), [ws]);
 
   const stats = useQuery({ queryKey: ["stats"], queryFn: () => client.stats(), refetchInterval: 120_000 });
+  const trashCount = stats.data?.domains.find((d) => d.service.kind === "Trash")?.files ?? 0;
+
+  // Right-click on a rail button: what can be done to all of it at once.
+  const [railMenu, setRailMenu] = useState<{ x: number; y: number; which: "trash" | "inbox" | "subscriptions" } | null>(null);
+  const [railAsk, setRailAsk] = useState<"empty-trash" | "archive-all" | null>(null);
+  const [railBusy, setRailBusy] = useState(false);
+  const subsList = useQuery({ queryKey: ["subscriptions"], queryFn: () => client.subscriptions(), retry: false });
+  const pausedTogether = useQuery({ queryKey: ["subscriptions", "paused-together"], queryFn: () => client.subscriptionsPausedTogether(), retry: false });
+  const openRailMenu = (which: "trash" | "inbox" | "subscriptions") => (e: React.MouseEvent) => {
+    e.preventDefault();
+    setRailMenu({ x: e.clientX, y: e.clientY, which });
+  };
+  /// Every file of a search, ids only, a few thousand at a time.
+  const allIds = async (scope: "all" | "inbox", fileDomain: string) => {
+    const out: number[] = [];
+    for (let offset = 0; ; offset += 5000) {
+      const r = await client.search({ scope, terms: [], file_domain: fileDomain, tag_domain: null, sort: "id", descending: false, seed: null, ids_only: true, offset, limit: 5000 });
+      out.push(...r.ids);
+      if (r.ids.length < 5000) break;
+    }
+    return out;
+  };
+  const subsWord = (n: number) => `${n} ${n === 1 ? "subscription" : "subscriptions"}`;
+  const railDo = async (what: () => Promise<string>, first?: () => Promise<unknown>) => {
+    setRailBusy(true);
+    try {
+      if (first) await first();
+      setStatus(await what());
+    } catch (e) {
+      setStatus((e as Error).message);
+    } finally {
+      setRailBusy(false);
+      setRailAsk(null);
+      void stats.refetch();
+      void subsList.refetch();
+      void pausedTogether.refetch();
+    }
+  };
+  const emptyTrash = () =>
+    railDo(async () => {
+      const ids = await allIds("all", "trash");
+      for (let i = 0; i < ids.length; i += 500) await client.purge(ids.slice(i, i + 500));
+      return `emptied the trash: ${ids.length.toLocaleString()} ${ids.length === 1 ? "file" : "files"} deleted`;
+    });
+  const archiveAll = () =>
+    railDo(async () => {
+      const ids = await allIds("inbox", "my files");
+      for (let i = 0; i < ids.length; i += 2000) await client.archive(ids.slice(i, i + 2000));
+      return `archived ${ids.length.toLocaleString()} ${ids.length === 1 ? "file" : "files"}`;
+    });
+  const railSections = (which: "trash" | "inbox" | "subscriptions"): MenuSection[] => {
+    if (which === "trash") return [{ title: "trash", items: [{ label: `empty the trash… (${trashCount.toLocaleString()})`, danger: true, disabled: trashCount === 0, action: () => setRailAsk("empty-trash") }] }];
+    if (which === "inbox") {
+      const n = stats.data?.inbox ?? 0;
+      return [{ title: "inbox", items: [{ label: `archive all… (${n.toLocaleString()})`, disabled: n === 0, action: () => setRailAsk("archive-all") }] }];
+    }
+    const running = (subsList.data ?? []).filter((s) => !s.paused).length;
+    const together = pausedTogether.data?.ids.length ?? 0;
+    return [
+      {
+        title: "subscriptions",
+        items: [
+          ...(running > 0 || together === 0
+            ? [{ label: `pause all (${running} running)`, disabled: running === 0, action: () => void railDo(async () => `paused ${subsWord(running)}; resume puts ${running === 1 ? "it" : "them"} back as ${running === 1 ? "it was" : "they were"}`, () => client.pauseAllSubscriptions()) }]
+            : []),
+          ...(together > 0
+            ? [{ label: `resume as it was (${together} paused together)`, action: () => void railDo(async () => `resumed ${subsWord((await client.resumeAllSubscriptions()).resumed)}`) }]
+            : []),
+        ],
+      },
+    ];
+  };
 
   // Pages live in the library; changes from anywhere arrive as events.
   const sync = usePageSync(client, ws, setWs);
@@ -245,7 +319,8 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
         <button
           className={"rail-btn" + (isInbox(active) ? " active" : "")}
           onClick={() => switchPage(isInbox, () => newSearchPage("inbox", inboxQuery()))}
-          title="inbox"
+          onContextMenu={openRailMenu("inbox")}
+          title="inbox (right-click: archive all)"
         >
           <InboxTrayIcon />
           {stats.data && stats.data.inbox > 0 && <span className="badge">{compact(stats.data.inbox)}</span>}
@@ -260,14 +335,17 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
         <button
           className={"rail-btn" + (isTrash(active) ? " active" : "")}
           onClick={() => switchPage(isTrash, () => newSearchPage("trash", { terms: [], fileDomain: "trash" }))}
-          title="trash"
+          onContextMenu={openRailMenu("trash")}
+          title="trash (right-click: empty it)"
         >
           <TrashCanIcon />
+          {trashCount > 0 && <span className="badge">{compact(trashCount)}</span>}
         </button>
         <button
           className={"rail-btn" + (active.kind === "subscriptions" ? " active" : "")}
           onClick={() => switchPage((p) => p.kind === "subscriptions", newSubscriptionsPage)}
-          title="subscriptions"
+          onContextMenu={openRailMenu("subscriptions")}
+          title="subscriptions (right-click: pause all, resume)"
         >
           <CalendarCheckIcon />
         </button>
@@ -433,6 +511,28 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
           <DismissAllToasts />
         </div>
         {/* not in the toast layer: that one lets clicks through to the page */}
+        {railMenu && <ContextMenu x={railMenu.x} y={railMenu.y} sections={railSections(railMenu.which)} onClose={() => setRailMenu(null)} />}
+        {railAsk === "empty-trash" && (
+          <ConfirmDialog
+            title={`delete the ${trashCount.toLocaleString()} ${trashCount === 1 ? "file" : "files"} in the trash permanently?`}
+            body="Deletes the files from disk and keeps a deletion record, so the same files are not imported again by accident. This cannot be undone."
+            confirmLabel="empty the trash"
+            pending={railBusy}
+            onConfirm={() => void emptyTrash()}
+            onCancel={() => setRailAsk(null)}
+          />
+        )}
+        {railAsk === "archive-all" && (
+          <ConfirmDialog
+            title={`archive all ${(stats.data?.inbox ?? 0).toLocaleString()} files in the inbox?`}
+            body="Every file in the inbox is kept and moves to the archive. They can be sent back to the inbox afterwards, but not as one step."
+            confirmLabel="archive all"
+            focus="confirm"
+            pending={railBusy}
+            onConfirm={() => void archiveAll()}
+            onCancel={() => setRailAsk(null)}
+          />
+        )}
         <SetupGate />
         <SiteSetupDialog
           onOpenSettings={() => switchPage((p) => p.kind === "settings", newSettingsPage)}

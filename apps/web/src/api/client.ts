@@ -348,6 +348,17 @@ export class Client {
   clearSubscriptionFailures(id: number, startedMs?: number) {
     return this.request<SubscriptionInfo>("POST", `/subscriptions/${id}/clear-failures`, undefined, startedMs !== undefined ? { started_ms: startedMs } : undefined);
   }
+  /// The subscriptions "pause all" paused that are still paused.
+  subscriptionsPausedTogether() {
+    return this.request<{ ids: number[] }>("GET", "/subscriptions/paused-together");
+  }
+  pauseAllSubscriptions() {
+    return this.request<{ ids: number[] }>("POST", "/subscriptions/pause-all");
+  }
+  /// Resumes those "pause all" paused; any changed by hand since are left.
+  resumeAllSubscriptions() {
+    return this.request<{ resumed: number }>("POST", "/subscriptions/resume-all");
+  }
   subscriptionAction(id: number, action: "run" | "pause" | "resume", query?: number) {
     return this.request<SubscriptionInfo>("POST", `/subscriptions/${id}/${action}`, undefined, action === "run" && query !== undefined ? { query } : undefined);
   }

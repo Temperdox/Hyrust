@@ -88,6 +88,9 @@ fn decode(id: u64, json: &str) -> Result<SubscriptionInfo> {
         .map_err(|e| LibraryError::Invalid(format!("subscription {id} is unreadable: {e}")))
 }
 
+/// The setting that remembers which subscriptions "pause all" paused.
+const PAUSED_TOGETHER: &str = "subscriptions_paused_together";
+
 impl Library {
     pub fn subscriptions(&self) -> Result<Vec<SubscriptionInfo>> {
         let read = self.store.read()?;
@@ -161,6 +164,11 @@ impl Library {
     ) -> Result<SubscriptionInfo> {
         validate(body)?;
         let now = now_ms();
+        // Saved with its pause as it is: still one of those paused together.
+        // Saved with it changed: changed by hand.
+        if self.subscription(id).is_ok_and(|s| s.paused != body.paused) {
+            self.forget_paused_together(id)?;
+        }
         self.modify_subscription(id, |s| {
             s.name = body.name.trim().to_string();
             s.gug = body.gug.trim().to_string();
@@ -221,6 +229,80 @@ impl Library {
         w.commit()?;
         self.emit(Change::SubscriptionChanged { id });
         Ok(s)
+    }
+
+    // Pausing every subscription at once, and putting them back
+
+    /// The subscriptions "pause all" paused that are still paused: what
+    /// "resume" would start again.
+    pub fn subscriptions_paused_together(&self) -> Result<Vec<u64>> {
+        let r = self.store.read()?;
+        let ids: Vec<u64> = match r.setting(PAUSED_TOGETHER)? {
+            Some(json) => serde_json::from_str(&json).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(json) = r.subscription(id)? {
+                if decode(id, &json)?.paused {
+                    out.push(id);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn put_paused_together(&self, ids: &[u64]) -> Result<()> {
+        let mut w = self.store.write()?;
+        w.put_setting(PAUSED_TOGETHER, &serde_json::to_string(ids).map_err(|e| LibraryError::Invalid(e.to_string()))?)?;
+        w.commit()?;
+        Ok(())
+    }
+
+    /// Pause every subscription that is running, and remember which those
+    /// were. One already paused is left as it is and is not remembered, so
+    /// it stays paused when the rest are resumed. Queries are not touched:
+    /// a paused subscription checks none of them, and each keeps its own
+    /// pause for afterwards.
+    pub fn pause_all_subscriptions(&self) -> Result<Vec<u64>> {
+        let mut remembered = self.subscriptions_paused_together()?;
+        for s in self.subscriptions()? {
+            if !s.paused {
+                self.modify_subscription(s.id, |s| s.paused = true)?;
+                remembered.push(s.id);
+            }
+        }
+        self.put_paused_together(&remembered)?;
+        Ok(remembered)
+    }
+
+    /// Resume the subscriptions "pause all" paused. One that was resumed
+    /// or paused by hand since then is left as it is. Returns how many
+    /// were resumed.
+    pub fn resume_all_subscriptions(&self) -> Result<u64> {
+        let ids = self.subscriptions_paused_together()?;
+        for id in &ids {
+            self.modify_subscription(*id, |s| s.paused = false)?;
+        }
+        self.put_paused_together(&[])?;
+        Ok(ids.len() as u64)
+    }
+
+    /// Pause or resume one subscription by hand: it is then no longer one
+    /// of those "pause all" paused, whatever happens to the rest.
+    pub fn set_subscription_paused(&self, id: u64, paused: bool) -> Result<SubscriptionInfo> {
+        let s = self.modify_subscription(id, |s| s.paused = paused)?;
+        self.forget_paused_together(id)?;
+        Ok(s)
+    }
+
+    fn forget_paused_together(&self, id: u64) -> Result<()> {
+        let ids = self.subscriptions_paused_together()?;
+        if ids.contains(&id) {
+            let rest: Vec<u64> = ids.into_iter().filter(|x| *x != id).collect();
+            self.put_paused_together(&rest)?;
+        }
+        Ok(())
     }
 
     pub fn delete_subscription(&self, id: u64) -> Result<bool> {
@@ -468,6 +550,46 @@ fn period_of(body: &SubscriptionBody) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pausing_all_remembers_what_ran_and_leaves_alone_what_was_changed_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::init(dir.path()).unwrap();
+        let make = |name: &str, paused: bool, query_paused: bool| {
+            lib.create_subscription(&SubscriptionBody {
+                name: name.into(),
+                gug: "any".into(),
+                queries: vec![hyrust_api_types::QueryBody { text: name.into(), paused: query_paused, ..Default::default() }],
+                check_period_secs: 3600,
+                initial_file_limit: 0,
+                periodic_file_limit: 0,
+                paused,
+                params: Default::default(),
+            })
+            .unwrap()
+            .id
+        };
+        let (a, b, c, was_paused) = (make("a", false, true), make("b", false, false), make("c", false, false), make("d", true, false));
+        let paused = |id| lib.subscription(id).unwrap().paused;
+
+        let mut together = lib.pause_all_subscriptions().unwrap();
+        together.sort_unstable();
+        assert_eq!(together, vec![a, b, c]);
+        assert!(paused(a) && paused(b) && paused(c) && paused(was_paused));
+
+        // b is resumed by hand, c resumed and paused again by hand
+        lib.set_subscription_paused(b, false).unwrap();
+        lib.set_subscription_paused(c, false).unwrap();
+        lib.set_subscription_paused(c, true).unwrap();
+        assert_eq!(lib.subscriptions_paused_together().unwrap(), vec![a]);
+
+        assert_eq!(lib.resume_all_subscriptions().unwrap(), 1);
+        // a runs again with its query still paused; b as left; c and the one paused before stay paused
+        assert!(!paused(a) && !paused(b) && paused(c) && paused(was_paused));
+        assert!(lib.subscription(a).unwrap().queries[0].paused);
+        assert!(lib.subscriptions_paused_together().unwrap().is_empty());
+        assert_eq!(lib.resume_all_subscriptions().unwrap(), 0);
+    }
 
     #[test]
     fn automatic_period_follows_the_pace_of_new_files() {

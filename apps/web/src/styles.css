@@ -6075,9 +6075,21 @@ button.stream-profile-name {
   flex-wrap: wrap;
 }
 
-.reported-bar input {
+.reported-search {
+  position: relative;
   flex: 1 1 220px;
   min-width: 0;
+  display: flex;
+}
+
+.reported-search input {
+  flex: 1;
+  min-width: 0;
+}
+
+.reported-search .suggestions {
+  left: 0;
+  right: 0;
 }
 
 .reported-grid {

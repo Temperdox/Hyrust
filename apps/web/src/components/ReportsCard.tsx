@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReportAction } from "../api/bindings/ReportAction";
 import type { ReportUser } from "../api/bindings/ReportUser";
 import { useClient } from "../api/context";
+import { namespaceClass } from "./tags";
 
 /// Posts people reported on the booru. The list is of the accounts with
 /// reports waiting, not of the posts, so it stays short; opening one shows
@@ -10,6 +11,10 @@ import { useClient } from "../api/context";
 /// picked posts are removed (sent to the trash), hidden from that account
 /// alone, or the reports dismissed. Every one of those is in the audit log
 /// and can be undone there.
+///
+/// Stream mode does not reach in here: a reviewer has to see what was
+/// reported, so nothing in this card is blurred or hidden, and the search
+/// suggests only tags the reported posts carry, counted among them alone.
 export default function ReportsCard({ onStatus }: { onStatus: (s: string) => void }) {
   const client = useClient();
   // Not everyone may review: a refusal just means the card stays away.
@@ -71,6 +76,30 @@ function Reported({ user, onStatus }: { user: ReportUser; onStatus: (s: string) 
     onError: (e) => setError((e as Error).message),
   });
   const list = posts.data ?? [];
+  // Suggestions: the tags on everything this account reported (not only
+  // what the search shows now), each counted among those posts.
+  const everything = useQuery({ queryKey: ["reported-posts", user.user, ""], queryFn: () => client.reportedPosts(user.user, "") });
+  const ids = useMemo(() => (everything.data ?? []).map((p) => p.file), [everything.data]);
+  const tags = useQuery({
+    queryKey: ["tags-summary", "reported", ids.join(",")],
+    queryFn: () => client.tagsSummary(ids, null, 5000, true),
+    enabled: ids.length > 0,
+  });
+  const [focused, setFocused] = useState(false);
+  // The word being typed is the last one; a leading - leaves posts out.
+  const cut = typed.lastIndexOf(" ") + 1;
+  const word = typed.slice(cut);
+  const negative = word.startsWith("-");
+  const prefix = word.replace(/^-/, "").toLowerCase().replace(/_/g, " ");
+  const hits = useMemo(() => {
+    if (!prefix) return [];
+    const starts = (t: string) => t.startsWith(prefix) || t.slice(t.indexOf(":") + 1).startsWith(prefix);
+    return (tags.data ?? [])
+      .filter((t) => starts(t.tag.toLowerCase()))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
+      .slice(0, 12);
+  }, [tags.data, prefix]);
+  const pick = (tag: string) => setTyped(typed.slice(0, cut) + (negative ? "-" : "") + tag.replace(/ /g, "_") + " ");
   const toggle = (f: number) =>
     setPicked((was) => {
       const next = new Set(was);
@@ -87,7 +116,32 @@ function Reported({ user, onStatus }: { user: ReportUser; onStatus: (s: string) 
           setQ(typed.trim());
         }}
       >
-        <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={`search ${user.user_name}'s reported posts by tags`} aria-label="search the reported posts by tags" />
+        <span className="reported-search">
+          <input
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setTimeout(() => setFocused(false), 150)}
+            placeholder={`search ${user.user_name}'s reported posts by tags`}
+            aria-label="search the reported posts by tags"
+            autoComplete="off"
+          />
+          {focused && hits.length > 0 && (
+            <ul className="suggestions">
+              {hits.map((h) => (
+                <li key={h.tag} className={namespaceClass(h.tag)} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(h.tag)}>
+                  <span className={"tag" + (negative ? " neg" : "")}>
+                    {negative ? "-" : ""}
+                    {h.tag}
+                  </span>
+                  <span className="count" title="of the reported posts">
+                    ({h.count})
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </span>
         <button className="small" type="submit">
           search
         </button>

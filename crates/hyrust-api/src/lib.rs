@@ -304,6 +304,9 @@ pub fn router(state: SharedState) -> Router {
                 .put(handlers::subscription_update)
                 .delete(handlers::subscription_delete),
         )
+        .route("/subscriptions/paused-together", get(handlers::subscriptions_paused_together))
+        .route("/subscriptions/pause-all", post(handlers::subscriptions_pause_all))
+        .route("/subscriptions/resume-all", post(handlers::subscriptions_resume_all))
         .route("/subscriptions/{id}/run", post(handlers::subscription_run))
         .route("/subscriptions/{id}/clear-failures", post(handlers::subscription_clear_failures))
         .route(

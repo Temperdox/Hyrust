@@ -408,6 +408,16 @@ settings and subscription requests, is a line in the audit log, which has
 its own page on the rail. Report decisions, role changes and disabling an account can be
 undone from there.
 
+### The rail's right-click menus
+
+The trash button shows how many files are in the trash, as the inbox
+button does for the inbox. Right-clicking a rail button offers what can
+be done to all of it at once: empty the trash, archive everything in the
+inbox, and pause every subscription. Pausing all remembers which
+subscriptions were running; "resume as it was" starts those again and
+leaves alone any that were paused before, or paused or resumed by hand
+since. Queries keep their own pauses throughout.
+
 ## Bluesky and X
 
 Bluesky profiles, posts and the "bluesky user media" gallery generator

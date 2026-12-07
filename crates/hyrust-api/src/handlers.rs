@@ -1656,7 +1656,7 @@ pub async fn subscription_pause(
     caller.require(Permission::ImportAndDeleteFiles)?;
     let lib = Arc::clone(&state.library);
     Ok(Json(
-        blocking(move || lib.modify_subscription(id, |s| s.paused = true)).await?,
+        blocking(move || lib.set_subscription_paused(id, true)).await?,
     ))
 }
 
@@ -1667,9 +1667,34 @@ pub async fn subscription_resume(
 ) -> ApiResult<Json<SubscriptionInfo>> {
     caller.require(Permission::ImportAndDeleteFiles)?;
     let lib = Arc::clone(&state.library);
-    let info = blocking(move || lib.modify_subscription(id, |s| s.paused = false)).await?;
+    let info = blocking(move || lib.set_subscription_paused(id, false)).await?;
     state.jobs.wake();
     Ok(Json(info))
+}
+
+/// The subscriptions "pause all" paused that are still paused.
+pub async fn subscriptions_paused_together(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<serde_json::Value>> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let lib = Arc::clone(&state.library);
+    let ids = blocking(move || lib.subscriptions_paused_together()).await?;
+    Ok(Json(serde_json::json!({ "ids": ids })))
+}
+
+/// Pause every running subscription, remembering which they were.
+pub async fn subscriptions_pause_all(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<serde_json::Value>> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let lib = Arc::clone(&state.library);
+    let ids = blocking(move || lib.pause_all_subscriptions()).await?;
+    Ok(Json(serde_json::json!({ "ids": ids })))
+}
+
+/// Resume those "pause all" paused, leaving alone any changed by hand since.
+pub async fn subscriptions_resume_all(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<serde_json::Value>> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let lib = Arc::clone(&state.library);
+    let resumed = blocking(move || lib.resume_all_subscriptions()).await?;
+    state.jobs.wake();
+    Ok(Json(serde_json::json!({ "resumed": resumed })))
 }
 
 // Activity
