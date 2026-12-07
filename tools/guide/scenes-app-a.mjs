@@ -32,10 +32,10 @@ export default (h) => {
     },
     async "app-select"() {
       await h.rail("inbox"); await h.sleep(1800);
-      const a = await cell(1), b = await cell(2), c = await cell(5);
+      const a = await cell(0), b = await cell(1), c = await cell(6);
       await h.mouse(a.x, a.y); await h.send("Input.dispatchMouseEvent", { type: "mousePressed", x: b.x, y: b.y, button: "left", clickCount: 1, modifiers: 2 }); await h.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: b.x, y: b.y, button: "left", clickCount: 1, modifiers: 2 });
       await h.send("Input.dispatchMouseEvent", { type: "mousePressed", x: c.x, y: c.y, button: "left", clickCount: 1, modifiers: 2 }); await h.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: c.x, y: c.y, button: "left", clickCount: 1, modifiers: 2 });
-      await h.sleep(500); await h.mouse(c.x, c.y, "click", "right"); await h.sleep(700);
+      await h.sleep(500); await h.mouse(c.x + 40, c.y + 30, "click", "right"); await h.sleep(700);
       await h.shot("app-select-menu", [{ q: { tip: "inbox" }, n: 1, where: "tr" }, { q: { nth: [".cell.selected", 0] }, n: 2 }, { q: ".context-menu", n: 3, where: "tr" }, { q: ".statusbar-text", n: 4, where: "tr" }]);
       await h.esc(); await h.mouse(1000, 885); await h.sleep(300);
     },
