@@ -248,9 +248,10 @@
     background:linear-gradient(0deg,#04060b 30%,transparent)}
   .strip-track{display:flex;align-items:center;transition:transform .28s cubic-bezier(.22,.61,.36,1);will-change:transform}
   .sthumb{flex:0 0 auto;width:66px;height:66px;margin:0 5px;border-radius:10px;overflow:hidden;
-    background:var(--box-soft);opacity:.55;transition:opacity .2s,width .2s,height .2s;cursor:pointer;border:1px solid transparent}
+    background:var(--box-soft);opacity:.55;transition:opacity .2s,transform .2s;cursor:pointer;border:1px solid transparent;
+    content-visibility:auto}
   .sthumb img{width:100%;height:100%;object-fit:cover;display:block}
-  .sthumb.cur{opacity:1;width:82px;height:82px;margin:0 18px;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+  .sthumb.cur{opacity:1;transform:scale(1.24);margin:0 26px;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);content-visibility:visible}
   .sthumb:hover{opacity:.85}
 
   /* ---- post page ---- */
@@ -1189,12 +1190,18 @@ function currentPng(){return (async()=>{
   return await new Promise((res,rej)=>cv.toBlob(b=>b?res(b):rej(new Error('encode failed')),'image/png'));
 })();}
 /* film strip */
-function buildStrip(){const t=$('#strip');t.innerHTML='';state.posts.forEach((p,i)=>{const d=document.createElement('div');
-  d.className='sthumb'+(i===state.idx?' cur':'')+(isBlurred(p.id)?' sblur':'');d.dataset.i=i;d.dataset.id=p.id;const im=new Image();im.alt=postAlt(p);im.loading='lazy';im.src=thumb(p);
-  d.appendChild(im);d.onclick=()=>{state.idx=i;showCurrent();markStrip();};t.appendChild(d);});requestAnimationFrame(centerStrip);}
-function markStrip(){$$('#strip .sthumb').forEach(d=>d.classList.toggle('cur',+d.dataset.i===state.idx));centerStrip();
-  // extend strip if new posts loaded
-  if($('#strip').children.length<state.posts.length)buildStrip();}
+/* The strip is built once and then only added to; a step moves the mark from one thumbnail to the
+   next and touches no other. With several hundred posts loaded, redoing all of them on every step
+   kept a slow computer busy the whole time. */
+let stripCur=null;
+function stripAdd(from){const t=$('#strip');for(let i=from;i<state.posts.length;i++){const p=state.posts[i],d=document.createElement('div');
+  d.className='sthumb'+(isBlurred(p.id)?' sblur':'');d.dataset.i=i;d.dataset.id=p.id;const im=new Image();im.alt=postAlt(p);im.loading='lazy';im.src=thumb(p);
+  d.appendChild(im);d.onclick=()=>{state.idx=i;showCurrent();markStrip();};t.appendChild(d);}}
+function stripMark(){const cur=$('#strip').children[state.idx]||null;if(cur===stripCur)return;
+  if(stripCur)stripCur.classList.remove('cur');if(cur)cur.classList.add('cur');stripCur=cur;}
+function buildStrip(){$('#strip').innerHTML='';stripCur=null;stripAdd(0);stripMark();requestAnimationFrame(centerStrip);}
+function markStrip(){const t=$('#strip');if(t.children.length<state.posts.length)stripAdd(t.children.length); // more posts loaded
+  stripMark();centerStrip();}
 function centerStrip(){const t=$('#strip'),cur=t.children[state.idx];if(!cur)return;
   const off=cur.offsetLeft+cur.offsetWidth/2-window.innerWidth/2;t.style.transform=`translateX(${-off}px)`;}
 
