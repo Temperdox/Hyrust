@@ -1340,6 +1340,9 @@ impl Runner {
                             .collect();
                     }
                     let found = datas.len();
+                    // Posts the page lists without a file: a site holding
+                    // them back from anyone not signed in (e621 does).
+                    let withheld = posts.len().saturating_sub(posts.iter().filter(|p| !PostData::from_post(p).file_urls.is_empty()).count());
                     if let Some(seen) = &ctx.seen {
                         datas.retain(|d| {
                             !d.source_urls
@@ -1396,7 +1399,12 @@ impl Runner {
                     } else {
                         format!("gallery page: {n} posts queued")
                     };
-                    self.log(job, LogLevel::Info, format!("{url}: {note}"))
+                    let note = if withheld > 0 {
+                        format!("{note}; {withheld} more posts are listed without their file: the site holds them back from anyone not signed in (give it your account in settings, network, url parameters)")
+                    } else {
+                        note
+                    };
+                    self.log(job, if withheld > 0 { LogLevel::Warn } else { LogLevel::Info }, format!("{url}: {note}"))
                         .await;
                     return Ok((JobItemStatus::Done, note, None));
                 }

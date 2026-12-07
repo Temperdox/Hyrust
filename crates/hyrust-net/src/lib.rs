@@ -61,6 +61,24 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{Mutex, Semaphore};
 
+impl NetError {
+    /// The same error naming `shown` wherever it named `secret`: the
+    /// address that was fetched carried a key the one asked for did not.
+    fn shown_as(self, secret: &str, shown: &str) -> Self {
+        let s = |u: String| if u == secret { shown.to_string() } else { u.replace(secret, shown) };
+        match self {
+            NetError::Url(u) => NetError::Url(s(u)),
+            NetError::Status { status, url } => NetError::Status { status, url: s(url) },
+            NetError::TooLarge { url, limit } => NetError::TooLarge { url: s(url), limit },
+            NetError::Bandwidth { url, context, wait_secs } => NetError::Bandwidth { url: s(url), context, wait_secs },
+            NetError::Request { url, source } => NetError::Request { url: s(url), source: source.without_url() },
+            NetError::Challenge { url, status, solved } => NetError::Challenge { url: s(url), status, solved },
+            NetError::Solver(m) => NetError::Solver(s(m)),
+            other => other,
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum NetError {
     #[error("invalid url {0:?}")]
@@ -775,7 +793,10 @@ impl Fetcher {
         all_headers.extend(headers.iter().cloned());
         let with_params = add_params(url, &routing.params, &host);
         let contexts = self.contexts_for(&host, contexts);
-        self.run(client, &choice.route, &host, &with_params, &all_headers, &contexts).await
+        // What a domain's parameters add (an API key, a login) goes out in
+        // the request and nowhere else: logs and errors name the address
+        // as it was asked for.
+        self.run(client, &choice.route, &host, &with_params, url, &all_headers, &contexts).await.map_err(|e| if with_params == url { e } else { e.shown_as(&with_params, url) })
     }
 
     /// GET through the base client whatever the routes say: for things on
@@ -784,7 +805,7 @@ impl Fetcher {
         let parsed = url::Url::parse(url).map_err(|_| NetError::Url(url.to_string()))?;
         let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
         let routing = self.routing();
-        self.run(&routing.base, "", &host, url, &[], &[]).await
+        self.run(&routing.base, "", &host, url, url, &[], &[]).await
     }
 
     async fn run(
@@ -793,6 +814,8 @@ impl Fetcher {
         route: &str,
         host: &str,
         url: &str,
+        // `url` as logs may show it: without what the domain's parameters added
+        shown: &str,
         headers: &[(String, String)],
         contexts: &[String],
     ) -> Result<Fetched> {
@@ -800,7 +823,7 @@ impl Fetcher {
         let mut solved_here = false;
         loop {
             attempt += 1;
-            self.await_bandwidth(url, contexts).await?;
+            self.await_bandwidth(shown, contexts).await?;
             let permit = self.polite(host).await;
             {
                 use std::sync::atomic::Ordering::Relaxed;
@@ -822,7 +845,7 @@ impl Fetcher {
                 Ok(f) => return Ok(f),
                 Err(NetError::Challenge { status, .. }) if !solved_here => {
                     let failed_at = Instant::now();
-                    tracing::info!(url, route, status, "challenge page; asking the solver");
+                    tracing::info!(url = shown, route, status, "challenge page; asking the solver");
                     self.solve(route, host, url, failed_at).await?;
                     solved_here = true;
                 }
@@ -833,7 +856,7 @@ impl Fetcher {
                     // After a 429 the host's cooldown is the wait: the next
                     // try (and everyone else's) sits it out in `polite`.
                     let wait = if limited { Duration::ZERO } else { retry_wait(&e, attempt, self.cfg.retry_base_ms) };
-                    tracing::warn!(url, attempt, route, wait_ms = wait.as_millis() as u64, error = %e, "retrying");
+                    tracing::warn!(url = shown, attempt, route, wait_ms = wait.as_millis() as u64, "retrying: {}", e.to_string().replace(url, shown));
                     tokio::time::sleep(wait).await;
                 }
                 Err(e) => return Err(e),
@@ -1530,6 +1553,9 @@ mod tests {
         let out = add_params("https://api.rule34.xxx/index.php?user_id=1", &params, "api.rule34.xxx");
         assert_eq!(out, "https://api.rule34.xxx/index.php?user_id=1&api_key=k%26%3D");
         assert_eq!(add_params("https://example.com/a", &params, "example.com"), "https://example.com/a");
+        // and an error about such a request names the address without them
+        let e = NetError::Status { status: 403, url: out.clone() }.shown_as(&out, "https://api.rule34.xxx/index.php?user_id=1");
+        assert!(!e.to_string().contains("k%26"), "{e}");
     }
 
     /// A domain over its daily bytes is refused with the wait; a
