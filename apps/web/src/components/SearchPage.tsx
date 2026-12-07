@@ -72,9 +72,14 @@ export default function SearchPage({
     [q],
   );
 
+  // A page behind the one shown loads once (its tab shows a count) and then
+  // keeps what it has: a change to the library marks it stale, and it reads
+  // again when it is looked at, not on every change while out of sight.
+  const [loaded, setLoaded] = useState(false);
   const results = useInfiniteQuery({
     queryKey: ["search", request],
     queryFn: ({ pageParam }) => client.search({ ...request, offset: pageParam, limit: PAGE }),
+    enabled: active || !loaded,
     initialPageParam: 0,
     getNextPageParam: (last) => {
       const next = last.offset + last.ids.length;
@@ -87,6 +92,10 @@ export default function SearchPage({
   const hidden = useHidden(client);
   const files: FileSummary[] = useMemo(() => (results.data?.pages.flatMap((p) => p.files) ?? []).filter((f) => !hidden(f.id)), [results.data, hidden]);
   const total = results.data?.pages[0]?.total ?? 0;
+  const gotData = results.data !== undefined;
+  useEffect(() => {
+    if (gotData) setLoaded(true);
+  }, [gotData]);
   const ids = useMemo(() => files.map((f) => f.id), [files]);
   const hasNextPage = results.hasNextPage ?? false;
   const isFetchingNextPage = results.isFetchingNextPage;

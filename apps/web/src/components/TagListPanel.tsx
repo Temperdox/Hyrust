@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { usePageActive } from "../state/pageActive";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useClient } from "../api/context";
 import ContextMenu, { type MenuSection } from "./ContextMenu";
@@ -29,6 +30,8 @@ export default function TagListPanel({
   onSearchOnly: (tag: string) => void;
 }) {
   const client = useClient();
+  // a page behind the one shown keeps its list, and reads it again when looked at
+  const onScreen = usePageActive();
   const [filter, setFilter] = useState("");
   const [sort, setSort] = useState<TagSort>("default");
   const [menu, setMenu] = useState<{ x: number; y: number; tag: string } | null>(null);
@@ -36,7 +39,7 @@ export default function TagListPanel({
   const summary = useQuery({
     queryKey: ["tags-summary", key, tagDomain, "display"],
     queryFn: () => client.tagsSummary(ids, tagDomain, 2000, true),
-    enabled: ids.length > 0,
+    enabled: ids.length > 0 && onScreen,
     placeholderData: (prev) => prev,
   });
 

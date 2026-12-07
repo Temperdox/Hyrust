@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { useLibraryEvents } from "../api/events";
 import { usePageSync } from "../state/sync";
 import { useQuery } from "@tanstack/react-query";
@@ -24,17 +24,9 @@ import {
   type Workspace as WorkspaceState,
 } from "../state/pages";
 import SearchPage from "./SearchPage";
-import DownloaderPage from "./DownloaderPage";
-import StatsPage from "./StatsPage";
-import QualityPage from "./QualityPage";
-import DuplicatesPage from "./DuplicatesPage";
-import SubscriptionsPage from "./SubscriptionsPage";
-import KeysPage from "./KeysPage";
-import AccountsPage from "./AccountsPage";
+import { PageActive } from "../state/pageActive";
 import ConfirmDialog from "./ConfirmDialog";
 import ContextMenu, { type MenuSection } from "./ContextMenu";
-import AuditCard from "./AuditCard";
-import SettingsPage from "./SettingsPage";
 import Downloads from "./JobToasts";
 import { SetupGate } from "./LibrarySetup";
 import SiteSetupDialog from "./SiteSetupDialog";
@@ -63,6 +55,18 @@ import {
   ArchiveBoxIcon,
   TrashCanIcon,
 } from "./Icons";
+
+// Every page but the files page is its own piece of the app, fetched the
+// first time it is opened: the app starts with less to read.
+const DownloaderPage = lazy(() => import("./DownloaderPage"));
+const StatsPage = lazy(() => import("./StatsPage"));
+const QualityPage = lazy(() => import("./QualityPage"));
+const DuplicatesPage = lazy(() => import("./DuplicatesPage"));
+const SubscriptionsPage = lazy(() => import("./SubscriptionsPage"));
+const KeysPage = lazy(() => import("./KeysPage"));
+const AccountsPage = lazy(() => import("./AccountsPage"));
+const AuditCard = lazy(() => import("./AuditCard"));
+const SettingsPage = lazy(() => import("./SettingsPage"));
 
 /// Inbox size from which the reminder shows on arrival.
 const INBOX_REMINDER_AT = 100;
@@ -486,6 +490,8 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
         <div className="page-host">
           {ws.pages.map((p) => (
             <div key={p.id} className="page-slot" hidden={p.id !== active.id}>
+              <PageActive.Provider value={p.id === active.id}>
+              <Suspense fallback={<p className="muted page-loading">loading…</p>}>
               {p.kind === "search" ? (
                 <SearchPage
                   page={p}
@@ -527,6 +533,8 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
               ) : (
                 <DownloaderPage active={p.id === active.id} onStatus={setStatus} onLibraryChanged={() => stats.refetch()} />
               )}
+              </Suspense>
+              </PageActive.Provider>
             </div>
           ))}
         </div>

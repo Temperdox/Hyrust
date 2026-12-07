@@ -29,6 +29,15 @@ use crate::{Library, LibraryError, Result};
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
 
+/// The scan's own threads: half the cores.
+fn scan_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let n = std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(1).max(1);
+        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("quality-{i}")).build().expect("a thread pool")
+    })
+}
+
 fn pack(detail: u32, factor10: u32) -> u32 {
     detail.min(0x00ff_ffff) | (factor10.min(255) << 24)
 }
@@ -105,10 +114,10 @@ impl Library {
             }
             left.iter().take(limit).collect()
         };
-        let mut found: Vec<(u32, u32)> = Vec::with_capacity(todo.len());
-        for id in &todo {
-            found.push((*id, self.quality_of(FileId::new(*id)).unwrap_or(0)));
-        }
+        // Reading and measuring is the work, and each picture is its own:
+        // done on half the cores, so the rest of Hyrust stays quick.
+        use rayon::prelude::*;
+        let found: Vec<(u32, u32)> = scan_pool().install(|| todo.par_iter().map(|id| (*id, self.quality_of(FileId::new(*id)).unwrap_or(0))).collect());
         let mut w = self.store.write()?;
         for (id, v) in &found {
             w.set_quality(*id, *v)?;
@@ -149,7 +158,7 @@ impl Library {
                 w.clear_quality()?;
                 w.commit()?;
             }
-            while !STOP.load(Ordering::SeqCst) && self.quality_scan_step(16)? > 0 {}
+            while !STOP.load(Ordering::SeqCst) && self.quality_scan_step(96)? > 0 {}
             Ok(())
         };
         let out = run();

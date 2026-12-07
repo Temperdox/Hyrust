@@ -332,8 +332,8 @@ moves tags or urls, whatever the merge toggle says.
 The button under duplicates on the rail opens a page of pictures that
 hold little detail: small ones, and large ones that were blown up from
 something small. A scan (started from the page; it reads every picture
-once, so a large library takes a while, and it can be stopped and carried
-on later) estimates how much each picture was enlarged, from two signs:
+once, on half the computer's cores, so a large library takes a while, and
+it can be stopped and carried on later) estimates how much each picture was enlarged, from two signs:
 pixels that repeat in runs (pixel doubling) and edges that are no longer
 sharp anywhere (smooth enlargement). The page lists pictures whose detail
 is worth less than a size you pick (a 4000 px picture enlarged four times

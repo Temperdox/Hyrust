@@ -78,6 +78,8 @@ function staleKeys(ev: LibraryEvent): string[] {
 }
 
 const FLUSH_MS = 400;
+// A long run of changes (a download, a scan) reads again this often at most.
+const STEADY_MS = 1500;
 
 export function useLibraryEvents(client: Client, onPageEvent: (ev: LibraryEvent) => void): LiveState {
   const [state, setState] = useState<LiveState>("connecting");
@@ -88,8 +90,10 @@ export function useLibraryEvents(client: Client, onPageEvent: (ev: LibraryEvent)
   useEffect(() => {
     const pending = new Set<string>();
     let timer: number | null = null;
+    let flushed = 0;
     const flush = () => {
       timer = null;
+      flushed = Date.now();
       if (pending.has("*")) {
         pending.clear();
         void qc.invalidateQueries();
@@ -100,7 +104,7 @@ export function useLibraryEvents(client: Client, onPageEvent: (ev: LibraryEvent)
     };
     const schedule = (keys: string[]) => {
       for (const k of keys) pending.add(k);
-      if (timer === null) timer = window.setTimeout(flush, FLUSH_MS);
+      if (timer === null) timer = window.setTimeout(flush, Math.max(FLUSH_MS, flushed + STEADY_MS - Date.now()));
     };
 
     const es = new EventSource(client.eventsUrl());

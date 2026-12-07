@@ -6311,3 +6311,7 @@ button.stream-profile-name {
 .quality-body {
   min-height: 0;
 }
+
+.page-loading {
+  padding: 28px;
+}
