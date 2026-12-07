@@ -3864,6 +3864,53 @@ button.link-text {
   font-size: 12.5px;
 }
 
+/* Open, the facts get a line of their own under the title, the heat and
+   the buttons, as wide as the panel: beside them, on a narrow screen, they
+   were squeezed into a column a few words wide. When the top line is too
+   narrow for all three, the buttons drop to a line of their own. */
+.sub-panel.open .sub-hero {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.sub-panel.open .sub-title {
+  display: contents;
+}
+
+.sub-panel.open .sub-hero h2 {
+  flex: 1 1 150px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sub-panel.open .sub-hero .actions {
+  flex-wrap: wrap;
+}
+
+.sub-panel.open .sub-hero .facts {
+  order: 9;
+  flex: 0 0 100%;
+  margin-top: 0;
+  padding-left: 28px;
+  box-sizing: border-box;
+}
+
+.sub-panel.open .sub-hero .facts span {
+  white-space: nowrap;
+}
+
+/* The dot follows a fact here and does not lead the next one, so a line the
+   facts wrap onto does not begin with a dot. */
+.sub-panel.open .sub-hero .facts span + span::before {
+  content: none;
+}
+
+.sub-panel.open .sub-hero .facts span:not(:last-child)::after {
+  content: "\00b7";
+  margin: 0 8px;
+  color: var(--line-strong);
+}
+
 .sub-hero .facts span + span::before {
   content: "\00b7";
   margin: 0 8px;
