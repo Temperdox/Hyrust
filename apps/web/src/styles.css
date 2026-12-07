@@ -5714,7 +5714,10 @@ button.folder.wanted .folder-name {
 }
 
 /* a key that is not a login: shown as dots without being a password field */
-.secret-field:not(:placeholder-shown) {
+/* Dots only while the field is not being edited. A browser copies what such
+   a field draws, so a key copied or cut out of a dotted field (to move it to
+   another row, say) came out as a row of dots, and was saved as that. */
+.secret-field:not(:placeholder-shown):not(:focus) {
   -webkit-text-security: disc;
 }
 
