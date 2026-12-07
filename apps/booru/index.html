@@ -421,11 +421,15 @@
     color-mix(in srgb,var(--amb) var(--amb-s),var(--ink));background-attachment:fixed}
   /* ambient colour (opt in): the average colour of the thumbnails on screen
      lies under the theme's glow above and moves as the page is scrolled.
-     Registered, so the browser can fade from one colour to the next. */
-  @property --amb{syntax:'<color>';inherits:true;initial-value:#000}
-  @property --amb-s{syntax:'<percentage>';inherits:true;initial-value:0%}
-  html{transition:--amb 1.1s ease,--amb-s 1.1s ease}
-  @media(prefers-reduced-motion:reduce){html{transition:none}}
+     Registered, so the browser can fade from one colour to the next, and
+     NOT inherited: it is set on the few surfaces that show it (see the end
+     of this sheet). Inherited from the root, every fade restyled every
+     element on the page for a second, and the page grew slower with each
+     screen of posts loaded. */
+  @property --amb{syntax:'<color>';inherits:false;initial-value:#000}
+  @property --amb-s{syntax:'<percentage>';inherits:false;initial-value:0%}
+  body,#top,#side,.status,#post,#settings,#page{transition:--amb 1.1s ease,--amb-s 1.1s ease}
+  @media(prefers-reduced-motion:reduce){body,#top,#side,.status,#post,#settings,#page{transition:none}}
   /* the bar across the top */
   #top{background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 12%,var(--bg2)),color-mix(in srgb,var(--bg2) 92%,transparent) 38%,
     color-mix(in srgb,var(--g3) 9%,var(--bg2)));border-bottom:0}
@@ -507,7 +511,8 @@
      footer, the cards and the pages laid over the grid stand on grounds
      mixed with it (with the setting off the mix is nought and they are
      the theme's own) ---- */
-  :root{
+  :root{--bg2a:var(--bg2);--bga:var(--bg);--inka:var(--ink)}
+  #top,#side,.status,#post,#settings,#page{
     --bg2a:color-mix(in srgb,var(--amb) var(--amb-s),var(--bg2));
     --bga:color-mix(in srgb,var(--amb) var(--amb-s),var(--bg));
     --inka:color-mix(in srgb,var(--amb) var(--amb-s),var(--ink));
@@ -819,12 +824,15 @@ function ambSample(im,c){if(!amb.on||c.dataset.amb!==undefined||!im.naturalWidth
 const ambIO=new IntersectionObserver(es=>{for(const e of es){if(e.isIntersecting)amb.seen.add(e.target);else amb.seen.delete(e.target);}ambQueue();});
 function ambQueue(){if(!amb.raf)amb.raf=requestAnimationFrame(ambApply);}
 /* the average of the cells on screen becomes the page's ground */
-function ambApply(){amb.raf=0;const st=document.documentElement.style;let r=0,g=0,b=0,n=0;
+const AMB_EL=[document.body,...$$('#top,#side,.status,#post,#settings,#page')];   /* the surfaces that show the colour */
+function ambPaint(rgb){if(rgb===amb.last)return;amb.last=rgb;
+  for(const el of AMB_EL){if(rgb)el.style.setProperty('--amb',`rgb(${rgb})`);el.style.setProperty('--amb-s',rgb?amb.strength+'%':'0%');}}
+function ambApply(){amb.raf=0;let r=0,g=0,b=0,n=0;
   if(amb.on)for(const c of amb.seen){if(!c.isConnected){amb.seen.delete(c);ambIO.unobserve(c);continue;}
     const v=c.dataset.amb;if(!v||c.classList.contains('sblur'))continue;const p=v.split(',');r+=+p[0];g+=+p[1];b+=+p[2];n++;}
-  if(!n){st.setProperty('--amb-s','0%');return;}   /* nothing to go by: the theme's own ground */
-  st.setProperty('--amb',`rgb(${Math.round(r/n)},${Math.round(g/n)},${Math.round(b/n)})`);st.setProperty('--amb-s',amb.strength+'%');}
-function setAmbient(patch){Object.assign(amb,patch);try{localStorage.setItem('booru.ambient',JSON.stringify({on:amb.on,strength:amb.strength}))}catch(e){}
+  if(!n){ambPaint(null);return;}   /* nothing to go by: the theme's own ground */
+  ambPaint(Math.round(r/n)+','+Math.round(g/n)+','+Math.round(b/n));}
+function setAmbient(patch){Object.assign(amb,patch);amb.last=undefined;try{localStorage.setItem('booru.ambient',JSON.stringify({on:amb.on,strength:amb.strength}))}catch(e){}
   if(amb.on)$$('#grid .cell').forEach(c=>{const im=c.querySelector('img');if(im&&im.complete)ambSample(im,c);});
   renderAmbientUi();ambQueue();}
 function renderAmbientUi(){$('#amb-on').checked=amb.on;const s=$('#amb-strength');s.value=amb.strength;s.disabled=!amb.on;
