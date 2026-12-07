@@ -153,8 +153,12 @@ export default function DuplicatesPage({ active, onStatus }: { active: boolean; 
   useEffect(() => setView(FITTED), [pairKey]);
 
   useEffect(() => {
-    if (active) onStatus(`duplicates: ${stats.data?.pending_pairs ?? 0} pairs waiting`);
-  }, [active, stats.data, onStatus]);
+    // A skipped pair is still undecided in the library, so the library's
+    // count keeps it; here it is taken off and named, so that skipping is
+    // seen to do something.
+    const left = Math.max(0, (stats.data?.pending_pairs ?? 0) - skipped.size);
+    if (active) onStatus(`duplicates: ${left.toLocaleString()} pairs waiting${skipped.size ? `, ${skipped.size.toLocaleString()} skipped for now` : ""}`);
+  }, [active, stats.data, skipped, onStatus]);
 
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ["duplicates"] });
@@ -267,7 +271,13 @@ export default function DuplicatesPage({ active, onStatus }: { active: boolean; 
           <h3>duplicates</h3>
           <dl>
             <dt>pairs waiting</dt>
-            <dd>{(s?.pending_pairs ?? 0).toLocaleString()}</dd>
+            <dd>{Math.max(0, (s?.pending_pairs ?? 0) - skipped.size).toLocaleString()}</dd>
+            {skipped.size > 0 && (
+              <>
+                <dt title="still undecided: they come back the next time the page is opened">skipped for now</dt>
+                <dd>{skipped.size.toLocaleString()}</dd>
+              </>
+            )}
             <dt>duplicate groups</dt>
             <dd>{(s?.duplicate_groups ?? 0).toLocaleString()}</dd>
             <dt>alternate groups</dt>
