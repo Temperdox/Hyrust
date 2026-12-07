@@ -225,6 +225,6 @@ jobs:
             v="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-test.${GITHUB_RUN_NUMBER}"
             gh release create "test-build-${GITHUB_RUN_NUMBER}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
               --title "Hyrust test build $v" \
-              --notes "A test build of main at ${GITHUB_SHA::7}, for trying out; not a release. On macOS, right-click the app and choose Open the first time (it is not notarized)." \
+              --notes "A test build of main at ${GITHUB_SHA::7}, for trying out; not a release. On macOS, right-click the app and choose Open the first time (it is not notarized).$missing" \
               "${files[@]}"
           fi
