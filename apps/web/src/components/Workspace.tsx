@@ -1,4 +1,5 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { PageBoundary, lazyPage } from "./PageBoundary";
 import { useLibraryEvents } from "../api/events";
 import { usePageSync } from "../state/sync";
 import { useQuery } from "@tanstack/react-query";
@@ -58,15 +59,15 @@ import {
 
 // Every page but the files page is its own piece of the app, fetched the
 // first time it is opened: the app starts with less to read.
-const DownloaderPage = lazy(() => import("./DownloaderPage"));
-const StatsPage = lazy(() => import("./StatsPage"));
-const QualityPage = lazy(() => import("./QualityPage"));
-const DuplicatesPage = lazy(() => import("./DuplicatesPage"));
-const SubscriptionsPage = lazy(() => import("./SubscriptionsPage"));
-const KeysPage = lazy(() => import("./KeysPage"));
-const AccountsPage = lazy(() => import("./AccountsPage"));
-const AuditCard = lazy(() => import("./AuditCard"));
-const SettingsPage = lazy(() => import("./SettingsPage"));
+const DownloaderPage = lazyPage(() => import("./DownloaderPage"));
+const StatsPage = lazyPage(() => import("./StatsPage"));
+const QualityPage = lazyPage(() => import("./QualityPage"));
+const DuplicatesPage = lazyPage(() => import("./DuplicatesPage"));
+const SubscriptionsPage = lazyPage(() => import("./SubscriptionsPage"));
+const KeysPage = lazyPage(() => import("./KeysPage"));
+const AccountsPage = lazyPage(() => import("./AccountsPage"));
+const AuditCard = lazyPage(() => import("./AuditCard"));
+const SettingsPage = lazyPage(() => import("./SettingsPage"));
 
 /// Inbox size from which the reminder shows on arrival.
 const INBOX_REMINDER_AT = 100;
@@ -491,6 +492,7 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
           {ws.pages.map((p) => (
             <div key={p.id} className="page-slot" hidden={p.id !== active.id}>
               <PageActive.Provider value={p.id === active.id}>
+              <PageBoundary>
               <Suspense fallback={<p className="muted page-loading">loading…</p>}>
               {p.kind === "search" ? (
                 <SearchPage
@@ -534,6 +536,7 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
                 <DownloaderPage active={p.id === active.id} onStatus={setStatus} onLibraryChanged={() => stats.refetch()} />
               )}
               </Suspense>
+              </PageBoundary>
               </PageActive.Provider>
             </div>
           ))}

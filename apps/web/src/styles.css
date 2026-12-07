@@ -6319,3 +6319,24 @@ button.stream-profile-name {
 .page-loading {
   padding: 28px;
 }
+
+/* A page that failed: said in its place, the rest of the app untouched. */
+.page-failed {
+  padding: 28px;
+  max-width: 560px;
+}
+
+.page-failed h3 {
+  margin-top: 0;
+}
+
+.page-failed-why {
+  color: var(--danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.page-failed-acts {
+  display: flex;
+  gap: 8px;
+}
