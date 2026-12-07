@@ -207,7 +207,7 @@ async fn posts(
     Query(q): Query<PostsQuery>,
 ) -> ApiResult<Json<Value>> {
     caller.require(Permission::SearchForAndFetchFiles)?;
-    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    let hidden = crate::visibility::hidden_booru(&state, &caller).await?;
     let (terms, sort, descending) = translate(&q.query);
     let req = SearchRequest {
         scope: InboxScope::All,
@@ -337,7 +337,7 @@ async fn post(
     Path(id): Path<u32>,
 ) -> ApiResult<Json<Value>> {
     caller.require(Permission::SearchForAndFetchFiles)?;
-    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    let hidden = crate::visibility::hidden_booru(&state, &caller).await?;
     if crate::visibility::is_hidden(&hidden, id) {
         return Err(ApiError::not_found(format!("no post {id}")));
     }
@@ -401,7 +401,7 @@ async fn ids(
     Query(q): Query<PostsQuery>,
 ) -> ApiResult<Json<Value>> {
     caller.require(Permission::SearchForAndFetchFiles)?;
-    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    let hidden = crate::visibility::hidden_booru(&state, &caller).await?;
     let (terms, _, _) = translate(&q.query);
     let lib = Arc::clone(&state.library);
     let ids = blocking(move || {
@@ -467,7 +467,7 @@ async fn file(
     caller.require(Permission::SearchForAndFetchFiles)?;
     let (thumb, hash) = parse_file_name(&name).ok_or_else(|| ApiError::not_found("no such file"))?;
     let hash = hash.to_ascii_lowercase();
-    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    let hidden = crate::visibility::hidden_booru(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
     let id = blocking(move || lib.resolve_file(&hash)).await.map_err(|_| ApiError::not_found("no such file"))?;
     if crate::visibility::is_hidden(&hidden, id.raw()) {

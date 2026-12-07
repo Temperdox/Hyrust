@@ -4392,6 +4392,35 @@ button.icon {
   cursor: grabbing;
 }
 
+.dupes-stage img.dupes-diff {
+  pointer-events: none;
+  image-rendering: auto;
+  mix-blend-mode: normal;
+}
+
+.dupes-diff-toggle {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  max-width: calc(100% - 90px);
+  padding: 3px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dupes-diff-toggle.on {
+  background: var(--accent-grad);
+  color: #fff;
+}
+
 .dupes-zoom {
   position: absolute;
   right: 8px;

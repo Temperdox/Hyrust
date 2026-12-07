@@ -211,7 +211,7 @@ fn collection_json(lib: &Library, c: &CollectionInfo, visible: &RoaringBitmap, w
 
 async fn user(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u32>) -> ApiResult<Json<Value>> {
     caller.require(Permission::SearchForAndFetchFiles)?;
-    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    let hidden = crate::visibility::hidden_booru(&state, &caller).await?;
     let viewer = keeper(&caller);
     let local = caller.local;
     let lib = Arc::clone(&state.library);
@@ -246,7 +246,7 @@ async fn user(State(state): State<SharedState>, Extension(caller): Extension<Cal
 /// A post this caller may act on: one they can see.
 async fn post_seen(state: &SharedState, caller: &Caller, id: u32) -> ApiResult<()> {
     caller.require(Permission::SearchForAndFetchFiles)?;
-    let hidden = crate::visibility::hidden(state, caller).await?;
+    let hidden = crate::visibility::hidden_booru(state, caller).await?;
     let lib = Arc::clone(&state.library);
     if blocking(move || Ok(visible(&lib, hidden.as_deref())?.contains(id))).await? {
         Ok(())
@@ -274,7 +274,7 @@ struct ViewsBody {
 async fn views(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Json(body): Json<ViewsBody>) -> ApiResult<Json<Value>> {
     let user = signed_in(&caller)?;
     caller.require(Permission::SearchForAndFetchFiles)?;
-    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    let hidden = crate::visibility::hidden_booru(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
     let kept = blocking(move || {
         let may = visible(&lib, hidden.as_deref())?;
@@ -327,7 +327,7 @@ async fn collections(
     Query(q): Query<CollectionsQuery>,
 ) -> ApiResult<Json<Value>> {
     caller.require(Permission::SearchForAndFetchFiles)?;
-    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    let hidden = crate::visibility::hidden_booru(&state, &caller).await?;
     let viewer = keeper(&caller);
     let owner = if q.mine { Some(signed_in(&caller)?) } else { q.owner };
     let lib = Arc::clone(&state.library);
@@ -351,7 +351,7 @@ async fn collections(
 
 async fn collection(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u64>) -> ApiResult<Json<Value>> {
     caller.require(Permission::SearchForAndFetchFiles)?;
-    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    let hidden = crate::visibility::hidden_booru(&state, &caller).await?;
     let viewer = keeper(&caller);
     let lib = Arc::clone(&state.library);
     let out = blocking(move || {
@@ -371,7 +371,7 @@ fn may_publish(caller: &Caller, body: &CollectionBody) -> ApiResult<()> {
 }
 
 async fn own_collection_json(state: &SharedState, caller: &Caller, c: CollectionInfo) -> ApiResult<Json<Value>> {
-    let hidden = crate::visibility::hidden(state, caller).await?;
+    let hidden = crate::visibility::hidden_booru(state, caller).await?;
     let lib = Arc::clone(&state.library);
     Ok(Json(blocking(move || collection_json(&lib, &c, &visible(&lib, hidden.as_deref())?, true)).await?))
 }
@@ -423,7 +423,7 @@ async fn collection_files(
 ) -> ApiResult<Json<Value>> {
     let user = signed_in(&caller)?;
     caller.require(Permission::SearchForAndFetchFiles)?;
-    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    let hidden = crate::visibility::hidden_booru(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
     let c = blocking(move || {
         // Only posts the caller can see go in: an id is not a way to learn

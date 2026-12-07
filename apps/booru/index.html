@@ -621,7 +621,9 @@
   .dlg .acts button.b.quiet{background:color-mix(in srgb,var(--fg) 10%,var(--bg2));color:var(--fg)}
   .dlg .acts button.b.quiet:hover{background:color-mix(in srgb,var(--fg) 18%,var(--bg2));color:var(--fg);filter:none}
   /* the report dialog's tags: two columns that scroll, so a post with many tags still fits */
-  .rep-tags{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;max-height:230px;overflow:auto;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--bg)}
+  /* the list scrolls on its own layer, and its dialog has no blur behind it: a blurred backdrop is drawn again on every scroll step */
+  .dlg:has(.rep-tags){-webkit-backdrop-filter:none;backdrop-filter:none;background:color-mix(in srgb,var(--ink) 86%,transparent)}
+  .rep-tags{contain:content;will-change:scroll-position;overscroll-behavior:contain;display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;max-height:230px;overflow:auto;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--bg)}
   .dlg .rep-tags label.chk{margin:0;font-weight:500;min-width:0;cursor:pointer} .rep-tags label.chk span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .dlg .acts button.b:disabled{opacity:.5;cursor:default}
   /* dialogs that pick from lists: the blacklist's two boxes, the collections' rows */
@@ -1651,7 +1653,7 @@ async function reportPost(id){
   let tags;try{const p=state.post&&state.post.id===id&&state.post.tags?state.post:await api('/api/post/'+id);tags=Object.keys(p.tags||{}).sort();}catch(e){toast(e.message,1);return;}
   const got=await new Promise(done=>{const d=$('#dlg'),was=document.activeElement;
     d.innerHTML=`<form><h3 id="dlg-title">Report post #${id}</h3>`+
-      `<p>${tags.length?'Pick the tags that are the trouble: one at least. ':'This post has no tags to pick from. '}The staff can remove the post, hide it from you alone, or hide everything with one of its tags from you alone.</p>`+
+      `<p>${tags.length?'Pick the tags that are the trouble: one at least. ':'This post has no tags to pick from. '}You will not see the post again once it is reported. The staff can also remove it for everyone, or hide everything with one of its tags from you.</p>`+
       (tags.length?`<div class="rep-tags" role="group" aria-label="the tags of the post">${tags.map(t=>`<label class="chk"><input type="checkbox" value="${esc(t)}"><span>${esc(t)}</span></label>`).join('')}</div>`:'')+
       `<label>why (optional)<input name="reason" maxlength="300" placeholder="what is wrong with it?" autocomplete="off"></label>`+
       `<div class="acts"><button type="button" class="b quiet" data-no>cancel</button><button type="submit" class="b"${tags.length?' disabled':''}>report</button></div></form>`;
@@ -1662,7 +1664,9 @@ async function reportPost(id){
     form.querySelector('[data-no]').onclick=()=>end(null);d.onmousedown=e=>{if(e.target===d)end(null);};
     d.classList.remove('hidden');form.querySelector('.rep-tags input,[name=reason]').focus();});
   if(!got)return;
-  act(send('PUT',`/api/post/${id}/report`,got).then(()=>{ME.reported.add(id);renderPacts();toast('reported: the staff will look at it');}));}
+  act(send('PUT',`/api/post/${id}/report`,got).then(()=>{ME.reported.add(id);renderPacts();toast('reported: it is hidden from you now, and the staff will look at it');
+    /* gone for the one who reported it, at once */
+    if(state.post&&state.post.id===id)closePost();live.gone.add(id);live.grid=true;live.side=true;liveSoon();}));}
 
 /* a small menu at the pointer: {title}, {label, on, act}, or null for a line */
 function showMenu(x,y,items){const m=$('#ctx');m.innerHTML='';

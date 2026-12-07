@@ -112,6 +112,27 @@ pub use original::{FOUND_BY, NO_ORIGINAL};
 
 /// Ends the note of a post page whose downloader was refused, when the
 /// files the browser showed are taken in its place.
+/// `creator:<name>` from the address of a post on X
+/// (`https://x.com/name/status/123/photo/1`), for a file taken as the
+/// browser showed it: the image's own address names nobody.
+pub fn creator_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let (host, path) = rest.split_once('/')?;
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").or_else(|| host.strip_prefix("mobile.")).unwrap_or(&host);
+    if host != "x.com" && host != "twitter.com" {
+        return None;
+    }
+    let mut parts = path.split(['/', '?', '#']);
+    let (name, status, id) = (parts.next()?, parts.next()?, parts.next()?);
+    let named = (1..=15).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    // x.com/i/status/1 names nobody
+    if !named || name == "i" || status != "status" || id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("creator:{}", name.to_ascii_lowercase()))
+}
+
 pub const SEEN_INSTEAD: &str = "taking what the browser showed instead";
 
 /// The context and wait when an item failed only for want of bandwidth.
@@ -509,6 +530,10 @@ impl Runner {
             (None, Some(p)) => format!("{} from {}", if images.len() == 1 { "image" } else { "images" }, host(p)),
             (None, None) => format!("image from {}", host(&images[0])),
         };
+        // Who posted it, when the page's address says so (x.com/name/status/1):
+        // the image's own address does not. An original found by a lookup is
+        // taken in place of this item, with its own creator tag.
+        let creator = [&link, &page].into_iter().flatten().find_map(|u| creator_of(u));
         let items: Vec<(String, Option<String>)> = images
             .iter()
             .map(|u| {
@@ -520,6 +545,7 @@ impl Runner {
                     shared_source: true,
                     referer: page.clone(),
                     site: page.as_deref().and_then(site_name),
+                    tags: creator.iter().cloned().collect(),
                     ..Default::default()
                 };
                 (u.clone(), serde_json::to_string(&post).ok())
@@ -838,6 +864,7 @@ impl Runner {
                                 shared_source: true,
                                 referer: Some(page.clone()),
                                 site: site_name(&page),
+                                tags: creator_of(&page).into_iter().collect(),
                                 ..Default::default()
                             };
                             (u.clone(), serde_json::to_string(&post).ok())
@@ -1869,6 +1896,15 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_post_on_x_names_its_creator_in_its_address() {
+        assert_eq!(creator_of("https://x.com/Some_One/status/123/photo/1").as_deref(), Some("creator:some_one"));
+        assert_eq!(creator_of("https://mobile.twitter.com/jack/status/20?s=20").as_deref(), Some("creator:jack"));
+        for url in ["https://x.com/i/status/123", "https://x.com/home", "https://x.com/jack", "https://x.com/jack/status/abc", "https://pbs.twimg.com/media/Abc?format=jpg", "https://example.com/jack/status/20"] {
+            assert_eq!(creator_of(url), None, "{url}");
+        }
+    }
     use axum::{Router, routing::get};
     use hyrust_net::NetConfig;
 

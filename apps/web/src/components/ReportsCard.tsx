@@ -4,6 +4,7 @@ import type { ReportAction } from "../api/bindings/ReportAction";
 import type { ReportUser } from "../api/bindings/ReportUser";
 import { useClient } from "../api/context";
 import { namespaceClass } from "./tags";
+import TagListInput from "./TagListInput";
 
 /// Posts people reported on the booru. The list is of the accounts with
 /// reports waiting, not of the posts, so it stays short; opening one shows
@@ -65,14 +66,18 @@ function Reported({ user, onStatus }: { user: ReportUser; onStatus: (s: string) 
   }, [posts.data]);
   // The tags to block for the account, picked from those its reports named.
   const [blockTags, setBlockTags] = useState<Set<string>>(new Set());
+  // Any other tags the reviewer chooses to block for the account.
+  const [otherTags, setOtherTags] = useState<string[]>([]);
+  const toBlock = useMemo(() => Array.from(new Set([...blockTags, ...otherTags])), [blockTags, otherTags]);
   const resolve = useMutation({
-    mutationFn: (action: ReportAction) => client.resolveReports(user.user, { files: Array.from(picked), action, tags: action === "blocktags" ? Array.from(blockTags) : [] }),
+    mutationFn: (action: ReportAction) => client.resolveReports(user.user, { files: Array.from(picked), action, tags: action === "blocktags" ? toBlock : [] }),
     onSuccess: (r, action) => {
       setError(null);
       setPicked(new Set());
       const n = `${r.files} ${r.files === 1 ? "post" : "posts"}`;
-      const t = Array.from(blockTags).join(", ");
+      const t = toBlock.join(", ");
       setBlockTags(new Set());
+      setOtherTags([]);
       onStatus(action === "remove" ? `deleted ${n}` : action === "blacklist" ? `blocked ${n} for ${user.user_name}` : action === "blocktags" ? `blocked ${t} for ${user.user_name}` : `dismissed ${n}`);
       void qc.invalidateQueries({ queryKey: ["reports"] });
       void qc.invalidateQueries({ queryKey: ["reported-posts"] });
@@ -194,9 +199,11 @@ function Reported({ user, onStatus }: { user: ReportUser; onStatus: (s: string) 
         ))}
       </div>
       {error && <p className="error">{error}</p>}
-      {named.length > 0 && (
+      {picked.size > 0 && (
         <div className="reported-block" role="group" aria-label={`tags to block for ${user.user_name}`}>
-          <span className="muted small-note">tags the picked reports name; pick the ones to block for {user.user_name}:</span>
+          <span className="muted small-note">
+            to block tags for {user.user_name} on the booru: {named.length > 0 ? "pick from the tags the picked reports name, or type any other" : "type any tag"}
+          </span>
           <div className="reported-chips">
             {named.map(([t, n]) => (
               <button
@@ -217,6 +224,7 @@ function Reported({ user, onStatus }: { user: ReportUser; onStatus: (s: string) 
               </button>
             ))}
           </div>
+          <TagListInput stored value={otherTags} onChange={setOtherTags} placeholder="any other tag to block" />
         </div>
       )}
       <div className="reported-acts">
@@ -225,16 +233,16 @@ function Reported({ user, onStatus }: { user: ReportUser; onStatus: (s: string) 
         <button className="small" disabled={none} title="leave the posts as they are and clear the reports" onClick={() => resolve.mutate("dismiss")}>
           dismiss
         </button>
-        <button className="small primary" disabled={none} title={`hide the picked posts from ${user.user_name} and nobody else`} onClick={() => resolve.mutate("blacklist")}>
+        <button className="small primary" disabled={none} title={`hide the picked posts from ${user.user_name} on the booru, and nobody else`} onClick={() => resolve.mutate("blacklist")}>
           block {picked.size === 1 ? "this image" : "these images"} for {user.user_name}
         </button>
         <button
           className="small primary"
-          disabled={none || blockTags.size === 0}
-          title={blockTags.size === 0 ? "pick the tags to block above" : `hide every post with ${blockTags.size === 1 ? "this tag" : "one of these tags"} from ${user.user_name} and nobody else`}
+          disabled={none || toBlock.length === 0}
+          title={toBlock.length === 0 ? "pick or type the tags to block above" : `hide every post with ${toBlock.length === 1 ? "this tag" : "one of these tags"} from ${user.user_name} on the booru, and nobody else`}
           onClick={() => resolve.mutate("blocktags")}
         >
-          block {blockTags.size === 1 ? "the tag" : blockTags.size > 1 ? `${blockTags.size} tags` : "a tag"} for {user.user_name}
+          block {toBlock.length === 1 ? "the tag" : toBlock.length > 1 ? `${toBlock.length} tags` : "a tag"} for {user.user_name}
         </button>
         <button className="small danger" disabled={none} title="send the posts to the trash: gone for everyone" onClick={() => resolve.mutate("remove")}>
           delete

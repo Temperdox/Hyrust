@@ -228,7 +228,10 @@ extension for Firefox, Brave and Opera GX in `extension/`; each release
 has its zips; the extension also adds "Send to Hyrust" to the right-click
 menu of images, links and pages, and can have Hyrust look an image's
 original up first, which sends the image's address to e621's image
-search, and to FuzzySearch and SauceNAO if their keys are in the settings),
+search, and to FuzzySearch and SauceNAO if their keys are in the settings;
+an image sent from a post on X that Hyrust has to take as the browser showed
+it is tagged `creator:<name>` from the post's address, unless a lookup finds
+the original, whose own tags are used),
 per-domain headers and the FlareSolverr address.
 Changes apply at once, no restart.
 
@@ -306,6 +309,13 @@ rules you set: which factors count, how sure it must be, whether tags
 (all, or all but an AI's), and urls move to the keeper, and whether the
 loser is trashed. Preview first, then run. Hydrus's potential pairs and
 alternates come across in the migration.
+
+`d` (or the pill in the corner of either picture) marks in red where the
+two pictures differ: each difference is marked on the picture that has
+more there, so a caption, a watermark or an extra detail one copy has and
+the other lacks stands out on the copy that has it. It is worked out in
+the browser on small copies of the two. Calling a pair alternates never
+moves tags or urls, whatever the merge toggle says.
 
 ## File details
 
@@ -404,10 +414,16 @@ what that account reported as a grid that can be searched by tags, each
 post with the tags its report named. For the picked posts a reviewer can:
 
 - block the image for the account that reported it, and nobody else;
-- block a tag for that account, picked from the tags the reports named:
-  the account then sees no post with that tag, and nobody else is affected;
+- block tags for that account, picked from the tags the reports named or
+  any other the reviewer types: the account then sees no post with one of
+  them, and nobody else is affected;
 - delete the image (it goes to the trash, gone for everyone);
 - dismiss the reports.
+
+A reported post is gone from the booru for the one who reported it at
+once, without waiting for the staff (a dismissed report brings it back).
+All of this is the booru's alone: what is blocked for an account there
+does not change what that account sees in the app or through the API.
 
 Each of those, and every change to accounts, invites, the account
 settings and subscription requests, is a line in the audit log, which has

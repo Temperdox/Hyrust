@@ -1,4 +1,5 @@
 import { pressable } from "./a11y";
+import { useDifferences } from "./imageDiff";
 import Select from "./Select";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -111,6 +112,14 @@ export default function DuplicatesPage({ active, onStatus }: { active: boolean; 
   const [distance, setDistance] = useState(4);
   const [error, setError] = useState<string | null>(null);
   const [compare, setCompare] = useState(false);
+  // Mark in red where the two pictures differ (kept between visits).
+  const [diff, setDiff] = useState<boolean>(() => localStorage.getItem("hyrust.dupes.diff") === "1");
+  const toggleDiff = useCallback(() => {
+    setDiff((v) => {
+      localStorage.setItem("hyrust.dupes.diff", v ? "0" : "1");
+      return !v;
+    });
+  }, []);
   // Whether a "better" decision carries the other copy's tags and urls over.
   const [merge, setMerge] = useState<boolean>(() => {
     try {
@@ -222,6 +231,11 @@ export default function DuplicatesPage({ active, onStatus }: { active: boolean; 
         " ": "skip",
         ArrowRight: "skip",
       };
+      if (e.key === "d" || e.key === "D") {
+        e.preventDefault();
+        toggleDiff();
+        return;
+      }
       const what = map[e.key];
       if (what) {
         e.preventDefault();
@@ -230,8 +244,21 @@ export default function DuplicatesPage({ active, onStatus }: { active: boolean; 
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, act]);
+  }, [active, act, toggleDiff]);
 
+  const bothImages = !!pair && pair.a.mime.startsWith("image/") && pair.b.mime.startsWith("image/");
+  const differences = useDifferences(diff && bothImages && active, pair ? client.contentUrl(pair.a.id) : null, pair ? client.contentUrl(pair.b.id) : null);
+  const diffNote = !diff
+    ? "show differences"
+    : !bothImages
+      ? "differences: pictures only"
+      : differences.error
+        ? "differences: " + differences.error
+        : !differences.found
+          ? "looking for differences…"
+          : differences.found.share < 0.0005
+            ? "no visible difference"
+            : `${(differences.found.share * 100).toFixed(differences.found.share < 0.1 ? 1 : 0)}% differs · red is on the picture with more there`;
   const s = stats.data;
   return (
     <div className="dupes-page">
@@ -287,6 +314,9 @@ export default function DuplicatesPage({ active, onStatus }: { active: boolean; 
               <kbd>3</kbd> same quality, keep both
             </li>
             <li>
+              <kbd>d</kbd> mark the differences in red
+            </li>
+            <li>
               <kbd>4</kbd> alternates
             </li>
             <li>
@@ -318,6 +348,10 @@ export default function DuplicatesPage({ active, onStatus }: { active: boolean; 
                 otherTags={pair.b_tags}
                 origins={pair.a_origins}
                 other={pair.b}
+                diff={diff}
+                mask={differences.found?.a ?? null}
+                diffNote={diffNote}
+                onDiff={toggleDiff}
                 label="left"
                 view={view}
                 setView={setView}
@@ -329,6 +363,10 @@ export default function DuplicatesPage({ active, onStatus }: { active: boolean; 
                 otherTags={pair.a_tags}
                 origins={pair.b_origins}
                 other={pair.a}
+                diff={diff}
+                mask={differences.found?.b ?? null}
+                diffNote={diffNote}
+                onDiff={toggleDiff}
                 label="right"
                 view={view}
                 setView={setView}
@@ -459,6 +497,10 @@ function Side({
   view,
   setView,
   onCompare,
+  diff,
+  mask,
+  diffNote,
+  onDiff,
 }: {
   file: FileSummary;
   tags: bigint | number;
@@ -469,6 +511,10 @@ function Side({
   view: PairView;
   setView: (f: (v: PairView) => PairView) => void;
   onCompare: () => void;
+  diff: boolean;
+  mask: string | null;
+  diffNote: string;
+  onDiff: () => void;
 }) {
   const client = useClient();
   const blurred = useBlurred(client);
@@ -536,6 +582,18 @@ function Side({
               draggable={false}
               style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})` }}
             />
+            {mask && <img className="dupes-diff" src={mask} alt="" draggable={false} style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})` }} />}
+            <button
+              type="button"
+              className={"dupes-diff-toggle" + (diff ? " on" : "")}
+              aria-pressed={diff}
+              title="mark in red where the two pictures differ, on the one that has more there (d)"
+              onPointerDown={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onClick={onDiff}
+            >
+              {diffNote}
+            </button>
             {view.s > 1 && <span className="dupes-zoom">{Math.round(view.s * 100)}%</span>}
           </>
         ) : (
