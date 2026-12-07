@@ -1400,7 +1400,7 @@ impl Runner {
                         format!("gallery page: {n} posts queued")
                     };
                     let note = if withheld > 0 {
-                        format!("{note}; {withheld} more posts are listed without their file: the site holds them back from anyone not signed in (give it your account in settings, network, url parameters)")
+                        format!("{note}; {withheld} more posts are listed without their file: the site holds them back from anyone not signed in (give it your account on the settings page, in the query parameters card)")
                     } else {
                         note
                     };
