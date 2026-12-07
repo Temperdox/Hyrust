@@ -363,8 +363,9 @@ The slideshow page takes tags (with `-tag` to leave pictures out), the
 places to draw from (home, posts, favourites, any collections), and how
 long pictures stay and fade. Under "frequency" a tag can be made to come
 up more or less often (high, medium, low, rare). The show covers the
-screen; the stop button comes back when the mouse moves, the arrow keys
-skip forward and back, and Escape stops it.
+screen; the stop button and a guide to the keys come back when the mouse
+moves. The arrow keys skip forward and back, space pauses and resumes,
+and Escape stops it.
 
 A Hyrust that takes no sign-in (`--no-auth`) has no accounts, but its one
 person keeps the same things on the booru: a picture, a name of their

@@ -366,14 +366,25 @@
   .ss-frow{display:flex;align-items:stretch;gap:8px;margin-bottom:8px} .ss-frow .sform{flex:1;min-width:0;margin:0} .ss-frow .seg{flex:none}
   .ss-frow .seg button{padding:5px 11px} .ss-frow button.b{padding:0 9px} .ss-frow button.b svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
   .ss-time .slider{margin-top:12px} .ss-time .slider span{flex:none;width:118px} .ss-time .slider b{min-width:52px} .ss-time .chk{margin:14px 0 0}
-  #ss-go{position:fixed;right:22px;bottom:52px;z-index:201;display:none;padding:11px 20px;font-size:13px;border-radius:10px;
+  #ss-dock{position:fixed;right:22px;bottom:52px;z-index:201;display:flex;align-items:center;gap:18px;pointer-events:none;opacity:1;transition:opacity .15s ease}
+  #ss-dock.gone{opacity:0;transition:opacity 1.2s ease} #ss-dock.gone *{pointer-events:none!important}
+  #ss-keys{display:none;align-items:center;gap:16px;padding:8px 14px;border-radius:10px;background:rgba(12,14,20,.72);border:1px solid rgba(255,255,255,.14);
+    backdrop-filter:blur(6px);color:#c9d1e0;font-size:12px;white-space:nowrap}
+  #ss-dock.run #ss-keys{display:flex}
+  #ss-keys span{display:inline-flex;align-items:center;gap:7px}
+  /* a key as it looks on a keyboard: a raised cap with a darker lower edge */
+  #ss-keys kbd{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:26px;padding:0 7px;box-sizing:border-box;border-radius:6px;
+    font-family:var(--mono);font-size:11px;font-weight:700;color:#eef2f8;background:linear-gradient(#3a4152,#272c39);border:1px solid #515a6e;
+    border-bottom-width:3px;border-bottom-color:#171a22;box-shadow:0 1px 0 rgba(255,255,255,.12) inset}
+  #ss-keys kbd.wide{min-width:74px} #ss-keys kbd svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+  #ss-keys kbd.hit{background:linear-gradient(var(--accent),color-mix(in srgb,var(--accent) 70%,#000));color:#06080c;border-color:var(--accent);border-bottom-color:color-mix(in srgb,var(--accent) 45%,#000)}
+  #ss-go{pointer-events:auto;display:none;padding:11px 20px;font-size:13px;border-radius:10px;
     color:var(--bg);border-color:transparent;background:linear-gradient(120deg,var(--accent),var(--g1));box-shadow:0 6px 22px rgba(0,0,0,.45);
-    opacity:1;transition:opacity .15s ease,transform .06s}
+    transition:transform .06s}
   #ss-go:hover{color:var(--bg);border-color:transparent;background:linear-gradient(120deg,var(--accent),var(--g1));filter:brightness(1.12)}
   #ss-go.show{display:inline-flex} #ss-go:disabled{opacity:.6;cursor:default}
   #ss-go.run{color:var(--fg);background:rgba(12,14,20,.72);border-color:rgba(255,255,255,.22);backdrop-filter:blur(6px)}
   #ss-go.run:hover{background:rgba(30,34,46,.85);filter:none}
-  #ss-go.gone{opacity:0;pointer-events:none;transition:opacity 1.2s ease}
   #ss{position:fixed;inset:0;z-index:200;background:#000;opacity:0;visibility:hidden;transition:opacity .9s ease,visibility 0s linear .9s;overflow:hidden}
   #ss.on{opacity:1;visibility:visible;transition:opacity .9s ease}
   #ss.idle{cursor:none}
@@ -893,7 +904,12 @@ dog</code><span>two lines: two searches; a post <b>any line</b> catches</span></
   </div>
 </div>
 <div id="ss" aria-hidden="true"><div id="ss-note"></div></div>
-<button id="ss-go" class="b" onclick="ssToggle()">start slideshow</button>
+<div id="ss-dock"><div id="ss-keys" aria-label="keys">
+  <span><kbd data-key="ArrowLeft" aria-label="left arrow"><svg viewBox="0 0 24 24"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></kbd>previous</span>
+  <span><kbd data-key="ArrowRight" aria-label="right arrow"><svg viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg></kbd>next</span>
+  <span><kbd class="wide" data-key=" ">space</kbd><i id="ss-pause-word" style="font-style:normal">pause</i></span>
+  <span><kbd data-key="Escape">esc</kbd>stop</span></div>
+<button id="ss-go" class="b" onclick="ssToggle()">start slideshow</button></div>
 <div id="ctx" class="ctx hidden"></div>
 <div id="hovtip" class="hidden"></div>
 <div id="toast"></div>
@@ -2192,7 +2208,7 @@ async function openSlideshow(){closeSettings();PAGE.again=openSlideshow;let cs=[
       `<div class="ss-sub">collections</div><div class="ss-colls" id="ss-colls">${cs.map(c=>chk('c'+c.id,esc(c.name),c.count)).join('')||'<span class="hint">no collections yet</span>'}</div></section>`+
     `<section class="card"><h3>frequency</h3><p class="hint">How often pictures with a tag come up, against the rest: <b>high</b> shows them more, <b>low</b> less, <b>rare</b> once in a long while. A picture goes by the first line it matches; everything else counts as medium.</p>`+
       `<div id="ss-freq"></div><button class="b" id="ss-fadd">+ add a tag</button></section>`+
-    `<section class="card ss-time"><h3>timing</h3><p class="hint">How long each picture stays, and how long the old one takes to fade out and the new one to fade in over it. Skipping with the arrow keys fades in half the time.</p>`+
+    `<section class="card ss-time"><h3>timing</h3><p class="hint">How long each picture stays, and how long the old one takes to fade out and the new one to fade in over it. Skipping with the arrow keys fades in half the time; space pauses.</p>`+
       slider('interval','cycle interval',2,120,1)+slider('fadeOut','fade out',0,10,.1)+slider('fadeIn','fade in',0,10,.1)+
       `<label class="chk"><input type="checkbox" data-b="moving"${ss.moving?' checked':''}> videos and animations too (videos play without sound)</label>`+
       `<label class="chk"><input type="checkbox" data-b="fill"${ss.fill?' checked':''}> fill the screen (the edges of a picture may be cut)</label></section>`,'slideshow');
@@ -2230,15 +2246,15 @@ async function ssStart(){const btn=$('#ss-go');if(btn.disabled)return;
   finally{btn.disabled=false;btn.textContent='start slideshow';}
   SS.on=true;SS.hist=[];SS.at=-1;SS.shown=new Set();SS.ahead=null;SS.gen++;
   const el=$('#ss');el.querySelectorAll('.ss-el').forEach(x=>x.remove());el.classList.toggle('fill',!!ss.fill);el.classList.add('on');$('#ss-note').textContent='';
-  btn.textContent='stop slideshow';btn.classList.add('run','show');document.body.style.overflow='hidden';closeAC();if(document.activeElement)document.activeElement.blur();
+  btn.textContent='stop slideshow';btn.classList.add('run','show');$('#ss-dock').classList.add('run');SS.paused=false;ssPauseUi();document.body.style.overflow='hidden';closeAC();if(document.activeElement)document.activeElement.blur();
   try{SS.lock=await navigator.wakeLock.request('screen');}catch(e){}   /* the screen stays awake where the browser allows */
   ssWake();ssNext(false);}
 function ssStop(){if(!SS.on)return;SS.on=false;SS.gen++;clearTimeout(SS.timer);clearTimeout(SS.btnT);SS.ahead=null;
   const el=$('#ss'),btn=$('#ss-go');el.classList.remove('on','idle');setTimeout(()=>{if(!SS.on)el.querySelectorAll('.ss-el').forEach(x=>{if(x.pause)x.pause();x.remove();});},950);
-  btn.textContent='start slideshow';btn.classList.remove('run','gone');document.body.style.overflow='';renderNav();
+  btn.textContent='start slideshow';btn.classList.remove('run');$('#ss-dock').classList.remove('run','gone');SS.paused=false;document.body.style.overflow='';renderNav();
   if(SS.lock){SS.lock.release().catch(()=>{});SS.lock=null;}}
-/* the stop button: there at once on a move of the mouse, gone again half a cycle later */
-function ssWake(){const btn=$('#ss-go');btn.classList.remove('gone');$('#ss').classList.remove('idle');clearTimeout(SS.btnT);
+/* the stop button and the keys beside it: there at once on a move of the mouse, gone again half a cycle later */
+function ssWake(){const btn=$('#ss-dock');btn.classList.remove('gone');$('#ss').classList.remove('idle');clearTimeout(SS.btnT);
   SS.btnT=setTimeout(()=>{if(SS.on){btn.classList.add('gone');$('#ss').classList.add('idle');}},Math.max(600,ss.interval*500));}
 addEventListener('mousemove',e=>{if(!SS.on)return;if(e.clientX===SS.mx&&e.clientY===SS.my)return;SS.mx=e.clientX;SS.my=e.clientY;ssWake();},{passive:true});
 for(const ev of ['touchstart','mousedown'])addEventListener(ev,()=>{if(SS.on)ssWake();},{passive:true});
@@ -2264,19 +2280,24 @@ function ssShow(el,manual){++SS.gen;const k=manual?.5:1,out=ss.fadeOut*1000*k,in
   for(const o of old){o.style.transition=`opacity ${out}ms ease`;o.style.opacity='0';setTimeout(()=>{if(o.pause)o.pause();o.remove();},out+60);}
   stage.appendChild(el);if(el.play)el.play().catch(()=>{});
   el.style.transition=`opacity ${inn}ms ease`;void el.offsetWidth;el.style.opacity='1';
-  clearTimeout(SS.timer);SS.timer=setTimeout(()=>ssNext(false),Math.max(inn,old.length?out:0)+ss.interval*1000);ssAhead();}
+  clearTimeout(SS.timer);if(!SS.paused)SS.timer=setTimeout(()=>ssNext(false),Math.max(inn,old.length?out:0)+ss.interval*1000);ssAhead();}
 async function ssNext(manual){if(!SS.on)return;const gen=SS.gen;clearTimeout(SS.timer);
   if(SS.at<SS.hist.length-1){const p=SS.hist[SS.at+1],el=await ssLoad(p);if(gen!==SS.gen)return;SS.at++;if(el)ssShow(el,manual);else ssNext(manual);return;}
   if(!SS.ahead)ssAhead();const got=await SS.ahead;if(gen!==SS.gen||!SS.on)return;
   /* nothing could be drawn or loaded: say so when the screen is empty, and try again a cycle later */
-  if(!got){if(!$('#ss').querySelector('.ss-el'))$('#ss-note').textContent='nothing here can be shown';SS.ahead=null;SS.timer=setTimeout(()=>ssNext(false),ss.interval*1000);return;}
+  if(!got){if(!$('#ss').querySelector('.ss-el'))$('#ss-note').textContent='nothing here can be shown';SS.ahead=null;if(!SS.paused)SS.timer=setTimeout(()=>ssNext(false),ss.interval*1000);return;}
   $('#ss-note').textContent='';
   SS.hist.push(got.p);if(SS.hist.length>400){SS.hist.shift();}SS.at=SS.hist.length-1;SS.shown.add(got.p.id);ssShow(got.el,manual);}
 async function ssPrev(){if(!SS.on||SS.at<=0)return;const gen=SS.gen;clearTimeout(SS.timer);const p=SS.hist[SS.at-1],el=await ssLoad(p);if(gen!==SS.gen)return;
   SS.at--;if(el)ssShow(el,true);else ssPrev();}
-/* the arrows skip, Escape stops; nothing under the show hears a key meant for it */
-addEventListener('keydown',e=>{if(!SS.on)return;const k=e.key;if(k!=='ArrowRight'&&k!=='ArrowLeft'&&k!=='Escape')return;
-  e.preventDefault();e.stopImmediatePropagation();if(k==='ArrowRight')ssNext(true);else if(k==='ArrowLeft')ssPrev();else ssStop();},true);
+/* space holds the show on the picture it is at, and lets it go on again a cycle later; the arrows still skip while it is held */
+function ssPauseUi(){$('#ss-pause-word').textContent=SS.paused?'resume':'pause';}
+function ssPause(){SS.paused=!SS.paused;clearTimeout(SS.timer);if(!SS.paused)SS.timer=setTimeout(()=>ssNext(false),ss.interval*1000);ssPauseUi();}
+/* the arrows skip, space pauses, Escape stops; nothing under the show hears a key meant for it. The key lights up on the guide. */
+addEventListener('keydown',e=>{if(!SS.on)return;const k=e.key;if(k!=='ArrowRight'&&k!=='ArrowLeft'&&k!=='Escape'&&k!==' ')return;
+  e.preventDefault();e.stopImmediatePropagation();
+  const cap=$('#ss-keys').querySelector(`kbd[data-key="${k}"]`);if(cap){cap.classList.add('hit');setTimeout(()=>cap.classList.remove('hit'),220);}
+  if(k===' '){if(!e.repeat){ssPause();ssWake();}}else if(k==='ArrowRight')ssNext(true);else if(k==='ArrowLeft')ssPrev();else ssStop();},true);
 renderStreamUi();refreshMatcher('blur');SM.blur.ready.then(applyBlur);
 buildThemes();applyTheme((()=>{try{return localStorage.getItem('booru.theme')||'terminal'}catch(e){return'terminal'}})());
 /* signed in and following something: the home page is where one lands; a search in the address goes to that search */
