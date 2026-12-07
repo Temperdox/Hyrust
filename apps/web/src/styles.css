@@ -3909,6 +3909,12 @@ button.link-text {
   background: var(--card-soft);
 }
 
+/* settings under a collapsed collection: the panel ends with them */
+.sub-panel.closed .sub-settings {
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+}
+
 .sub-settings .grid,
 .subs-new .grid {
   display: grid;

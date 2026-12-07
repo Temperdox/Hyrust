@@ -702,7 +702,8 @@ function CollectionPanel({
           </button>
         </div>
       </header>
-      {open && settings && (
+      {/* settings open by themselves: a collapsed collection shows them without its queries */}
+      {settings && (
         <CollectionSettings
           sub={s}
           gugs={gugs}
