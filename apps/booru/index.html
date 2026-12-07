@@ -488,7 +488,29 @@
   .status{border-top:0;background:color-mix(in srgb,var(--bg2) 86%,transparent)}
   .status .sep{color:var(--line)} #s-total{color:var(--g1)} #s-mode{color:var(--g2)} .status .clock{color:var(--accent)}
   /* buttons and fields everywhere */
-  button.b{border-color:var(--line)}
+  /* every button is filled with the theme's gradient, as the top bar's
+     current page is; the one that is on (a vote cast, a favourite) takes
+     the warm end of the theme */
+  button.b{background:linear-gradient(135deg,var(--accent),color-mix(in srgb,var(--accent) 45%,var(--g3)));color:var(--ink);border-color:transparent;font-weight:700}
+  button.b:hover{background:linear-gradient(135deg,var(--accent),color-mix(in srgb,var(--accent) 45%,var(--g3)));color:var(--ink);border-color:transparent;filter:brightness(1.12) saturate(1.08)}
+  button.b:disabled{color:var(--ink);border-color:transparent}
+  .pacts .pa.on,button.b.on{background:linear-gradient(135deg,var(--g2),var(--g3));color:var(--ink);border-color:transparent}
+  button.b.danger{background:linear-gradient(135deg,var(--g3),color-mix(in srgb,var(--g3) 55%,var(--g2)))}
+  /* your collections: the button to make one, then the list in its box */
+  .cnew{display:flex;justify-content:center;margin:14px 0 12px}
+  .cnew button.b{padding:10px 20px;font-size:13px;border-radius:10px}
+  .cbox{display:grid;gap:8px;padding:10px;border-radius:14px;background:color-mix(in srgb,var(--c) 6%,var(--bga))}
+  .cbox .cempty{padding:22px 12px;text-align:center;color:color-mix(in srgb,var(--fg) 70%,var(--dim));font-size:12.5px;line-height:1.6}
+  .crow{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:12px;cursor:pointer;
+    background:color-mix(in srgb,var(--c) 9%,var(--bg2a));transition:background .12s}
+  .crow:hover{background:color-mix(in srgb,var(--c) 18%,var(--bg2a))}
+  .crow .cv{flex:none;width:52px;height:52px;border-radius:9px;overflow:hidden;background:color-mix(in srgb,var(--c) 16%,var(--bga))}
+  .crow .cv img{width:100%;height:100%;object-fit:cover;display:block}
+  .crow .ct{flex:1 1 auto;min-width:0}
+  .crow .cn{font-size:13.5px;font-weight:700;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .crow .cm{margin-top:3px;font-size:11.5px;color:color-mix(in srgb,var(--fg) 62%,var(--dim));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .crow button.b{flex:none;width:36px;height:36px;padding:0;justify-content:center;border-radius:10px}
+  .crow button.b svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
   .card input:not([type=checkbox]):not([type=range]),.card textarea,.card select{border-color:var(--line)}
   /* cards: each takes the next of the theme's colours */
   .set-head h2{background:var(--rain);-webkit-background-clip:text;background-clip:text;color:transparent;display:inline-block}
@@ -1367,14 +1389,26 @@ function collToggle(c,id){const has=c.files.includes(id);act(send('POST',`/api/c
   .then(n=>{c.files=n.files;toast(has?'taken out of '+c.name:'added to '+c.name);}));}
 function newCollection(id){const name=prompt('Name the new collection');if(!name||!name.trim())return;
   act(send('POST','/api/collections',{name}).then(async c=>{COLLS=null;
-    if(id!=null){await send('POST',`/api/collections/${c.id}/files`,{add:[id]});toast('added to '+c.name);}else{toast('collection made');openCollections();}}));}
-function editCollection(){const c=view.coll,name=prompt('Collection name',c.name);if(name==null)return;
+    if(id!=null){await send('POST',`/api/collections/${c.id}/files`,{add:[id]});toast('added to '+c.name);}else{toast('collection made');(PAGE.again||openCollections)();}}));}
+function editCollection(row){const c=row||view.coll,name=prompt('Collection name',c.name);if(name==null)return;
   const description=prompt('A line about it (optional)',c.description||'');if(description==null)return;
-  act(send('PATCH','/api/collections/'+c.id,{name,description}).then(n=>{COLLS=null;view.coll=n;renderViewHead();}));}
+  act(send('PATCH','/api/collections/'+c.id,{name,description}).then(n=>{COLLS=null;if(row){toast('collection changed');PAGE.again&&PAGE.again();}else{view.coll=n;renderViewHead();}}));}
 function toggleCollPublic(){const c=view.coll;act(send('PATCH','/api/collections/'+c.id,{public:!c.public}).then(n=>{view.coll=n;renderViewHead();}));}
-function removeCollection(){const c=view.coll;if(!confirm(`Delete the collection "${c.name}"? Its posts stay where they are.`))return;
-  act(send('DELETE','/api/collections/'+c.id).then(()=>{COLLS=null;setView('all');toast('collection deleted');}));}
+function removeCollection(row){const c=row||view.coll;if(!confirm(`Delete the collection "${c.name}"? Its posts stay where they are.`))return;
+  act(send('DELETE','/api/collections/'+c.id).then(()=>{COLLS=null;toast('collection deleted');if(row)PAGE.again&&PAGE.again();else setView('all');}));}
 async function openColl(id){try{setView('coll',await send('GET','/api/collections/'+id));}catch(e){toast(e.message,1);}}
+/* your own collections, as rows: open on a click, with edit and delete at the right */
+const PEN='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>',
+  TRASH='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/></svg>';
+const PAGE={colls:new Map(),again:null};   /* the collections listed on the open page, and how to draw it again */
+function collRows(cs){PAGE.colls=new Map(cs.map(c=>[c.id,c]));
+  return `<div class="cnew"><button class="b" onclick="newCollection()">+ new collection</button></div><div class="cbox">`+
+    (cs.map(c=>{const cv=c.cover&&!isHidden(c.cover.id)?`<img class="${isBlurred(c.cover.id)?'sblur':''}" src="${thumb(c.cover)}" alt="" loading="lazy">`:'';
+      return `<div class="crow" data-id="${c.id}" title="${esc(c.description||c.name)}"><div class="cv">${cv}</div><div class="ct"><div class="cn">${esc(c.name)}</div>`+
+        `<div class="cm">${c.count} post${c.count===1?'':'s'} · ${c.public?'public':'private'}${c.description?' · '+esc(c.description):''}</div></div>`+
+        `<button class="b" data-do="edit" title="rename, or change its line" aria-label="edit ${esc(c.name)}">${PEN}</button>`+
+        `<button class="b danger" data-do="drop" title="delete this collection (its posts stay)" aria-label="delete ${esc(c.name)}">${TRASH}</button></div>`;}).join('')||
+      '<div class="cempty">You have no collections yet.<br>Make one with the button above, then add posts to it from a post\'s page.</div>')+`</div>`;}
 function collCard(c,owner){const cv=c.cover&&!isHidden(c.cover.id)?`<img class="${isBlurred(c.cover.id)?'sblur':''}" src="${thumb(c.cover)}" alt="" loading="lazy">`:'';
   return `<div class="coll" data-id="${c.id}" title="${esc(c.description||c.name)}"><div class="cv">${cv}</div><div class="cn">${esc(c.name)}</div>`+
     `<div class="cm">${c.count} post${c.count===1?'':'s'}${c.public?'':' · private'}${owner?' · '+esc(c.owner_name):''}</div></div>`;}
@@ -1382,19 +1416,21 @@ function collCard(c,owner){const cv=c.cover&&!isHidden(c.cover.id)?`<img class="
 /* a page over the grid: the collections, or someone's page */
 function openPage(title,html){hideMenu();$('#page-title').textContent=title;$('#page-body').innerHTML=html;$('#page').classList.add('on');$('#page').scrollTop=0;$('#s-mode').textContent='page';}
 function closePage(){if(!$('#page').classList.contains('on'))return;$('#page').classList.remove('on');$('#s-mode').textContent=viewer.classList.contains('on')?'image':'grid';}
-$('#page-body').addEventListener('click',e=>{const c=e.target.closest('.coll');if(c)openColl(+c.dataset.id);});
-async function openCollections(){closeSettings();try{await streamReady('hide');const cs=(await send('GET','/api/collections')).collections,
+$('#page-body').addEventListener('click',e=>{const r=e.target.closest('.crow');
+  if(r){const c=PAGE.colls.get(+r.dataset.id),b=e.target.closest('button[data-do]');
+    if(b&&c){b.dataset.do==='edit'?editCollection(c):removeCollection(c);}else openColl(+r.dataset.id);return;}
+  const c=e.target.closest('.coll');if(c)openColl(+c.dataset.id);});
+async function openCollections(){closeSettings();PAGE.again=openCollections;try{await streamReady('hide');const cs=(await send('GET','/api/collections')).collections,
     mine=cs.filter(c=>ME.user&&c.owner===ME.user.id),others=cs.filter(c=>!(ME.user&&c.owner===ME.user.id));
   openPage('collections',(ME.user?`<section class="card"><h3>yours</h3><p class="hint">Private until you make one public. Add posts from a post's page.</p>`+
-      `<div class="colls">${mine.map(c=>collCard(c)).join('')||'<span class="hint">none yet</span>'}</div><div class="set-actions"><button class="b" onclick="newCollection()">new collection</button></div></section>`:'')+
+      collRows(mine)+`</section>`:'')+
     `<section class="card"><h3>${ME.user?'from others':'public collections'}</h3><div class="colls">${others.map(c=>collCard(c,true)).join('')||'<span class="hint">nothing public yet</span>'}</div></section>`);}
   catch(e){toast(e.message,1);}}
-async function openUser(id){closeSettings();try{await streamReady('hide');const u=await send('GET','/api/users/'+id);
+async function openUser(id){closeSettings();PAGE.again=()=>openUser(id);try{await streamReady('hide');const u=await send('GET','/api/users/'+id);
   openPage(u.is_me?'my page':u.name,`<section class="card uhead">${avatarOf(u.id,u.has_avatar,u.name,84)}<div><h3>${esc(u.name)}</h3>`+
       `<p class="hint">${esc(u.role)} · joined ${new Date(u.created_ms).toLocaleDateString()}</p><p class="ubio">${esc(u.bio)||'<span class="hint">nothing written yet</span>'}</p>`+
       (u.is_me?'<div class="set-actions"><button class="b" onclick="closePage();openSettings()">edit profile</button><a class="b-link" href="/logout">sign out</a></div>':'')+`</div></section>`+
-    `<section class="card"><h3>collections</h3><div class="colls">${u.collections.map(c=>collCard(c)).join('')||'<span class="hint">none to show</span>'}</div>`+
-      (u.is_me?'<div class="set-actions"><button class="b" onclick="newCollection()">new collection</button></div>':'')+`</section>`+
+    `<section class="card"><h3>collections</h3>`+(u.is_me?collRows(u.collections):`<div class="colls">${u.collections.map(c=>collCard(c)).join('')||'<span class="hint">none to show</span>'}</div>`)+`</section>`+
     (u.is_me?'<section class="card" id="req-card"></section>':''));
   if(u.is_me)loadRequests();}catch(e){toast(e.message,1);}}
 /* asking for a subscription: someone who runs the library accepts or declines */
