@@ -3609,6 +3609,12 @@ button.link-text {
   font-size: 12px;
 }
 
+.log-entry .note {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .log-entry .err {
   color: var(--danger);
   font-size: 12px;

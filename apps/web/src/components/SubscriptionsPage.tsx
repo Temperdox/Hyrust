@@ -542,14 +542,21 @@ function ActivityLog({
   };
   const entry = ({ r, s }: { r: SubscriptionRun; s: SubscriptionInfo }, withError: boolean) => (
     <li className={"log-entry " + r.status} key={`${r.job_id}-${withError}`}>
-      <span className={"state-dot " + (r.status === "done" ? "done" : r.status === "running" ? "working" : "failed")} />
+      <span className={"state-dot " + (r.status === "done" ? "done" : r.status === "running" ? "working" : r.status === "bandwidth" ? "skipped" : "failed")} />
       <div className="log-main">
         <button className="what" onClick={() => onReveal(s.id, r.query)} title="show this query">
           {label(s, r)}
         </button>
         <span className="meta">
-          {fmtAgo(r.started_ms)} · {r.status === "done" ? `${r.new_files} new` : r.status}
+          {fmtAgo(r.started_ms)} ·{" "}
+          {r.status === "done" ? `${r.new_files} new` : r.status === "bandwidth" ? `${r.new_files} new, then paused to stay within the download limits` : r.status}
         </span>
+        {/* Not a failure: which limit it was, how much is left and when it carries on. */}
+        {!withError && r.status === "bandwidth" && r.error && (
+          <span className="note" title={r.error}>
+            {r.error}
+          </span>
+        )}
         {withError && (r.error ?? errors.get(r.job_id)) && (
           <span className="err" title={r.error ?? errors.get(r.job_id)}>
             {r.error ?? errors.get(r.job_id)}
@@ -758,7 +765,8 @@ function CollectionPanel({
             {s.history.slice(0, 20).map((r) => (
               <li key={r.job_id}>
                 <span className="muted">{new Date(r.started_ms).toLocaleString()}</span> {r.query} · {r.status}
-                {r.status === "done" ? ` · ${r.new_files} new` : ""}{" "}
+                {r.status === "done" || r.status === "bandwidth" ? ` · ${r.new_files} new` : ""}
+                {r.status === "bandwidth" && r.error ? ` · ${r.error}` : ""}{" "}
                 <button className="link small" onClick={() => onOpenRun(r.job_id, `${s.name}: ${r.query}`)}>
                   open
                 </button>{" "}

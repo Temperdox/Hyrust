@@ -372,6 +372,17 @@ impl Library {
         })
     }
 
+    /// Is this query still behind: did its last check that ended stop for
+    /// bandwidth, with posts left to get? The next check then reads on
+    /// past pages it has seen instead of taking them for the end. Checks
+    /// that failed or were cancelled in between do not change the answer.
+    pub fn subscription_behind(&self, id: u64, query_index: u32) -> Result<bool> {
+        let s = self.subscription(id)?;
+        let Some(q) = s.queries.get(query_index as usize) else { return Ok(false) };
+        // history is newest first
+        Ok(s.history.iter().filter(|r| r.query == q.text).find(|r| r.status == "done" || r.status == "bandwidth").is_some_and(|r| r.status == "bandwidth"))
+    }
+
     /// A check that stopped early for bandwidth: what it got so far counts,
     /// and the query tries again once the wait is over (five minutes at
     /// least), without touching the velocity or the death clock.

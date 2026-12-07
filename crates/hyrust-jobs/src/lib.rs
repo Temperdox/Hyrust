@@ -1067,7 +1067,12 @@ impl Runner {
                         ),
                         None => None,
                     };
+                    let behind = match (p.subscription, p.query_index) {
+                        (Some(sid), Some(qi)) => lib.subscription_behind(sid, qi)?,
+                        _ => false,
+                    };
                     Ok(JobContext {
+                        behind,
                         opts,
                         parsed_tag_service,
                         file_limit: p.file_limit,
@@ -1343,7 +1348,8 @@ impl Runner {
                                 .any(|u| seen.contains(u))
                         });
                     }
-                    let caught_up = found > 0 && datas.is_empty();
+                    let all_seen = found > 0 && datas.is_empty();
+                    let caught_up = all_seen && !ctx.behind;
                     let limit = ctx.file_limit as usize;
                     if limit > 0 {
                         datas.truncate(limit.saturating_sub(gallery.queued));
@@ -1369,7 +1375,7 @@ impl Runner {
                             .and_then(|c| set.next_gallery_url(c, &fetch_url, &posts))
                     };
                     let at_limit = limit > 0 && gallery.queued >= limit;
-                    let more = n > 0
+                    let more = (n > 0 || all_seen)
                         && !at_limit
                         && !caught_up
                         && gallery.pages < MAX_GALLERY_PAGES
@@ -1381,6 +1387,8 @@ impl Runner {
                     blocking(move || lib.append_job_items(job, &sources)).await?;
                     let note = if caught_up {
                         format!("gallery page: {found} posts, all seen before; caught up")
+                    } else if all_seen && more {
+                        format!("gallery page: {found} posts, all seen before; reading on to where the last check stopped")
                     } else if n == 0 {
                         "gallery page: no posts".to_string()
                     } else if more {
@@ -1711,6 +1719,10 @@ struct JobContext {
     /// Post urls a subscription has already handled; a page made only of
     /// these ends the walk.
     seen: Option<HashSet<String>>,
+    /// The subscription's last check stopped for bandwidth with posts left:
+    /// a page of seen posts is then not the end, and the walk reads on to
+    /// where it stopped.
+    behind: bool,
 }
 
 #[derive(Default)]
@@ -2511,6 +2523,40 @@ mod tests {
             lib.subscription(sub.id).unwrap().queries[0].last_new_files,
             0
         );
+
+        // A check that stopped for bandwidth left posts behind: the next
+        // one reads on past the pages it has seen instead of stopping.
+        for _ in 0..100 {
+            if lib.subscription(sub.id).unwrap().queries[0].last_status != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!lib.subscription_behind(sub.id, 0).unwrap());
+        lib.subscription_run_deferred(sub.id, 0, second, 0, 600, "short on bandwidth").unwrap();
+        assert!(lib.subscription_behind(sub.id, 0).unwrap());
+        runner.run_subscription_now(sub.id, None).await.unwrap();
+        let mut third = None;
+        for _ in 0..100 {
+            let q = &lib.subscription(sub.id).unwrap().queries[0];
+            if q.last_job_id != Some(second) {
+                third = q.last_job_id;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let third = third.expect("third check queued");
+        let done3 = wait_final(&lib, third).await;
+        let items = lib.job_items(third, 0, 5).unwrap();
+        assert!(items[0].1.note.contains("reading on"), "{}", items[0].1.note);
+        assert!(done3.total > 1, "{done3:?}");
+        for _ in 0..100 {
+            if lib.subscription(sub.id).unwrap().queries[0].last_status != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!lib.subscription_behind(sub.id, 0).unwrap(), "it got to the end: caught up again");
 
         // Deleting the subscription clears its seen set.
         assert!(lib.delete_subscription(sub.id).unwrap());
