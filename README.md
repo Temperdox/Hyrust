@@ -7,6 +7,15 @@ ships robust and experimental features side by side.
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and the
 phased plan.
 
+## Guide
+
+[The Hyrust guide](docs/guide/index.html) walks through every page of the
+app and the booru with numbered screenshots, and ends with a FAQ. It is a
+static page under `docs/`, made for GitHub Pages (Settings → Pages →
+branch `main`, folder `/docs`). `tools/guide/` rebuilds it: `harness.mjs`
+takes the screenshots from a demo library and `build.py` writes the page
+from `content.py`.
+
 ## Screenshots
 
 The management app (`apps/web`): the archive, and a file opened in it.

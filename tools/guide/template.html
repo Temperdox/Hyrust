@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Hyrust guide</title>
+<meta name="description" content="How to use Hyrust: the app, the booru, downloading, sharing, stream mode and more, with pictures of every page.">
+<script>try{var t=localStorage.getItem("hyrust-guide-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<style>
+:root{--bg:#f6f3ef;--card:#fff;--ink:#1d1a24;--soft:#5d5868;--line:#e6e0d8;--a:#d6336c;--a2:#ff7a59;--code:#f1ece6;--tip:#fff4ec;--rail:#1a1722;--rail-ink:#cfc9da;--shadow:0 1px 2px rgba(30,20,40,.06),0 8px 28px rgba(30,20,40,.07)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#12111a;--card:#1b1a26;--ink:#ece9f3;--soft:#a39db3;--line:#2b2939;--code:#262433;--tip:#2a2130;--rail:#0c0b12;--shadow:0 1px 2px rgba(0,0,0,.3),0 8px 28px rgba(0,0,0,.35)}}
+:root[data-theme=dark]{--bg:#12111a;--card:#1b1a26;--ink:#ece9f3;--soft:#a39db3;--line:#2b2939;--code:#262433;--tip:#2a2130;--rail:#0c0b12;--shadow:0 1px 2px rgba(0,0,0,.3),0 8px 28px rgba(0,0,0,.35)}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:20px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 "Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-text-size-adjust:100%}
+a{color:var(--a);text-underline-offset:2px}
+code,kbd{font:.88em ui-monospace,"Cascadia Code",Consolas,Menlo,monospace;background:var(--code);padding:.12em .4em;border-radius:6px;overflow-wrap:anywhere}
+kbd{border:1px solid var(--line);border-bottom-width:2px;white-space:nowrap}
+.grad{background:linear-gradient(135deg,var(--a2),var(--a))}
+.layout{display:grid;grid-template-columns:292px minmax(0,1fr);min-height:100vh}
+nav.side{position:sticky;top:0;height:100vh;overflow:auto;background:var(--rail);color:var(--rail-ink);padding:22px 16px 28px;scrollbar-width:thin}
+.brand{display:flex;align-items:center;gap:10px;color:#fff;font-weight:700;font-size:1.12rem;text-decoration:none;margin:0 6px 16px}
+.brand i{display:grid;place-items:center;width:32px;height:32px;border-radius:10px;font-style:normal;font-weight:800;color:#fff}
+#q{width:100%;padding:9px 14px;border-radius:999px;border:1px solid #34313f;background:#211e2b;color:#fff;font:inherit;font-size:.92rem;outline:none}
+#q:focus{border-color:var(--a2)}
+#q::placeholder{color:#857f95}
+.toc-part{margin:20px 8px 6px;font-size:.72rem;letter-spacing:.09em;text-transform:uppercase;color:#857f95}
+nav.side a:not(.brand){display:block;padding:6px 12px;border-radius:999px;color:var(--rail-ink);text-decoration:none;font-size:.93rem;line-height:1.35}
+nav.side a:not(.brand):hover{background:#262331;color:#fff}
+nav.side a.cur{background:linear-gradient(135deg,var(--a2),var(--a));color:#fff}
+nav.side a[hidden]{display:none}
+#none{margin:14px 10px;font-size:.9rem;color:#857f95}
+main{padding:0 clamp(18px,4vw,56px) 80px;min-width:0}
+.hero{margin:28px 0 8px;padding:clamp(24px,4vw,44px);border-radius:24px;color:#fff;box-shadow:var(--shadow)}
+.hero h1{margin:0 0 8px;font-size:clamp(1.8rem,4vw,2.7rem);line-height:1.15;letter-spacing:-.01em}
+.hero p{margin:0;max-width:62ch;font-size:1.06rem;opacity:.96}
+.hero .pills{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.hero .pills a{color:#fff;text-decoration:none;background:rgba(255,255,255,.2);padding:6px 14px;border-radius:999px;font-size:.92rem}
+.hero .pills a:hover{background:rgba(255,255,255,.32)}
+.top{display:flex;justify-content:flex-end;gap:8px;padding-top:16px}
+.top button,button.link{font:inherit;cursor:pointer}
+.top button{border:1px solid var(--line);background:var(--card);color:var(--ink);padding:6px 14px;border-radius:999px;font-size:.88rem}
+#menu{display:none}
+button.link{border:0;background:none;color:var(--a);padding:0;text-decoration:underline;text-underline-offset:2px}
+.part{margin:56px 0 4px;display:flex;align-items:center;gap:14px;font-size:.78rem;letter-spacing:.11em;text-transform:uppercase;color:var(--soft)}
+.part::after{content:"";flex:1;height:1px;background:var(--line)}
+section{max-width:1120px;padding-top:26px}
+h2{position:relative;margin:0 0 12px;font-size:1.6rem;line-height:1.25;letter-spacing:-.01em;text-wrap:balance}
+h2 .anchor{position:absolute;left:-1.1em;color:var(--line);text-decoration:none;font-weight:400}
+h2:hover .anchor,h2 .anchor:focus{color:var(--a)}
+h4{margin:30px 0 8px;font-size:1.12rem}
+p,ul{max-width:74ch}
+ul{padding-left:1.25em}
+li{margin:.3em 0}
+.tip{max-width:78ch;margin:18px 0;padding:14px 18px;border-radius:14px;background:var(--tip);border:1px solid var(--line)}
+figure{margin:22px 0}
+.fig{background:var(--card);border-radius:18px;box-shadow:var(--shadow);padding:12px}
+.fig.narrow{max-width:760px}
+.fig.narrow.has-steps{max-width:none;display:grid;grid-template-columns:minmax(0,auto) minmax(260px,1fr);column-gap:22px;align-items:start}
+.fig.narrow.has-steps .shot{grid-row:1/3;max-width:560px}
+.shot{border-radius:10px;overflow:hidden;background:#0f0e16;line-height:0}
+img{max-width:100%;height:auto}
+img[data-zoom]{cursor:zoom-in;display:block;margin:0 auto}
+figcaption{padding:10px 8px 2px;color:var(--soft);font-size:.93rem}
+ol.steps{list-style:none;margin:8px 0 4px;padding:0 8px;max-width:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:4px 26px}
+.fig.narrow.has-steps ol.steps{grid-template-columns:1fr}
+ol.steps li{display:grid;grid-template-columns:28px 1fr;gap:10px;align-items:start;margin:0;padding:6px 0}
+ol.steps .n{display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--c);color:#fff;font:700 .86rem/1 "Segoe UI",system-ui,sans-serif;box-shadow:0 0 0 2px var(--card),0 0 0 3px var(--c)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px;margin:20px 0;align-items:start}
+.figs figure{margin:0;background:var(--card);border-radius:16px;box-shadow:var(--shadow);padding:10px}
+.figs img{border-radius:8px}
+dl.keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:6px 26px;margin:18px 0;max-width:900px}
+dl.keys div{display:grid;grid-template-columns:118px 1fr;gap:10px;align-items:baseline;padding:5px 0}
+dl.keys dt,dl.keys dd{margin:0}
+.tbl{overflow-x:auto;margin:16px 0;max-width:900px;background:var(--card);border-radius:16px;box-shadow:var(--shadow);padding:6px 16px}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-size:.76rem;letter-spacing:.08em;text-transform:uppercase;color:var(--soft);font-weight:600}
+th,td{padding:10px 14px 10px 0;vertical-align:top}
+tbody tr:nth-child(odd) td{background:linear-gradient(var(--bg),var(--bg)) padding-box}
+tbody td:first-child{padding-left:10px;border-radius:10px 0 0 10px;font-weight:600;white-space:nowrap}
+tbody td:last-child{border-radius:0 10px 10px 0}
+.faq{max-width:900px;display:grid;gap:10px}
+details{background:var(--card);border-radius:14px;box-shadow:var(--shadow)}
+summary{cursor:pointer;padding:14px 18px;font-weight:600;list-style:none;display:flex;justify-content:space-between;gap:14px}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";color:var(--a);font-weight:700;font-size:1.2rem;line-height:1.2}
+details[open] summary::after{content:"–"}
+details>div{padding:0 18px 16px;max-width:76ch}
+footer{margin-top:64px;padding-top:20px;border-top:1px solid var(--line);color:var(--soft);font-size:.9rem;max-width:900px}
+#zoom{position:fixed;inset:0;z-index:50;background:rgba(8,7,12,.93);display:none;overflow:auto;cursor:zoom-out;padding:20px}
+#zoom.on{display:grid;place-items:center}
+#zoom img{max-width:none;width:auto;height:auto;border-radius:10px;box-shadow:0 20px 80px #000}
+#zoom.fit img{max-width:100%;max-height:calc(100vh - 40px)}
+#zoom-x{position:fixed;top:14px;right:18px;z-index:51;display:none;border:0;border-radius:999px;padding:8px 16px;color:#fff;font:inherit;cursor:pointer}
+#zoom.on+#zoom-x{display:block}
+#up{position:fixed;right:18px;bottom:18px;z-index:20;border:0;color:#fff;border-radius:999px;padding:9px 15px;font:inherit;cursor:pointer;box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:opacity .2s}
+#up.on{opacity:1;pointer-events:auto}
+:focus-visible{outline:2px solid var(--a2);outline-offset:2px}
+@media (max-width:900px){
+  .layout{display:block}
+  nav.side{position:fixed;z-index:30;width:min(300px,86vw);transform:translateX(-102%);transition:transform .2s}
+  nav.side.open{transform:none;box-shadow:0 0 0 100vmax rgba(0,0,0,.45)}
+  #menu{display:inline-block}
+  .top{justify-content:space-between}
+  h2 .anchor{display:none}
+  .fig.narrow.has-steps{display:block}
+  ol.steps{grid-template-columns:1fr}
+  dl.keys div{grid-template-columns:96px 1fr}
+}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+@media print{nav.side,.top,#up{display:none}.layout{display:block}details>div{display:block}}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="side" id="side" aria-label="Contents">
+  <a class="brand" href="#top"><i class="grad">H</i>Hyrust guide</a>
+  <input id="q" type="search" placeholder="Filter the contents" aria-label="Filter the contents">
+  <div id="toc"><!--TOC--></div>
+  <div id="none" hidden>Nothing in the guide matches.</div>
+</nav>
+<main id="top">
+  <div class="top"><button id="menu" type="button" aria-controls="side" aria-expanded="false">Contents</button><button id="theme" type="button">Dark</button></div>
+  <header class="hero grad">
+    <h1>The Hyrust guide</h1>
+    <p>Every page of the app and the booru, with what each part does. Numbers in the text match the numbered marks on the pictures. Click any picture to see it full size.</p>
+    <div class="pills"><a href="#install">Install</a><a href="#search">Search</a><a href="#subs">Subscriptions</a><a href="#accounts">Accounts and roles</a><a href="#stream">Stream mode</a><a href="#network">Proxies</a><a href="#faq">FAQ</a></div>
+  </header>
+  <!--BODY-->
+  <footer>
+    <p>The pictures shown in the screenshots are safe-rated posts from <a href="https://e926.net">e926</a>, used to demonstrate the software; each belongs to its artist, named in its creator tag. The accounts, access keys, routes and cookies are made up.</p>
+    <p><a data-repo="">Hyrust on GitHub</a></p>
+  </footer>
+</main>
+</div>
+<div id="zoom" role="dialog" aria-label="Picture, full size"><img alt=""></div>
+<button id="zoom-x" class="grad" type="button">Close</button>
+<button id="up" class="grad" type="button" aria-label="Back to the top">↑ Top</button>
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s), $$ = (s) => [...document.querySelectorAll(s)];
+  const root = document.documentElement;
+  // light and dark
+  const dark = () => root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme:dark)").matches;
+  const label = () => { $("#theme").textContent = dark() ? "Light" : "Dark"; };
+  $("#theme").onclick = () => { root.dataset.theme = dark() ? "light" : "dark"; try { localStorage.setItem("hyrust-guide-theme", root.dataset.theme); } catch (e) {} label(); };
+  label();
+  // the contents: which section is on screen
+  const links = $$("#toc a"), by = new Map(links.map((a) => [a.hash.slice(1), a]));
+  const secs = $$("main section");
+  const spy = () => {
+    let cur = secs[0];
+    for (const s of secs) if (s.getBoundingClientRect().top < 140) cur = s;
+    links.forEach((a) => a.classList.toggle("cur", a === by.get(cur.id)));
+    const a = by.get(cur.id), side = $("#side");
+    if (a && !side.matches(":hover")) { const r = a.getBoundingClientRect(), b = side.getBoundingClientRect(); if (r.top < b.top + 60 || r.bottom > b.bottom - 20) side.scrollTop += r.top - b.top - b.height / 2; }
+    $("#up").classList.toggle("on", scrollY > 900);
+  };
+  let tick = 0; addEventListener("scroll", () => { if (!tick) tick = requestAnimationFrame(() => { tick = 0; spy(); }); }, { passive: true });
+  spy();
+  $("#up").onclick = () => scrollTo({ top: 0 });
+  // the filter: sections whose words match stay, in the contents and on the page
+  const text = new Map(secs.map((s) => [s.id, s.textContent.toLowerCase()]));
+  $("#q").oninput = (e) => {
+    const words = e.target.value.toLowerCase().split(/\s+/).filter(Boolean); let any = false;
+    for (const s of secs) { const ok = words.every((w) => text.get(s.id).includes(w)); s.hidden = !ok; const a = by.get(s.id); if (a) a.hidden = !ok; any = any || ok; }
+    $$(".toc-part").forEach((p) => { let n = p.nextElementSibling, show = false; while (n && n.tagName === "A") { show = show || !n.hidden; n = n.nextElementSibling; } p.hidden = !show; });
+    $$("main .part").forEach((p) => { let n = p.nextElementSibling, show = false; while (n && n.tagName === "SECTION") { show = show || !n.hidden; n = n.nextElementSibling; } p.hidden = !show; });
+    $("#none").hidden = any; spy();
+  };
+  // the contents on a small screen
+  const side = $("#side"), menu = $("#menu");
+  const shut = () => { side.classList.remove("open"); menu.setAttribute("aria-expanded", "false"); };
+  menu.onclick = (e) => { e.stopPropagation(); const open = side.classList.toggle("open"); menu.setAttribute("aria-expanded", open); };
+  side.addEventListener("click", (e) => { if (e.target.closest("a")) shut(); });
+  document.addEventListener("click", (e) => { if (!side.contains(e.target)) shut(); });
+  // pictures at full size: first fitted to the window, a click on the picture for its real size
+  const zoom = $("#zoom"), big = zoom.querySelector("img"); let from = null;
+  const close = () => { zoom.classList.remove("on"); document.body.style.overflow = ""; if (from) from.focus({ preventScroll: true }); };
+  for (const i of $$("img[data-zoom]")) {
+    i.tabIndex = 0; i.setAttribute("role", "button");
+    const open = () => { from = i; big.src = i.currentSrc || i.src; big.alt = i.alt; zoom.classList.add("on", "fit"); document.body.style.overflow = "hidden"; $("#zoom-x").focus(); };
+    i.onclick = open; i.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } };
+  }
+  big.onclick = (e) => { e.stopPropagation(); if (zoom.classList.contains("fit") && big.naturalWidth > big.clientWidth + 4) zoom.classList.remove("fit"); else close(); };
+  zoom.onclick = close; $("#zoom-x").onclick = close;
+  addEventListener("keydown", (e) => { if (e.key === "Escape") { if (zoom.classList.contains("on")) close(); else shut(); } if (e.key === "/" && document.activeElement.tagName !== "INPUT") { e.preventDefault(); if (innerWidth <= 900) side.classList.add("open"); $("#q").focus(); } });
+  // links to the repository this guide is published from (GitHub Pages: <owner>.github.io/<repo>/)
+  const owner = (location.hostname.match(/^([^.]+)\.github\.io$/) || [])[1], repo = location.pathname.split("/")[1];
+  for (const a of $$("a[data-repo]")) if (owner && repo) a.href = "https://github.com/" + owner + "/" + repo + a.dataset.repo;
+  // the FAQ
+  const all = $("#faq-all"); if (all) all.onclick = () => { const open = all.textContent === "open all"; $$(".faq details").forEach((d) => (d.open = open)); all.textContent = open ? "close all" : "open all"; };
+  // a link straight to a question's section opens nothing by itself; a hash to a hidden section clears the filter
+  addEventListener("hashchange", () => { const s = document.getElementById(location.hash.slice(1)); if (s && s.hidden) { $("#q").value = ""; $("#q").oninput({ target: $("#q") }); s.scrollIntoView(); } });
+})();
+</script>
+</body>
+</html>

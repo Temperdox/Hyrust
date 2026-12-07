@@ -5,3 +5,4 @@
 *.redb
 *.log
 /extension/dist
+__pycache__/
