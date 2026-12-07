@@ -3,6 +3,7 @@ import { useClient } from "../api/context";
 import { intervalMs, MIN_INTERVAL_MS, setBackdrop, useBackdrop, type BackdropUnit } from "../state/backdrop";
 import { useBlurred, useHidden } from "../state/streamMode";
 import Segmented from "./Segmented";
+import Slider from "./Slider";
 
 /// `loading`: asked for, not yet drawn. `on`: showing. `off`: fading out.
 /// `gone`: taken away at once, because stream mode says it must not show.
@@ -123,7 +124,7 @@ export default function Backdrop() {
 
   if (layers.length === 0) return null;
   return (
-    <div className="backdrop" aria-hidden="true">
+    <div className="backdrop" aria-hidden="true" style={{ "--backdrop-veil": `${100 - settings.strength}%` } as React.CSSProperties}>
       {layers.map((l) => (
         <img
           key={l.key}
@@ -190,6 +191,12 @@ export function BackdropCard() {
         />
         <Segmented value={s.unit} options={UNITS} onChange={(unit) => setBackdrop({ unit })} label="unit" />
       </div>
+      <label className="inline">
+        picture strength
+        <Slider label="picture strength" min={0} max={100} step={1} value={s.strength} onChange={(v) => setBackdrop({ strength: v })} />
+        <span className="muted">{s.strength}%</span>
+      </label>
+      <p className="muted small-note">Lower fades the pictures into the theme's background (darker in a dark theme, paler in a light one); higher shows more of them.</p>
       {tooFast && <p className="muted small-note">Five seconds is the shortest: each change downloads a whole picture.</p>}
     </section>
   );

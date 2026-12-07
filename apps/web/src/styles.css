@@ -5646,7 +5646,8 @@ button.folder.wanted .folder-name {
   content: "";
   position: absolute;
   inset: 0;
-  background: color-mix(in srgb, var(--canvas) 62%, transparent);
+  background: color-mix(in srgb, var(--canvas) var(--backdrop-veil, 62%), transparent);
+  transition: background 0.2s linear;
 }
 
 .backdrop-every {
