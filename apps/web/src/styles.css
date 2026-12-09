@@ -397,6 +397,16 @@ body,
   box-shadow: var(--shadow);
 }
 
+/* the gap spaces the title, not a browser's own margins */
+.connect form h1 {
+  margin: 0;
+}
+
+/* a button is a flex row: stretched by the grid, its words go in the middle */
+.connect form button {
+  justify-content: center;
+}
+
 /* app frame: rail + main */
 
 .app {

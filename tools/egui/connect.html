@@ -1,0 +1,74 @@
+<!doctype html>
+<!-- The two connection pages' cards, each put where the egui app drew its
+     own (crates/hyrust-app/src/shell.rs), to compare picture against
+     picture: ?view=hyrust is the web app's Connect form with its real
+     style sheet; ?view=booru is the box of apps/booru/login.html, whose
+     style sheet is read out of that page when this one opens (so open it
+     with a browser started with --allow-file-access-from-files).
+     ?x=&y=&w= place the card; ?mode=account shows the account form;
+     ?theme= picks the booru's theme. The app's box has one field more
+     than login.html's: the server's address. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style id="own">
+  #card { position: absolute; margin: 0; }
+</style>
+</head>
+<body>
+<script>
+  const q = new URLSearchParams(location.search);
+  const place = e => { e.id = "card"; e.style.left = (q.get("x") || 24) + "px"; e.style.top = (q.get("y") || 24) + "px"; e.style.width = (q.get("w") || 440) + "px"; document.body.append(e); };
+  if (q.get("view") === "booru") {
+    // the booru's themes as its own page has them (apps/booru/index.html)
+    const THEMES = {
+      terminal:['#0a0e17','#0d1420','#26314a','#1a2334','#c6d2e2','#738095','#313c52','#4de1c1','#57e389','#e8cf5b','#f0685a'],
+      neon:['#0b0714','#120a1f','#34204a','#1c1230','#f0e9ff','#8575a3','#3a2a52','#33e6ff','#5dffa0','#c04dff','#ff3d9a'],
+      gruvbox:['#282828','#1d2021','#504945','#3c3836','#ebdbb2','#9d8e7b','#3c3836','#8ec07c','#b8bb26','#fabd2f','#f95b43'],
+    };
+    const t = THEMES[q.get("theme") || "terminal"];
+    fetch("../../apps/booru/login.html").then(r => r.text()).then(page => {
+      const sheet = document.createElement("style");
+      sheet.textContent = page.slice(page.indexOf("<style>") + 7, page.indexOf("</style>")).replace(/transition:[^;}]*/g, "transition:none")
+        + "body{display:block;padding:0}";
+      document.head.insertBefore(sheet, document.getElementById("own"));
+      ['--bg','--bg2','--box','--box-soft','--fg','--dim','--faint','--accent','--g1','--g2','--g3'].forEach((v, i) => document.documentElement.style.setProperty(v, t[i]));
+      const box = document.createElement("div");
+      box.className = "box";
+      box.innerHTML = `<h1>booru<b>&middot;</b></h1>
+        <form onsubmit="return false">
+          <input placeholder="server (http://nas:8872)">
+          <input placeholder="name">
+          <input type="password" placeholder="password">
+          <button class="go" disabled>sign in</button>
+        </form>
+        <div class="or">or</div>
+        <a class="alt">browse as a guest</a>`;
+      place(box);
+    });
+  } else {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = "../../apps/web/src/styles.css";
+    document.head.insertBefore(link, document.getElementById("own"));
+    if (!q.has("light")) document.documentElement.dataset.mode = "dark";
+    const account = q.get("mode") === "account";
+    const wrap = document.createElement("div");
+    wrap.className = "connect";
+    wrap.style.display = "block";
+    wrap.innerHTML = `<form onsubmit="return false">
+        <h1>Hyrust</h1>
+        <div class="connect-modes"><button type="button" class="${account ? "active" : ""}">account</button><button type="button" class="${account ? "" : "active"}">access key</button></div>
+        <label>Server<input placeholder="http://nas:8787"></label>
+        ${account ? `<label>Name<input></label><label>Password<input type="password"></label>`
+                  : `<label>Access key<input type="password" placeholder="leave empty if the daemon runs with --no-auth"></label>`}
+        <button type="submit" ${account ? "disabled" : ""}>${account ? "Sign in" : "Connect"}</button>
+      </form>`;
+    document.body.append(wrap);
+    place(wrap.querySelector("form"));
+    document.body.append(wrap);
+    wrap.append(document.getElementById("card"));
+  }
+</script>
+</body>
+</html>

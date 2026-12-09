@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::Response;
 use hyrust_core::{Permission, Role};
+use hyrust_library::visibility::View;
 
 use crate::{ApiError, SharedState};
 
@@ -15,10 +16,20 @@ pub const HEADER: &str = "hyrust-access-key";
 pub struct Caller {
     pub name: String,
     pub permissions: Vec<Permission>,
-    /// Which content rules apply (see `hyrust_library::visibility`).
+    /// Their standing: an account's role, a guest, or a bot (a key of
+    /// its own).
     pub role: Role,
+    /// What they may see: whose content rules apply, and tags of their
+    /// own that are hidden too (see `hyrust_library::visibility`). An
+    /// account's follows its role; a key's is set on the key.
+    pub view: View,
+    /// The booru pages a role of the library's own making lets them
+    /// open, in place of what their rank may (`hyrust_library::roles`).
+    pub pages: Option<Vec<String>>,
     /// The first eight hex characters of the key, for rules naming keys.
     pub key_prefix: Option<String>,
+    /// The first sixteen, which tie a key to an account (`key_accounts`).
+    pub key_tag: Option<String>,
     /// What the client called itself in `Hyrust-Client` (`hyrust-mcp/0.1.0`).
     pub client: Option<String>,
     /// The signed-in account, for callers with a session.
@@ -35,7 +46,10 @@ impl Caller {
             permissions: Permission::ALL.to_vec(),
             // The library's own machine with auth off: as the owner.
             role: Role::Owner,
+            view: View::of(Role::Owner),
+            pages: None,
             key_prefix: None,
+            key_tag: None,
             client: None,
             user_id: None,
             local: true,
@@ -48,7 +62,10 @@ impl Caller {
             name: "guest".into(),
             permissions: hyrust_library::accounts::role_permissions(Role::Guest),
             role: Role::Guest,
+            view: View::of(Role::Guest),
+            pages: None,
             key_prefix: None,
+            key_tag: None,
             client: None,
             user_id: None,
             local: false,
@@ -60,7 +77,10 @@ impl Caller {
             name: u.name,
             permissions: u.permissions,
             role: u.role,
+            view: u.sees.as_ref().map_or(View::of(u.role), View::from_sees),
+            pages: u.pages,
             key_prefix: None,
+            key_tag: None,
             client: None,
             user_id: Some(u.id),
             local: false,
@@ -78,19 +98,47 @@ impl Caller {
             name: "anonymous".into(),
             permissions: Vec::new(),
             role: Role::Guest,
+            view: View::of(Role::Guest),
+            pages: None,
             key_prefix: None,
+            key_tag: None,
             client: None,
             user_id: None,
             local: false,
         }
     }
 
-    pub fn from_record(key: &str, r: hyrust_core::AccessKeyRecord) -> Self {
+    /// A key's caller: the account it belongs to, if it belongs to one
+    /// (its name, role and id, with what both may do), else the key itself.
+    pub fn from_key(key: &str, h: hyrust_library::key_accounts::KeyHolder) -> Self {
+        let mut c = Self::from_record(key, h.record, h.hide);
+        if h.keeper {
+            // no owner yet: the key that sees everything keeps the library
+            c.role = Role::Admin;
+        }
+        if let Some(role) = h.staff {
+            // from before keys were bots: it stands as it did
+            c.role = role;
+        }
+        if let Some(u) = h.account {
+            c.view = u.sees.as_ref().map_or(View::of(u.role), View::from_sees);
+            (c.name, c.role, c.permissions, c.user_id, c.pages) = (u.name, u.role, u.permissions, Some(u.id), u.pages);
+        }
+        c
+    }
+
+    /// A key of its own: a bot. What it may do is its permissions; what
+    /// it may see is the level kept in its record (where a role used to
+    /// be) and `hide`, the tags of its own.
+    pub fn from_record(key: &str, r: hyrust_core::AccessKeyRecord, hide: Vec<String>) -> Self {
         Self {
             name: r.name,
             permissions: r.permissions,
-            role: r.role,
+            role: Role::Bot,
+            view: View { level: r.role, hide },
+            pages: None,
             key_prefix: Some(key.trim().to_ascii_lowercase().chars().take(8).collect()),
+            key_tag: Some(key.trim().to_ascii_lowercase().chars().take(16).collect()),
             client: None,
             user_id: None,
             local: false,
@@ -194,7 +242,9 @@ pub async fn authenticate(
     next: Next,
 ) -> Result<Response, ApiError> {
     let path = req.uri().path().to_string();
-    let open = path.ends_with("/version") || crate::accounts::is_open(&path);
+    // `/ports` as the management API's layer sees it (inside `/api/v1`),
+    // the full path as the booru's does
+    let open = path.ends_with("/version") || path == "/ports" || path.ends_with("/api/v1/ports") || crate::accounts::is_open(&path);
     // Guests may browse the booru, never the rest of the API.
     let booru = path.contains("/hybooru/");
     let peer = req.extensions().get::<axum::extract::ConnectInfo<crate::tls::PeerAddr>>().map(|c| c.0.0);
@@ -222,12 +272,12 @@ pub async fn authenticate(
     } else if let Some(key) = key_from(&req) {
         let lib = std::sync::Arc::clone(&state.library);
         let presented = key.clone();
-        let record = tokio::task::spawn_blocking(move || lib.verify_access_key(&presented))
+        let record = tokio::task::spawn_blocking(move || lib.key_holder(&presented))
             .await
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
         match record {
             Some(r) => {
-                let c = Caller::from_record(&key, r);
+                let c = Caller::from_key(&key, r);
                 if let Some(p) = &c.key_prefix {
                     state.metrics.saw_key(p);
                 }
@@ -263,6 +313,10 @@ pub async fn authenticate(
         caller.permissions.clear();
     }
     caller.client = req.headers().get("hyrust-client").and_then(|v| v.to_str().ok()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if booru {
+        crate::access::gate(&state, &caller, &path).await?;
+    }
+    crate::presence::seen(&state, &caller);
     req.extensions_mut().insert(caller);
     Ok(next.run(req).await)
 }

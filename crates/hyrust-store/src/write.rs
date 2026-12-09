@@ -138,6 +138,12 @@ impl WriteTxn {
         Ok(true)
     }
 
+    /// Keep a file's colour signature (`hyrust_core::colour`).
+    pub fn set_colour(&mut self, id: FileId, sig: &[u8]) -> Result<()> {
+        self.txn.open_table(tables::COLOURS)?.insert(id.raw(), sig)?;
+        Ok(())
+    }
+
     pub fn set_phashes(&mut self, id: FileId, phashes: &[Phash]) -> Result<()> {
         let mut t = self.txn.open_table(tables::PHASHES)?;
         if phashes.is_empty() {
@@ -632,6 +638,14 @@ impl WriteTxn {
         rec.role = role;
         t.insert(key, encode(&rec)?.as_slice())?;
         Ok(true)
+    }
+
+    /// Write a key's record as it is (a key regenerated, its permissions
+    /// changed).
+    pub fn put_access_key(&mut self, key: &[u8; 32], rec: &AccessKeyRecord) -> Result<()> {
+        let mut t = self.txn.open_table(tables::ACCESS_KEYS)?;
+        t.insert(key, encode(rec)?.as_slice())?;
+        Ok(())
     }
 
     pub fn revoke_access_key(&mut self, key: &[u8; 32]) -> Result<bool> {

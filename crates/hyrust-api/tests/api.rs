@@ -104,6 +104,10 @@ async fn version_is_open_and_everything_else_needs_a_key() {
     let (status, json, _) = call(&fx, "GET", "/api/v1/version", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["api_version"], 1);
+    // where the listeners are, so an app finds them by a bare name
+    let (status, json, _) = call(&fx, "GET", "/api/v1/ports", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["api_version"], 1);
     let (status, _, _) = call(&fx, "GET", "/api/v1/stats", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _, _) = call(&fx, "GET", "/api/v1/stats", Some("deadbeef"), None).await;
@@ -1767,8 +1771,126 @@ async fn content_rules_hide_files_from_users() {
     assert!(!all_ids(&v).contains(&1), "{v}");
     let (_, v, _) = call(&fx, "POST", "/api/v1/search", Some(&user_key), Some(serde_json::json!({ "terms": [], "ids_only": true }))).await;
     assert!(all_ids(&v).contains(&1), "{v}");
+    // a key of its own is a bot, whatever it may see
     let (_, v, _) = call(&fx, "GET", "/api/v1/verify", Some(&mod_key), None).await;
-    assert_eq!(v["role"], "moderator");
+    assert_eq!((v["role"].clone(), v["sees"]["level"].clone()), (serde_json::json!("bot"), serde_json::json!("staff")));
+}
+
+/// A key of its own has no role: it is a bot, never staff once the library
+/// has an owner, and sees what it is set to see. Roles of the library's
+/// own making are made, given to accounts and listed.
+#[tokio::test]
+async fn keys_are_bots_and_roles_are_made_and_given() {
+    use serde_json::json;
+    let fx = fixture(false);
+    let first = fx.key.clone();
+    let all_ids = |v: &serde_json::Value| v["ids"].as_array().unwrap().iter().map(|i| i.as_u64().unwrap()).collect::<Vec<_>>();
+    // no owner yet: the key that sees everything keeps the library
+    assert_eq!(call(&fx, "GET", "/api/v1/users", Some(&first), None).await.0, StatusCode::OK);
+    let (s, v, _) = call(&fx, "POST", "/api/v1/auth/claim-owner", Some(&first), Some(json!({"name": "boss", "password": "correct horse"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // a key that may do everything and see everything, but for one tag
+    let (s, made, _) = call(&fx, "POST", "/api/v1/access-keys", Some(&first), Some(json!({"name": "tagger", "permissions": ["all"], "sees": {"level": "everything", "hide": ["Species:Cat"]}}))).await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let tagger = made["access_key"].as_str().unwrap().to_string();
+    let (_, v, _) = call(&fx, "GET", "/api/v1/verify", Some(&tagger), None).await;
+    assert_eq!((v["role"].clone(), v["sees"].clone()), (json!("bot"), json!({"level": "everything", "hide": ["species:cat"]})));
+    // never staff: no accounts, no roles, no invite keys
+    for (method, path) in [("GET", "/api/v1/users"), ("GET", "/api/v1/roles"), ("POST", "/api/v1/invite-keys")] {
+        assert_eq!(call(&fx, method, path, Some(&tagger), Some(json!({"name": "eve"}))).await.0, StatusCode::FORBIDDEN, "{method} {path}");
+    }
+    let (_, v, _) = call(&fx, "POST", "/api/v1/search", Some(&tagger), Some(json!({ "terms": [], "ids_only": true }))).await;
+    assert!(all_ids(&v).contains(&2) && !all_ids(&v).contains(&1), "{v}");
+    // the list says what it sees; changing that shows the file
+    let prefix: String = tagger.chars().take(8).collect();
+    let (_, keys, _) = call(&fx, "GET", "/api/v1/access-keys", Some(&first), None).await;
+    let listed = keys.as_array().unwrap().iter().find(|k| k["name"] == "tagger").unwrap().clone();
+    assert_eq!(listed["sees"], json!({"level": "everything", "hide": ["species:cat"]}));
+    let (s, v, _) = call(&fx, "PUT", &format!("/api/v1/access-keys/{prefix}/sees"), Some(&first), Some(json!({"sees": {"level": "users", "hide": []}}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v, _) = call(&fx, "POST", "/api/v1/search", Some(&tagger), Some(json!({ "terms": [], "ids_only": true }))).await;
+    assert!(all_ids(&v).contains(&1), "{v}");
+    let (_, v, _) = call(&fx, "GET", "/api/v1/verify", Some(&tagger), None).await;
+    assert_eq!(v["sees"], json!({"level": "users", "hide": []}));
+
+    // a role of the library's own: at a user's rank, may tag, sees less
+    let (s, role, _) = call(&fx, "POST", "/api/v1/roles", Some(&first), Some(json!({"name": "helper", "base": "user", "permissions": ["search_for_and_fetch_files", "edit_file_tags"], "pages": ["posts"], "sees": {"level": "users", "hide": ["species:cat"]}}))).await;
+    assert_eq!(s, StatusCode::OK, "{role}");
+    let rid = role["id"].as_u64().unwrap();
+    let (s, ann, _) = call(&fx, "POST", "/api/v1/users", Some(&first), Some(json!({"name": "ann", "password": "correct horse", "role": "moderator"}))).await;
+    assert_eq!(s, StatusCode::OK, "{ann}");
+    let (s, given, _) = call(&fx, "PUT", &format!("/api/v1/users/{}/custom-role", ann["id"]), Some(&first), Some(json!({"role": rid}))).await;
+    assert_eq!((s, given["role"].clone(), given["custom_role"].clone()), (StatusCode::OK, json!("user"), json!(rid)), "{given}");
+    let (_, roles, _) = call(&fx, "GET", "/api/v1/roles", Some(&first), None).await;
+    assert_eq!((roles["roles"][0]["name"].clone(), roles["may_edit"].clone()), (json!("helper"), json!(true)), "{roles}");
+    // signed in, ann may tag and does not see what the role hides
+    let (s, session, _) = call(&fx, "POST", "/api/v1/auth/login", None, Some(json!({"name": "ann", "password": "correct horse"}))).await;
+    assert_eq!(s, StatusCode::OK, "{session}");
+    let token = session["token"].as_str().unwrap().to_string();
+    let (_, v, _) = call(&fx, "GET", "/api/v1/verify", Some(&token), None).await;
+    assert_eq!(v["role"], "user");
+    assert!(v["permissions"].as_array().unwrap().contains(&json!("edit_file_tags")), "{v}");
+    let (_, v, _) = call(&fx, "POST", "/api/v1/search", Some(&token), Some(json!({ "terms": [], "ids_only": true }))).await;
+    assert!(all_ids(&v).contains(&2) && !all_ids(&v).contains(&1), "{v}");
+    // taken away: a plain user again
+    let (s, v, _) = call(&fx, "PUT", &format!("/api/v1/users/{}/custom-role", ann["id"]), Some(&first), Some(json!({"role": null}))).await;
+    assert_eq!((s, v["custom_role"].clone()), (StatusCode::OK, serde_json::Value::Null), "{v}");
+    let (_, v, _) = call(&fx, "POST", "/api/v1/search", Some(&token), Some(json!({ "terms": [], "ids_only": true }))).await;
+    assert!(all_ids(&v).contains(&1), "{v}");
+}
+
+/// Keys can be copied again, regenerated and given new permissions; the
+/// owner's key only by the owner, and keys handed out only by admins.
+#[tokio::test]
+async fn keys_are_copied_regenerated_and_changed() {
+    use serde_json::json;
+    let fx = fixture(false);
+    let first = fx.key.clone();
+    let (s, v, _) = call(&fx, "POST", "/api/v1/auth/claim-owner", Some(&first), Some(json!({"name": "boss", "password": "correct horse"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, made, _) = call(&fx, "POST", "/api/v1/access-keys", Some(&first), Some(json!({"name": "tagger", "permissions": ["search_for_and_fetch_files"], "sees": {"level": "users", "hide": ["secret"]}}))).await;
+    let tagger = made["access_key"].as_str().unwrap().to_string();
+    let p: String = tagger.chars().take(8).collect();
+    // copied again: the same key
+    let (s, v, _) = call(&fx, "GET", &format!("/api/v1/access-keys/{p}/reveal"), Some(&first), None).await;
+    assert_eq!((s, v["access_key"].as_str()), (StatusCode::OK, Some(tagger.as_str())));
+    // new permissions
+    let (s, v, _) = call(&fx, "PUT", &format!("/api/v1/access-keys/{p}/permissions"), Some(&first), Some(json!({"permissions": ["search_for_and_fetch_files", "edit_file_tags"]}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v, _) = call(&fx, "GET", "/api/v1/verify", Some(&tagger), None).await;
+    assert!(v["permissions"].as_array().unwrap().contains(&json!("edit_file_tags")), "{v}");
+    // a rule naming the key, then regenerated: the old key is dead, the new one keeps all of it
+    let (s, _, _) = call(&fx, "PUT", "/api/v1/content-rules", Some(&first), Some(json!({ "rules": [{ "id": 0, "name": "not for it", "tags": ["species:cat"], "scope": { "kind": "keys", "prefixes": [p] } }] }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, v, _) = call(&fx, "POST", &format!("/api/v1/access-keys/{p}/regenerate"), Some(&first), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let renewed = v["access_key"].as_str().unwrap().to_string();
+    assert_ne!(renewed, tagger);
+    assert_eq!(call(&fx, "GET", "/api/v1/verify", Some(&tagger), None).await.0, StatusCode::UNAUTHORIZED);
+    let (_, v, _) = call(&fx, "GET", "/api/v1/verify", Some(&renewed), None).await;
+    assert_eq!((v["name"].clone(), v["sees"].clone()), (json!("tagger"), json!({"level": "users", "hide": ["secret"]})), "{v}");
+    assert!(v["permissions"].as_array().unwrap().contains(&json!("edit_file_tags")), "{v}");
+    let (_, rules, _) = call(&fx, "GET", "/api/v1/content-rules", Some(&first), None).await;
+    assert_eq!(rules["rules"][0]["scope"]["prefixes"][0].as_str(), Some(&renewed[..8]), "{rules}");
+
+    // a bot that may manage the library still cannot copy keys or touch the owner's
+    let (_, made, _) = call(&fx, "POST", "/api/v1/access-keys", Some(&first), Some(json!({"name": "curator", "permissions": ["all"], "sees": {"level": "everything", "hide": []}}))).await;
+    let bot = made["access_key"].as_str().unwrap().to_string();
+    let owner_p: String = first.chars().take(8).collect();
+    let rp: String = renewed.chars().take(8).collect();
+    assert_eq!(call(&fx, "GET", &format!("/api/v1/access-keys/{rp}/reveal"), Some(&bot), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&fx, "POST", &format!("/api/v1/access-keys/{rp}/regenerate"), Some(&bot), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&fx, "DELETE", &format!("/api/v1/access-keys/{owner_p}"), Some(&bot), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&fx, "PUT", &format!("/api/v1/access-keys/{owner_p}/permissions"), Some(&bot), Some(json!({"permissions": []}))).await.0, StatusCode::FORBIDDEN);
+    // an admin copies a bot's key, but never the owner's
+    let (s, v, _) = call(&fx, "POST", "/api/v1/users", Some(&first), Some(json!({"name": "ann", "password": "correct horse", "role": "admin"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, session, _) = call(&fx, "POST", "/api/v1/auth/login", None, Some(json!({"name": "ann", "password": "correct horse"}))).await;
+    let ann = session["token"].as_str().unwrap().to_string();
+    assert_eq!(call(&fx, "GET", &format!("/api/v1/access-keys/{rp}/reveal"), Some(&ann), None).await.0, StatusCode::OK);
+    assert_eq!(call(&fx, "GET", &format!("/api/v1/access-keys/{owner_p}/reveal"), Some(&ann), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&fx, "POST", &format!("/api/v1/access-keys/{owner_p}/regenerate"), Some(&ann), None).await.0, StatusCode::FORBIDDEN);
 }
 
 /// A tag a rule hides is not suggested even when the library still knows
@@ -2963,4 +3085,120 @@ async fn kicks_and_bans_keep_accounts_and_addresses_out() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn accounts_see_who_is_here_and_write_to_each_other() {
+    use serde_json::{Value, json};
+    let fx = fixture(false);
+    let lib = &fx.state.library;
+    let owner = owner_actor();
+    let ann = lib.create_user(&owner, "ann", "password1", hyrust_core::Role::User).unwrap().id;
+    let bob = lib.create_user(&owner, "bob", "password1", hyrust_core::Role::User).unwrap().id;
+    lib.sign_up("newbie", "password1", None).unwrap();
+    async fn sign_in(fx: &Fixture, name: &str) -> [(&'static str, String); 1] {
+        let (status, h, _) = booru_call(fx, "POST", "/auth/login", &[], Some(json!({"name": name, "password": "password1"}))).await;
+        assert_eq!(status, StatusCode::OK);
+        [("cookie", h.get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string())]
+    }
+    async fn go(fx: &Fixture, method: &str, path: &str, who: &[(&str, String)], body: Option<Value>) -> (StatusCode, Value) {
+        let (status, _, bytes) = booru_call(fx, method, path, who, body).await;
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+    let (as_ann, as_bob, newbie) = (sign_in(&fx, "ann").await, sign_in(&fx, "bob").await, sign_in(&fx, "newbie").await);
+    let guest: [(&str, String); 0] = [];
+    let find = |list: &Value, id: u32| list.as_array().unwrap().iter().find(|p| p["user_id"] == id).cloned().unwrap();
+
+    // Experiments start at moderator: a user is refused, by the server too
+    assert_eq!(go(&fx, "GET", "/api/presence", &as_ann, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(go(&fx, "GET", "/api/messages", &as_ann, None).await.0, StatusCode::FORBIDDEN);
+    // opened to everyone, the routes' own rules are left to say no
+    let mut rules = lib.access_rules().unwrap();
+    rules.pages.iter_mut().find(|p| p.page == "experiments").unwrap().role = hyrust_core::Role::Guest;
+    lib.set_access_rules(&owner, rules.clone()).unwrap();
+
+    // presence: accounts let in only; asking is being seen
+    assert_eq!(go(&fx, "GET", "/api/presence", &guest, None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(go(&fx, "GET", "/api/presence", &newbie, None).await.0, StatusCode::FORBIDDEN);
+    let (status, list) = go(&fx, "GET", "/api/presence", &as_ann, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(find(&list, ann)["status"], "online");
+    assert_eq!(find(&list, ann)["choice"], "auto", "one's own choice is told to oneself");
+    assert_eq!(find(&list, bob)["status"], "offline", "bob has only signed in");
+    assert!(find(&list, bob).get("choice").is_none());
+    go(&fx, "GET", "/api/me", &as_bob, None).await;
+    assert_eq!(find(&go(&fx, "GET", "/api/presence", &as_ann, None).await.1, bob)["status"], "online");
+
+    // busy with a note; invisible is offline to others, with no last seen
+    let (status, me) = go(&fx, "PUT", "/api/me/presence", &as_bob, Some(json!({"choice": "busy", "note": "drawing"}))).await;
+    assert_eq!((status, me["status"].clone(), me["note"].clone()), (StatusCode::OK, json!("busy"), json!("drawing")));
+    assert_eq!(go(&fx, "PUT", "/api/me/presence", &as_bob, Some(json!({"note": "x".repeat(81)}))).await.0, StatusCode::BAD_REQUEST);
+    go(&fx, "PUT", "/api/me/presence", &as_bob, Some(json!({"choice": "invisible"}))).await;
+    let seen_by_ann = find(&go(&fx, "GET", "/api/presence", &as_ann, None).await.1, bob);
+    assert_eq!((seen_by_ann["status"].clone(), seen_by_ann["last_seen_ms"].clone()), (json!("offline"), Value::Null));
+    let own = find(&go(&fx, "GET", "/api/presence", &as_bob, None).await.1, bob);
+    assert_eq!((own["status"].clone(), own["choice"].clone()), (json!("online"), json!("invisible")));
+
+    // messages: between accounts let in, never to oneself or nobody
+    let to_bob = format!("/api/messages/{bob}");
+    assert_eq!(go(&fx, "POST", &to_bob, &guest, Some(json!({"body": "hi"}))).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(go(&fx, "POST", &to_bob, &newbie, Some(json!({"body": "hi"}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(go(&fx, "POST", &format!("/api/messages/{ann}"), &as_ann, Some(json!({"body": "me"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(go(&fx, "POST", "/api/messages/9999", &as_ann, Some(json!({"body": "hi"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(go(&fx, "POST", &to_bob, &as_ann, Some(json!({"body": "   "}))).await.0, StatusCode::BAD_REQUEST);
+    let (status, sent) = go(&fx, "POST", &to_bob, &as_ann, Some(json!({"body": "hello bob"}))).await;
+    assert_eq!((status, sent["from"].clone(), sent["to"].clone(), sent["read_ms"].clone()), (StatusCode::OK, json!(ann), json!(bob), Value::Null));
+    let (_, convos) = go(&fx, "GET", "/api/messages", &as_bob, None).await;
+    assert_eq!((convos[0]["with"].clone(), convos[0]["name"].clone(), convos[0]["unread"].clone()), (json!(ann), json!("ann"), json!(1)));
+    // reading the thread marks what came as read, for both to see
+    let (_, thread) = go(&fx, "GET", &format!("/api/messages/{ann}"), &as_bob, None).await;
+    assert_eq!(thread[0]["body"], "hello bob");
+    assert!(thread[0]["read_ms"].is_u64());
+    assert_eq!(go(&fx, "GET", "/api/messages", &as_bob, None).await.1[0]["unread"], 0);
+    assert!(go(&fx, "GET", &to_bob, &as_ann, None).await.1[0]["read_ms"].is_u64());
+    // an experiment turned off is refused, however it is asked for
+    rules.features.iter_mut().find(|f| f.id == "messages").unwrap().on = false;
+    lib.set_access_rules(&owner, rules.clone()).unwrap();
+    assert_eq!(go(&fx, "GET", "/api/messages", &as_bob, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(go(&fx, "GET", "/api/presence", &as_bob, None).await.0, StatusCode::OK, "presence is still on");
+    rules.features.iter_mut().find(|f| f.id == "messages").unwrap().on = true;
+    lib.set_access_rules(&owner, rules).unwrap();
+    // a reply joins the same thread
+    go(&fx, "POST", &format!("/api/messages/{ann}"), &as_bob, Some(json!({"body": "hi ann"}))).await;
+    let (_, thread) = go(&fx, "GET", &to_bob, &as_ann, None).await;
+    assert_eq!(thread.as_array().unwrap().iter().map(|m| m["body"].as_str().unwrap()).collect::<Vec<_>>(), ["hello bob", "hi ann"]);
+    assert_eq!(go(&fx, "GET", "/api/messages", &newbie, None).await.0, StatusCode::FORBIDDEN);
+}
+
+/// A key can belong to an account: the key that claimed ownership is the
+/// owner's, and an invite key is its person's. Such a key acts as them.
+#[tokio::test]
+async fn a_key_that_belongs_to_someone_acts_as_them() {
+    use serde_json::json;
+    let fx = fixture(false);
+    let first = fx.key.clone();
+    let as_key = |k: &str| [("hyrust-access-key", k.to_string())];
+    // before an owner: the key is its own
+    let (_, h, b) = booru_call(&fx, "GET", "/api/me", &as_key(&first), None).await;
+    let _ = h;
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&b).unwrap()["user"], serde_json::Value::Null);
+    let (status, owner, _) = call(&fx, "POST", "/api/v1/auth/claim-owner", Some(&first), Some(json!({"name": "boss", "password": "correct horse"}))).await;
+    assert_eq!(status, StatusCode::OK, "{owner}");
+    // now the key is the owner's
+    let (_, _, b) = booru_call(&fx, "GET", "/api/me", &as_key(&first), None).await;
+    let me: serde_json::Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!((me["user"]["name"].clone(), me["user"]["role"].clone()), (json!("boss"), json!("owner")));
+    // an invite key, made by the owner: ann, a moderator
+    let (status, inv, _) = call(&fx, "POST", "/api/v1/invite-keys", Some(&first), Some(json!({"name": "ann", "role": "moderator"}))).await;
+    assert_eq!(status, StatusCode::OK, "{inv}");
+    let ann_key = inv["access_key"].as_str().unwrap().to_string();
+    let (_, _, b) = booru_call(&fx, "GET", "/api/me", &as_key(&ann_key), None).await;
+    let me: serde_json::Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!((me["user"]["name"].clone(), me["user"]["role"].clone()), (json!("ann"), json!("moderator")));
+    // a moderator makes no invite keys
+    assert_eq!(call(&fx, "POST", "/api/v1/invite-keys", Some(&ann_key), Some(json!({"name": "eve"}))).await.0, StatusCode::FORBIDDEN);
+    // the key list says whose each key is
+    let (_, keys, _) = call(&fx, "GET", "/api/v1/access-keys", Some(&first), None).await;
+    let accounts: Vec<_> = keys.as_array().unwrap().iter().map(|k| k["account"].clone()).collect();
+    assert!(accounts.contains(&json!("boss")) && accounts.contains(&json!("ann")), "{keys}");
 }

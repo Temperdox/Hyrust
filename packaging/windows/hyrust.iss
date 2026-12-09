@@ -1,8 +1,9 @@
 ; Hyrust for Windows: Inno Setup script, built by .github/workflows/release.yml
 ; (iscc /DAppVersion=<version> /DSourceDir=<staged files> hyrust.iss).
-; Installs per user (no admin prompt): the tray app, the daemon, the CLI,
-; the MCP server and the web app. The tray app starts the daemon, which
-; serves the management app and the booru.
+; Installs per user (no admin prompt): the app, the daemon, the CLI, the
+; MCP server and the web app. The app (hyrust-app.exe, which replaced
+; hyrust-app.exe) hosts the daemon from its Server page, which serves
+; the management app and the booru, and connects to anybody's.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -28,17 +29,25 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; the installer's own icon: the app's logo, the one hyrust-desktop.exe carries
+; the installer's own icon: the app's logo, the one hyrust-app.exe carries
 SetupIconFile=hyrust.ico
-UninstallDisplayIcon={app}\hyrust-desktop.exe
+UninstallDisplayIcon={app}\hyrust-app.exe
 CloseApplications=yes
 
 [Tasks]
 Name: "startup"; Description: "Start Hyrust when I sign in to Windows"; GroupDescription: "Start-up:"
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 
+[InstallDelete]
+; an update from the tray app: its program and the shortcuts that started
+; it go (they are made again below, for the new app, when chosen). The
+; app reads its settings from the same folder and carries them over.
+Type: files; Name: "{app}\hyrust-desktop.exe"
+Type: files; Name: "{userstartup}\Hyrust.lnk"
+Type: files; Name: "{userdesktop}\Hyrust.lnk"
+
 [Files]
-Source: "{#SourceDir}\hyrust-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\hyrust-app.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\hyrustd.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\hyrust.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\hyrust-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -46,16 +55,18 @@ Source: "{#SourceDir}\web\*"; DestDir: "{app}\web"; Flags: ignoreversion recurse
 Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
 
 [Icons]
-Name: "{group}\Hyrust"; Filename: "{app}\hyrust-desktop.exe"
+Name: "{group}\Hyrust"; Filename: "{app}\hyrust-app.exe"
 Name: "{group}\Uninstall Hyrust"; Filename: "{uninstallexe}"
-Name: "{userdesktop}\Hyrust"; Filename: "{app}\hyrust-desktop.exe"; Tasks: desktopicon
-Name: "{userstartup}\Hyrust"; Filename: "{app}\hyrust-desktop.exe"; Tasks: startup
+Name: "{userdesktop}\Hyrust"; Filename: "{app}\hyrust-app.exe"; Tasks: desktopicon
+; at sign-in: straight to the tray when the server starts with the app
+Name: "{userstartup}\Hyrust"; Filename: "{app}\hyrust-app.exe"; Parameters: "--tray"; Tasks: startup
 
 [Run]
-Filename: "{app}\hyrust-desktop.exe"; Description: "Start Hyrust now"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\hyrust-app.exe"; Description: "Start Hyrust now"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-; stop the tray app (and with it the daemon) before removing files
-Filename: "{cmd}"; Parameters: "/C taskkill /IM hyrust-desktop.exe /F"; Flags: runhidden; RunOnceId: "StopHyrust"
+; stop the app and the server it hosts before removing files: only the
+; copies in this folder (a hyrustd run from elsewhere is left alone)
+Filename: "powershell.exe"; Parameters: "-NoProfile -Command ""Get-Process hyrust-app,hyrustd -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{app}\*' }} | Stop-Process -Force"""; Flags: runhidden; RunOnceId: "StopHyrust"
 
 ; The library and settings in %APPDATA%\Hyrust are left in place.

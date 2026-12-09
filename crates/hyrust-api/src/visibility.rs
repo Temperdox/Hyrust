@@ -12,9 +12,9 @@ use crate::{ApiError, SharedState, blocking};
 /// the API and the Hydrus API show it.
 pub async fn hidden(state: &SharedState, caller: &Caller) -> Result<Option<Arc<RoaringBitmap>>, ApiError> {
     let lib = Arc::clone(&state.library);
-    let role = caller.role;
+    let view = caller.view.clone();
     let prefix = caller.key_prefix.clone();
-    Ok(blocking(move || lib.hidden_for(role, prefix.as_deref())).await?)
+    Ok(blocking(move || lib.hidden_seen(&view, prefix.as_deref())).await?)
 }
 
 /// The same for the booru, which hides more from one account alone: the
@@ -22,13 +22,13 @@ pub async fn hidden(state: &SharedState, caller: &Caller) -> Result<Option<Arc<R
 /// tag blocked for it. None of that reaches the app.
 pub async fn hidden_booru(state: &SharedState, caller: &Caller) -> Result<Option<Arc<RoaringBitmap>>, ApiError> {
     let lib = Arc::clone(&state.library);
-    let role = caller.role;
+    let view = caller.view.clone();
     let prefix = caller.key_prefix.clone();
     // What the content rules hide from the caller's role, and what was
     // hidden from this one account after it reported it.
     let user = crate::social::keeper(caller);
     Ok(blocking(move || {
-        let rules = lib.hidden_for(role, prefix.as_deref())?;
+        let rules = lib.hidden_seen(&view, prefix.as_deref())?;
         let own = match user {
             Some(u) => {
                 // The posts hidden from this account, those it has reported

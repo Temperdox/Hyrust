@@ -116,9 +116,7 @@ pub fn router(state: SharedState) -> Router {
 }
 
 pub async fn serve(state: SharedState, addr: SocketAddr, tls: Option<&crate::tls::Tls>) -> std::io::Result<()> {
-    serve_until(state, addr, tls, async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
+    serve_until(state, addr, tls, crate::shutdown_signal())
     .await
 }
 

@@ -694,6 +694,7 @@ impl Backend for RemoteBackend {
             name: name.to_string(),
             permissions: permissions.to_vec(),
             role: Some(role),
+            sees: None,
         };
         Ok(self.client.create_key(&body)?.access_key)
     }

@@ -14,6 +14,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
+pub mod booru;
+
 #[derive(Debug, Error)]
 pub enum ClientError {
     #[error(transparent)]
@@ -32,6 +34,41 @@ pub enum ClientError {
 
 pub type Result<T> = std::result::Result<T, ClientError>;
 
+#[derive(serde::Deserialize)]
+struct IdsAnswer {
+    ids: Vec<u64>,
+}
+
+#[derive(serde::Deserialize)]
+struct ResumedAnswer {
+    resumed: u64,
+}
+
+/// One thing read from the server's event stream ([`Client::events`]).
+#[derive(Clone, Debug)]
+pub enum ServerEvent {
+    /// The stream is open.
+    Hello,
+    /// A keep-alive: nothing happened, the line is still open.
+    Alive,
+    /// The reader fell behind, or the stream was opened again: what is
+    /// shown should be asked for again.
+    Resync,
+    Change(Box<LibraryEvent>),
+}
+
+/// Who a credential is, as `/auth/me` answers.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct Me {
+    /// `session` (an account), `key`, `guest`, or `local` (a daemon on this
+    /// computer that asks for no sign-in).
+    pub kind: String,
+    pub name: String,
+    pub role: String,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct Client {
     base: String,
@@ -41,12 +78,49 @@ pub struct Client {
     agent: Option<String>,
 }
 
+/// Certificates trusted by their fingerprint, by the server they are for
+/// (`trust`): what a program hosting its own HTTPS server with a
+/// self-signed certificate tells every client it makes after.
+static TRUSTED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// `scheme://host:port` of an address, lower case, the port written out.
+fn origin(server: &str) -> String {
+    let s = server.trim().to_ascii_lowercase();
+    let (scheme, rest) = s.split_once("://").unwrap_or(("http", s.as_str()));
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // a port is after the last colon, unless that colon is inside [ipv6]
+    let has_port = host.rsplit_once(':').is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && !host.ends_with(']'));
+    if has_port {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}:{}", if scheme == "https" { 443 } else { 80 })
+    }
+}
+
+/// Trust the certificate whose SHA-256 is `fingerprint` for `server` (its
+/// scheme, host and port), in every [`Client::new`] from now on; a new
+/// fingerprint for the same server replaces the old. `None` forgets it.
+pub fn trust(server: &str, fingerprint: Option<&str>) {
+    let at = origin(server);
+    let mut list = TRUSTED.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|(o, _)| *o != at);
+    if let Some(fp) = fingerprint.map(str::trim).filter(|f| !f.is_empty()) {
+        list.push((at, fp.to_string()));
+    }
+}
+
+fn trusted(server: &str) -> Option<String> {
+    let at = origin(server);
+    TRUSTED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(o, _)| *o == at).map(|(_, f)| f.clone())
+}
+
 impl Client {
     /// `server` is the daemon's root, e.g. `http://127.0.0.1:8787`. For a
-    /// daemon with a self-signed certificate, set `HYRUST_TLS_FINGERPRINT`
-    /// to the SHA-256 it logs at startup; see [`Client::with_fingerprint`].
+    /// daemon with a self-signed certificate: one [`trust`]ed for this
+    /// server, else `HYRUST_TLS_FINGERPRINT` (the SHA-256 it logs at
+    /// startup); see [`Client::with_fingerprint`].
     pub fn new(server: &str, key: Option<&str>) -> Result<Self> {
-        let pin = std::env::var("HYRUST_TLS_FINGERPRINT").ok().filter(|f| !f.trim().is_empty());
+        let pin = trusted(server).or_else(|| std::env::var("HYRUST_TLS_FINGERPRINT").ok().filter(|f| !f.trim().is_empty()));
         Self::with_fingerprint(server, key, pin.as_deref())
     }
 
@@ -81,6 +155,28 @@ impl Client {
     pub fn with_agent(mut self, agent: &str) -> Self {
         self.agent = Some(agent.to_string());
         self
+    }
+
+    /// The file's bytes from `start` to its end, to be read as they
+    /// arrive (a range request): what a player reads a file through
+    /// without fetching the whole of it first.
+    pub fn content_from(&self, id: u32, start: u64) -> Result<Box<dyn std::io::Read + Send>> {
+        self.bytes_from(&format!("/files/{id}/content"), start)
+    }
+
+    /// The bytes at `path` from `start` on, as they come (a range request;
+    /// a server that ignores ranges is read past the start).
+    pub fn bytes_from(&self, path: &str, start: u64) -> Result<Box<dyn std::io::Read + Send>> {
+        let res = self
+            .auth(self.http.get(self.url(path)).header(reqwest::header::RANGE, format!("bytes={start}-")))
+            .send()?;
+        let whole = res.status() == reqwest::StatusCode::OK;
+        let mut res = Self::check(res)?;
+        if whole && start > 0 {
+            // a server that does not do ranges sent it all: read past what was not asked for
+            std::io::copy(&mut std::io::Read::take(&mut res, start), &mut std::io::sink())?;
+        }
+        Ok(Box::new(res))
     }
 
     pub fn server(&self) -> &str {
@@ -200,10 +296,198 @@ impl Client {
         self.get_json("/stats/activity", &[("days", days.to_string())])
     }
 
+    // Accounts
+
+    /// Sign in to an account; gives the session token, which is the
+    /// credential to make the next client with.
+    pub fn login(&self, name: &str, password: &str) -> Result<String> {
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            token: String,
+        }
+        let body = serde_json::json!({ "name": name, "password": password });
+        Ok(self.post_json::<_, Reply>("/auth/login", &body)?.token)
+    }
+
+    /// [`Self::login`], telling the server what is signing in ("Hyrust app
+    /// on the study computer"), for the account's list of devices.
+    pub fn login_from(&self, name: &str, password: &str, device: &str) -> Result<String> {
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            token: String,
+        }
+        let body = serde_json::json!({ "name": name, "password": password, "device": device });
+        Ok(self.post_json::<_, Reply>("/auth/login", &body)?.token)
+    }
+
+    /// A forgotten password: the account's name and its recovery code set
+    /// a new one. Gives the recovery code that replaces the one used.
+    /// Make an account (`/auth/signup`), with an invite code if one is
+    /// given. True when it waits for a moderator's approval.
+    pub fn sign_up(&self, name: &str, password: &str, invite: Option<&str>) -> Result<bool> {
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            #[serde(default)]
+            pending: bool,
+        }
+        let body = serde_json::json!({ "name": name, "password": password, "invite": invite });
+        Ok(self.post_json::<_, Reply>("/auth/signup", &body)?.pending)
+    }
+
+    pub fn recover(&self, name: &str, code: &str, password: &str) -> Result<String> {
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            recovery_code: String,
+        }
+        let body = serde_json::json!({ "name": name, "code": code, "password": password });
+        Ok(self.post_json::<_, Reply>("/auth/recover", &body)?.recovery_code)
+    }
+
+    /// A new recovery code for the signed-in account (its password is
+    /// asked for again). It replaces the last and is given this once.
+    pub fn new_recovery_code(&self, password: &str) -> Result<String> {
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            recovery_code: String,
+        }
+        Ok(self.post_json::<_, Reply>("/auth/recovery-code", &serde_json::json!({ "password": password }))?.recovery_code)
+    }
+
+    /// Change the signed-in account's password. Every other session of
+    /// the account ends; this one stays.
+    pub fn change_password(&self, old: &str, new: &str) -> Result<()> {
+        let res = self.auth(self.http.post(self.url("/auth/password")).json(&serde_json::json!({ "old": old, "new": new }))).send()?;
+        Self::check(res).map(|_| ())
+    }
+
+    /// Where the signed-in account is signed in.
+    pub fn sessions(&self) -> Result<Vec<hyrust_api_types::SessionInfo>> {
+        self.get_json("/auth/sessions", &[])
+    }
+
+    /// Sign one of the account's devices out, by the id its list gives.
+    pub fn end_session(&self, id: &str) -> Result<()> {
+        let res = self.auth(self.http.delete(self.url(&format!("/auth/sessions/{id}")))).send()?;
+        Self::check(res).map(|_| ())
+    }
+
+    /// Sign the account out everywhere but here. Gives how many ended.
+    pub fn end_other_sessions(&self) -> Result<u64> {
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            ended: u64,
+        }
+        Ok(self.post_empty::<Reply>("/auth/sessions/end-others")?.ended)
+    }
+
+    /// End this client's session on the server. An access key stays valid.
+    pub fn logout(&self) -> Result<()> {
+        let res = self.auth(self.http.post(self.url("/auth/logout"))).send()?;
+        Self::check(res).map(|_| ())
+    }
+
+    pub fn me(&self) -> Result<Me> {
+        self.get_json("/auth/me", &[])
+    }
+
+    // Accounts: who signs in, who is kept out, and the codes that let people in
+
+    /// A request that answers nothing worth reading.
+    fn done(&self, request: RequestBuilder) -> Result<()> {
+        Self::check(self.auth(request).send()?).map(|_| ())
+    }
+
+    /// How signing in works here, as `/auth/config` answers (`has_owner`
+    /// among it).
+    pub fn auth_config(&self) -> Result<serde_json::Value> {
+        self.get_json("/auth/config", &[])
+    }
+
+    /// Make an account that owns a library which has no owner yet.
+    pub fn claim_owner(&self, name: &str, password: &str) -> Result<()> {
+        self.done(self.http.post(self.url("/auth/claim-owner")).json(&serde_json::json!({ "name": name, "password": password })))
+    }
+
+    pub fn account_settings(&self) -> Result<AccountSettings> {
+        self.get_json("/accounts/settings", &[])
+    }
+
+    pub fn set_account_settings(&self, body: &AccountSettings) -> Result<AccountSettings> {
+        self.put_json("/accounts/settings", body)
+    }
+
+    pub fn users(&self) -> Result<Vec<UserInfo>> {
+        self.get_json("/users", &[])
+    }
+
+    pub fn create_user(&self, name: &str, password: &str, role: Role) -> Result<()> {
+        self.done(self.http.post(self.url("/users")).json(&serde_json::json!({ "name": name, "password": password, "role": role })))
+    }
+
+    /// Change an account: any of `role`, `disabled`, `password`.
+    pub fn update_user(&self, id: u32, patch: &serde_json::Value) -> Result<()> {
+        self.done(self.http.patch(self.url(&format!("/users/{id}"))).json(patch))
+    }
+
+    pub fn delete_user(&self, id: u32) -> Result<()> {
+        self.done(self.http.delete(self.url(&format!("/users/{id}"))))
+    }
+
+    /// Let in somebody whose sign-up waits for approval.
+    pub fn approve_user(&self, id: u32) -> Result<()> {
+        self.done(self.http.post(self.url(&format!("/users/{id}/approve"))))
+    }
+
+    pub fn reject_user(&self, id: u32) -> Result<()> {
+        self.done(self.http.post(self.url(&format!("/users/{id}/reject"))))
+    }
+
+    /// Make another account the owner; the owner asking becomes an admin.
+    pub fn transfer_ownership(&self, id: u32) -> Result<()> {
+        self.done(self.http.post(self.url(&format!("/users/{id}/transfer-ownership"))))
+    }
+
+    /// The addresses an account connected from lately.
+    pub fn user_addresses(&self, id: u32) -> Result<Vec<String>> {
+        self.get_json(&format!("/users/{id}/addresses"), &[])
+    }
+
+    pub fn invites(&self) -> Result<Vec<InviteInfo>> {
+        self.get_json("/invites", &[])
+    }
+
+    pub fn create_invite(&self, body: &NewInvite) -> Result<()> {
+        self.done(self.http.post(self.url("/invites")).json(body))
+    }
+
+    pub fn revoke_invite(&self, code: &str) -> Result<()> {
+        self.done(self.http.delete(self.url(&format!("/invites/{code}"))))
+    }
+
+    /// Kicks and bans, those over as well.
+    pub fn blocks(&self) -> Result<Vec<BlockInfo>> {
+        self.get_json("/blocks", &[])
+    }
+
+    pub fn create_block(&self, body: &NewBlock) -> Result<()> {
+        self.done(self.http.post(self.url("/blocks")).json(body))
+    }
+
+    pub fn lift_block(&self, id: u64) -> Result<()> {
+        self.done(self.http.delete(self.url(&format!("/blocks/{id}"))))
+    }
+
     // Basics
 
     pub fn version(&self) -> Result<VersionInfo> {
         self.get_json("/version", &[])
+    }
+
+    /// Where the server's listeners are (no sign-in needed). Asked of
+    /// the discovery port (`http://host:8780`), the management API or the
+    /// booru: all answer at `/api/v1/ports`.
+    pub fn ports(&self) -> Result<hyrust_api_types::Ports> {
+        self.get_json("/ports", &[])
     }
 
     pub fn verify(&self) -> Result<VerifyResponse> {
@@ -251,6 +535,11 @@ impl Client {
         references.iter().map(|r| self.resolve(r)).collect()
     }
 
+    /// A big picture's smaller copy (`/files/{id}/preview`).
+    pub fn preview(&self, id: u32) -> Result<Vec<u8>> {
+        self.get_bytes(&format!("/files/{id}/preview"))
+    }
+
     pub fn thumbnail(&self, id: u32) -> Result<Vec<u8>> {
         self.get_bytes(&format!("/files/{id}/thumbnail"))
     }
@@ -282,6 +571,22 @@ impl Client {
                 ("limit", limit.to_string()),
             ],
         )
+    }
+
+    /// Replace a file's notes; gives the file as it then is.
+    pub fn set_notes(&self, id: u32, notes: Vec<hyrust_api_types::NoteInfo>) -> Result<FileDetail> {
+        self.put_json(&format!("/files/{id}/notes"), &hyrust_api_types::NotesBody { notes })
+    }
+
+    /// Attach and forget urls on a file; gives the file as it then is.
+    pub fn edit_urls(&self, id: u32, add: Vec<String>, remove: Vec<String>) -> Result<FileDetail> {
+        self.post_json(&format!("/files/{id}/urls"), &hyrust_api_types::UrlsEditBody { add, remove })
+    }
+
+    /// Set a file's rating on one rating service, or clear it with `None`;
+    /// gives the file as it then is.
+    pub fn set_rating(&self, id: u32, service: &str, value: Option<hyrust_api_types::RatingValue>) -> Result<FileDetail> {
+        self.put_json(&format!("/files/{id}/rating"), &hyrust_api_types::RatingBody { service: service.to_string(), value })
     }
 
     pub fn edit_tags(&self, id: u32, body: &TagEditBody) -> Result<TagEditResponse> {
@@ -416,14 +721,124 @@ impl Client {
         self.get_json("/tags/autocomplete", &query)
     }
 
+    /// [`Self::autocomplete`] over display tags (siblings collapsed onto
+    /// their ideal), as a search box offers them.
+    pub fn autocomplete_display(&self, prefix: &str, service: Option<&str>, limit: usize) -> Result<Vec<AutocompleteHit>> {
+        let mut query = vec![("prefix", prefix.to_string()), ("limit", limit.to_string()), ("display", "true".to_string())];
+        if let Some(s) = service {
+            query.push(("service", s.to_string()));
+        }
+        self.get_json("/tags/autocomplete", &query)
+    }
+
     // Administration
 
     pub fn access_keys(&self) -> Result<Vec<AccessKeyInfo>> {
         self.get_json("/access-keys", &[])
     }
 
+    /// An invite key: an account for someone, and the key they connect with.
+    pub fn invite_key(&self, name: &str, role: Role) -> Result<hyrust_api_types::InviteKey> {
+        self.post_json("/invite-keys", &hyrust_api_types::NewInviteKey { name: name.to_string(), role: Some(role) })
+    }
+
+    /// The picture of the account this connection is (an account's own
+    /// session, or a key that belongs to one): the same one the booru
+    /// shows, kept once on the server. None for a key of its own, or no
+    /// picture.
+    pub fn my_picture(&self) -> Result<Option<Vec<u8>>> {
+        let me: serde_json::Value = self.get_json("/hybooru/api/me", &[])?;
+        let Some(id) = me["user"]["id"].as_u64() else { return Ok(None) };
+        match self.get_bytes(&format!("/hybooru/api/users/{id}/avatar")) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(ClientError::Api { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn create_key(&self, body: &CreateKeyBody) -> Result<CreateKeyResponse> {
         self.post_json("/access-keys", body)
+    }
+
+    /// What a key may see: whose content rules apply to it, and tags of
+    /// its own whose files it never sees.
+    pub fn set_key_sees(&self, prefix: &str, sees: &hyrust_api_types::Sees) -> Result<Vec<AccessKeyInfo>> {
+        self.put_json(&format!("/access-keys/{prefix}/sees"), &hyrust_api_types::SetSeesBody { sees: sees.clone() })
+    }
+
+    /// The whole key, to copy again (admins and the owner).
+    pub fn reveal_key(&self, prefix: &str) -> Result<String> {
+        Ok(self.get_json::<CreateKeyResponse>(&format!("/access-keys/{prefix}/reveal"), &[])?.access_key)
+    }
+
+    /// A new key in place of the old one, which stops working.
+    pub fn regenerate_key(&self, prefix: &str) -> Result<String> {
+        Ok(self.post_empty::<CreateKeyResponse>(&format!("/access-keys/{prefix}/regenerate"))?.access_key)
+    }
+
+    /// What a key may do, set anew.
+    pub fn set_key_permissions(&self, prefix: &str, permissions: &[Permission]) -> Result<Vec<AccessKeyInfo>> {
+        self.put_json(&format!("/access-keys/{prefix}/permissions"), &hyrust_api_types::SetPermissionsBody { permissions: permissions.to_vec() })
+    }
+
+    /// A key from before keys were bots, still standing as staff, becomes
+    /// a bot like any other.
+    pub fn make_key_bot(&self, prefix: &str) -> Result<Vec<AccessKeyInfo>> {
+        self.delete_json(&format!("/access-keys/{prefix}/staff"))
+    }
+
+    /// The roles of the library's own making, and the pages there are.
+    pub fn roles(&self) -> Result<hyrust_api_types::RolesInfo> {
+        self.get_json("/roles", &[])
+    }
+
+    /// Make a role (id 0) or change one.
+    pub fn save_role(&self, role: &hyrust_api_types::CustomRole) -> Result<hyrust_api_types::CustomRole> {
+        self.post_json("/roles", role)
+    }
+
+    pub fn delete_role(&self, id: u32) -> Result<()> {
+        self.done(self.http.delete(self.url(&format!("/roles/{id}"))))
+    }
+
+    /// Give an account a role made here, or take it away.
+    pub fn set_custom_role(&self, user: u32, role: Option<u32>) -> Result<UserInfo> {
+        self.put_json(&format!("/users/{user}/custom-role"), &hyrust_api_types::SetCustomRoleBody { role })
+    }
+
+    /// Say who holds a key: which content rules apply to it. (Older: see
+    /// `set_key_sees`.)
+    pub fn set_key_role(&self, prefix: &str, role: Role) -> Result<Vec<AccessKeyInfo>> {
+        self.put_json(&format!("/access-keys/{prefix}/role"), &SetRoleBody { role })
+    }
+
+    /// Tags whose files some keys never see.
+    pub fn content_rules(&self) -> Result<ContentRules> {
+        self.get_json("/content-rules", &[])
+    }
+
+    pub fn set_content_rules(&self, body: &ContentRules) -> Result<ContentRules> {
+        self.put_json("/content-rules", body)
+    }
+
+    /// Files some keys may see but not tag.
+    pub fn tagging_rules(&self) -> Result<TaggingRules> {
+        self.get_json("/tagging-rules", &[])
+    }
+
+    pub fn set_tagging_rules(&self, body: &TaggingRules) -> Result<TaggingRules> {
+        self.put_json("/tagging-rules", body)
+    }
+
+    /// Count (a dry run) or remove the tags on the files a rule names.
+    pub fn clear_ai_tags(&self, body: &ClearAiTagsBody) -> Result<ClearAiTagsResponse> {
+        self.post_json("/tagging-rules/clear-ai-tags", body)
+    }
+
+    /// Revoke the access key this client connects with: it stops working
+    /// everywhere, at once and for good.
+    pub fn revoke_own_key(&self) -> Result<RevokeResponse> {
+        self.delete_json("/access-keys/current")
     }
 
     pub fn revoke_key(&self, key_or_prefix: &str) -> Result<RevokeResponse> {
@@ -477,6 +892,11 @@ impl Client {
 
     pub fn delete_notice(&self, id: u64) -> Result<DeletedResponse> {
         self.delete_json(&format!("/notices/{id}"))
+    }
+
+    /// Dismiss every notice.
+    pub fn clear_notices(&self) -> Result<AffectedResponse> {
+        self.delete_json("/notices")
     }
 
     pub fn create_job(&self, body: &CreateJobBody) -> Result<JobInfo> {
@@ -554,6 +974,298 @@ impl Client {
 
     pub fn delete_subscription(&self, id: u64) -> Result<DeletedResponse> {
         self.delete_json(&format!("/subscriptions/{id}"))
+    }
+
+    /// Read the server's events (`GET /events`) as they come, handing
+    /// each to `on` until it answers false or the stream ends. The
+    /// stream is one long answer, so this returns only then: call it on
+    /// a thread of its own. It ends by itself when the client's time
+    /// limit for one request is reached; ask again to go on.
+    pub fn events(&self, mut on: impl FnMut(ServerEvent) -> bool) -> Result<()> {
+        use std::io::BufRead;
+        let res = Self::check(self.auth(self.http.get(self.url("/events")).header(reqwest::header::ACCEPT, "text/event-stream")).send()?)?;
+        let (mut name, mut data) = (String::new(), String::new());
+        for line in std::io::BufReader::new(res).lines() {
+            let line = line?;
+            let event = if line.is_empty() {
+                // a blank line ends an event
+                let event = match name.as_str() {
+                    "hello" => Some(ServerEvent::Hello),
+                    "resync" => Some(ServerEvent::Resync),
+                    _ if data.is_empty() => None,
+                    _ => serde_json::from_str::<LibraryEvent>(&data).ok().map(|e| ServerEvent::Change(Box::new(e))),
+                };
+                name.clear();
+                data.clear();
+                event
+            } else if line.starts_with(':') {
+                Some(ServerEvent::Alive)
+            } else {
+                if let Some(value) = line.strip_prefix("event:") {
+                    name = value.trim().to_string();
+                } else if let Some(value) = line.strip_prefix("data:") {
+                    data.push_str(value.strip_prefix(' ').unwrap_or(value));
+                }
+                None
+            };
+            if let Some(event) = event
+                && !on(event)
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// The accounts with reported posts waiting. Refused to keys that may
+    /// not review.
+    pub fn report_users(&self) -> Result<Vec<ReportUser>> {
+        self.get_json("/hybooru/api/reports", &[])
+    }
+
+    /// What an account reported, narrowed by a tag search when one is given.
+    pub fn reported_posts(&self, user: u32, q: &str) -> Result<Vec<ReportedPost>> {
+        let query: Vec<(&str, String)> = if q.is_empty() { Vec::new() } else { vec![("q", q.to_string())] };
+        self.get_json(&format!("/hybooru/api/reports/{user}"), &query)
+    }
+
+    /// Settle reports of an account; gives how many posts it covered.
+    pub fn resolve_reports(&self, user: u32, body: &ResolveReportsBody) -> Result<u64> {
+        let done: serde_json::Value = self.post_json(&format!("/hybooru/api/reports/{user}/resolve"), body)?;
+        Ok(done["files"].as_u64().unwrap_or(0))
+    }
+
+    /// Requests that the library subscribe to something: the waiting
+    /// ones, or with `all` the decided ones too.
+    pub fn sub_requests(&self, all: bool) -> Result<Vec<SubRequestInfo>> {
+        let query: Vec<(&str, String)> = if all { vec![("all", "true".to_string())] } else { Vec::new() };
+        self.get_json("/hybooru/api/requests", &query)
+    }
+
+    pub fn decide_request(&self, id: u64, body: &SubRequestDecision) -> Result<()> {
+        self.done(self.http.post(self.url(&format!("/hybooru/api/requests/{id}/decide"))).json(body))
+    }
+
+    pub fn delete_request(&self, id: u64) -> Result<()> {
+        self.done(self.http.delete(self.url(&format!("/hybooru/api/requests/{id}"))))
+    }
+
+    /// Where accounts may come from besides signing up here. The owner's.
+    pub fn identity_settings(&self) -> Result<IdentitySettings> {
+        self.get_json("/accounts/identity", &[])
+    }
+
+    pub fn set_identity_settings(&self, body: &IdentitySettings) -> Result<IdentitySettings> {
+        self.put_json("/accounts/identity", body)
+    }
+
+    /// The audit log, newest first: what was done to reports, accounts
+    /// and requests, and by whom. Refused to keys that may not read it.
+    pub fn audit(&self) -> Result<Vec<AuditEntry>> {
+        self.get_json("/hybooru/api/audit", &[])
+    }
+
+    /// Put back what a line of the audit log did.
+    pub fn undo_audit(&self, id: u64) -> Result<()> {
+        let res = self.auth(self.http.post(self.url(&format!("/hybooru/api/audit/{id}/undo")))).send()?;
+        Self::check(res).map(|_| ())
+    }
+
+    // The library: where it is, and changing that (the owner's)
+
+    /// Where the library is, and the import or switch under way if any.
+    pub fn setup(&self) -> Result<hyrust_api_types::SetupStatus> {
+        self.get_json("/setup", &[])
+    }
+
+    /// The new, empty library is kept as it is: no welcome again.
+    pub fn setup_welcomed(&self) -> Result<()> {
+        self.done(self.http.post(self.url("/setup/welcomed")))
+    }
+
+    /// The server's folders under `path` (its drives, for none).
+    pub fn folders(&self, path: &str) -> Result<hyrust_api_types::FolderListing> {
+        self.get_json("/setup/folders", &[("path", path.to_string())])
+    }
+
+    /// What a Hydrus database folder holds, before importing it.
+    pub fn check_hydrus(&self, path: &str) -> Result<hyrust_api_types::HydrusCheck> {
+        self.get_json("/setup/hydrus", &[("path", path.to_string())])
+    }
+
+    /// Move over from the Hydrus database in `db_dir`, into a library in `root`.
+    pub fn import_hydrus(&self, db_dir: &str, root: &str) -> Result<hyrust_api_types::SetupTask> {
+        self.post_json("/setup/import-hydrus", &hyrust_api_types::ImportHydrusBody { db_dir: db_dir.to_string(), root: root.to_string() })
+    }
+
+    /// Switch to the library in a folder, making an empty one if it has none.
+    pub fn open_library(&self, root: &str) -> Result<hyrust_api_types::SetupTask> {
+        self.post_json("/setup/open", &hyrust_api_types::OpenLibraryBody { root: root.to_string() })
+    }
+
+    /// The database backups in a folder, newest first.
+    pub fn backups_in(&self, path: &str) -> Result<Vec<hyrust_api_types::BackupEntry>> {
+        self.get_json("/setup/backups", &[("path", path.to_string())])
+    }
+
+    /// Make a library in `root` from a backup file, and switch to it.
+    pub fn restore_backup(&self, backup: &str, root: &str) -> Result<hyrust_api_types::SetupTask> {
+        self.post_json("/setup/restore", &hyrust_api_types::RestoreBody { backup: backup.to_string(), root: root.to_string() })
+    }
+
+    /// The library's files are in this folder now.
+    pub fn set_files_location(&self, files_root: &str) -> Result<hyrust_api_types::SetupTask> {
+        self.post_json("/setup/files", &hyrust_api_types::FilesLocationBody { files_root: files_root.to_string(), thumbs_root: None })
+    }
+
+    pub fn backup_status(&self) -> Result<hyrust_api_types::BackupStatus> {
+        self.get_json("/backup", &[])
+    }
+
+    pub fn save_backup_settings(&self, body: &hyrust_api_types::BackupSettingsBody) -> Result<hyrust_api_types::BackupStatus> {
+        self.put_json("/backup", body)
+    }
+
+    pub fn run_backup(&self) -> Result<hyrust_api_types::BackupStatus> {
+        self.post_empty("/backup/run")
+    }
+
+    /// Compare the database with the files folder.
+    pub fn recover_scan(&self) -> Result<hyrust_api_types::RecoverScan> {
+        self.post_empty("/recover/scan")
+    }
+
+    /// Queue a job that downloads lost files again from their urls.
+    pub fn recover_missing(&self) -> Result<hyrust_api_types::JobInfo> {
+        self.post_empty("/recover/missing")
+    }
+
+    /// Queue an import of files on disk the database does not know.
+    pub fn recover_unknown(&self) -> Result<hyrust_api_types::JobInfo> {
+        self.post_empty("/recover/unknown")
+    }
+
+    /// The files any of `lines` catches, read with stream mode's syntax.
+    pub fn match_files(&self, lines: &[String]) -> Result<Vec<u32>> {
+        let found: hyrust_api_types::MatchResponse = self.post_json("/files/match", &hyrust_api_types::MatchRequest { lines: lines.to_vec() })?;
+        Ok(found.ids)
+    }
+
+    /// How many pairs wait for a decision, and what was decided.
+    pub fn duplicate_stats(&self) -> Result<DuplicateStats> {
+        self.get_json("/duplicates/stats", &[])
+    }
+
+    /// Pairs waiting for a decision, nearest first.
+    pub fn duplicate_pairs(&self, offset: usize, limit: usize) -> Result<DuplicatePairsResponse> {
+        self.get_json("/duplicates/pairs", &[("offset", offset.to_string()), ("limit", limit.to_string())])
+    }
+
+    /// Compare every perceptual hash with every other and queue the pairs
+    /// within the distance.
+    pub fn search_duplicates(&self, distance: u32) -> Result<DuplicateSearchResponse> {
+        self.post_json("/duplicates/search", &DuplicateSearchBody { distance })
+    }
+
+    pub fn decide_duplicate(&self, body: &DuplicateDecisionBody) -> Result<()> {
+        self.done(self.http.post(self.url("/duplicates/decide")).json(body))
+    }
+
+    /// Settle waiting pairs by the weights (or, dry, say what would be).
+    pub fn batch_duplicates(&self, policy: &BatchPolicy) -> Result<BatchResult> {
+        self.post_json("/duplicates/batch", policy)
+    }
+
+    /// Whether downloads are tagged with the site they came from.
+    pub fn source_tags(&self) -> Result<SourceTags> {
+        self.get_json("/source-tags", &[])
+    }
+
+    pub fn set_source_tags(&self, enabled: bool) -> Result<SourceTags> {
+        self.put_json("/source-tags", &serde_json::json!({ "enabled": enabled }))
+    }
+
+    /// Sites whose files already in the library lack their source tag.
+    pub fn source_tags_missing(&self) -> Result<SourceTagsMissing> {
+        self.get_json("/source-tags/missing", &[])
+    }
+
+    /// Give the files of these sites their source tag.
+    pub fn apply_source_tags(&self, sites: &[String]) -> Result<SourceTagsApplied> {
+        self.post_json("/source-tags/apply", &serde_json::json!({ "sites": sites }))
+    }
+
+    /// The siblings and parents of a tag service (none: the first).
+    pub fn tag_rules(&self, service: Option<&str>) -> Result<TagRules> {
+        let query: Vec<(&str, String)> = service.map(|s| ("service", s.to_string())).into_iter().collect();
+        self.get_json("/tags/rules", &query)
+    }
+
+    pub fn set_tag_rules(&self, service: Option<&str>, body: &TagRulesBody) -> Result<TagRules> {
+        let query: Vec<(&str, String)> = service.map(|s| ("service", s.to_string())).into_iter().collect();
+        let res = self.auth(self.http.put(self.url("/tags/rules")).query(&query).json(body)).send()?;
+        Ok(Self::check(res)?.json()?)
+    }
+
+    /// How far the quality scan is and what it found.
+    pub fn quality_stats(&self) -> Result<QualityStats> {
+        self.get_json("/quality", &[])
+    }
+
+    /// Start the quality scan over the files not looked at yet, or, with
+    /// `again`, over every file from nothing.
+    pub fn quality_scan(&self, again: bool) -> Result<QualityStats> {
+        self.post_json("/quality/scan", &serde_json::json!({ "again": again }))
+    }
+
+    pub fn quality_stop(&self) -> Result<QualityStats> {
+        self.delete_json("/quality/scan")
+    }
+
+    /// What the daemon is doing right now: traffic, clients, jobs, store.
+    pub fn status(&self) -> Result<DaemonStatus> {
+        self.get_json("/status", &[])
+    }
+
+    /// When the daemon was running over the last 90 days. A daemon from
+    /// before this was kept answers 404.
+    pub fn uptime(&self) -> Result<UptimeReport> {
+        self.get_json("/uptime", &[])
+    }
+
+    /// The subscriptions "pause all" paused and nobody has changed since.
+    pub fn subscriptions_paused_together(&self) -> Result<Vec<u64>> {
+        Ok(self.get_json::<IdsAnswer>("/subscriptions/paused-together", &[])?.ids)
+    }
+
+    /// Pause every running subscription; the server remembers which they
+    /// were. Gives their ids.
+    pub fn pause_all_subscriptions(&self) -> Result<Vec<u64>> {
+        Ok(self.post_empty::<IdsAnswer>("/subscriptions/pause-all")?.ids)
+    }
+
+    /// Resume the ones "pause all" paused. Gives how many.
+    pub fn resume_all_subscriptions(&self) -> Result<u64> {
+        Ok(self.post_empty::<ResumedAnswer>("/subscriptions/resume-all")?.resumed)
+    }
+
+    /// Check a subscription now: every query, or the one at `query`.
+    pub fn subscription_run(&self, id: u64, query: Option<usize>) -> Result<SubscriptionInfo> {
+        let mut request = self.http.post(self.url(&format!("/subscriptions/{id}/run")));
+        if let Some(at) = query {
+            request = request.query(&[("query", at.to_string())]);
+        }
+        Ok(Self::check(self.auth(request).send()?)?.json()?)
+    }
+
+    /// Take failed checks off the "needs attention" list: the one that
+    /// started at `started_ms`, or all of the subscription's.
+    pub fn clear_subscription_failures(&self, id: u64, started_ms: Option<u64>) -> Result<SubscriptionInfo> {
+        let mut request = self.http.post(self.url(&format!("/subscriptions/{id}/clear-failures")));
+        if let Some(at) = started_ms {
+            request = request.query(&[("started_ms", at.to_string())]);
+        }
+        Ok(Self::check(self.auth(request).send()?)?.json()?)
     }
 
     /// `action` is `run`, `pause` or `resume`.
@@ -687,5 +1399,29 @@ mod pinned {
             assert!(super::parse("abcd").is_err());
             assert!(super::parse(&"zz".repeat(32)).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod trust_tests {
+    #[test]
+    fn one_origin_however_the_address_is_written() {
+        assert_eq!(super::origin("https://127.0.0.1:8787/"), "https://127.0.0.1:8787");
+        assert_eq!(super::origin("HTTPS://Nas:8787/api/v1"), "https://nas:8787");
+        assert_eq!(super::origin("https://nas"), "https://nas:443");
+        assert_eq!(super::origin("http://[::1]"), "http://[::1]:80");
+        assert_eq!(super::origin("http://[::1]:8872"), "http://[::1]:8872");
+    }
+
+    #[test]
+    fn a_trusted_certificate_is_for_its_own_server_only() {
+        let fp = "ab".repeat(32);
+        super::trust("https://127.0.0.1:18999", Some(&fp));
+        assert_eq!(super::trusted("https://127.0.0.1:18999/"), Some(fp.clone()));
+        assert_eq!(super::trusted("https://127.0.0.1:18998"), None);
+        assert_eq!(super::trusted("http://127.0.0.1:18999"), None);
+        assert!(super::Client::new("https://127.0.0.1:18999", None).is_ok());
+        super::trust("https://127.0.0.1:18999", None);
+        assert_eq!(super::trusted("https://127.0.0.1:18999"), None);
     }
 }

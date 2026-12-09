@@ -11,6 +11,26 @@ use roaring::RoaringBitmap;
 
 use crate::{Library, LibraryError, Result};
 
+/// What a caller may see: the role whose content rules apply to it, and
+/// tags of its own whose files are hidden too (a key's, or those of a
+/// role of the library's own making).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    pub level: Role,
+    pub hide: Vec<String>,
+}
+
+impl View {
+    /// What someone with this role sees, nothing more hidden.
+    pub fn of(role: Role) -> Self {
+        Self { level: role, hide: Vec::new() }
+    }
+
+    pub fn from_sees(sees: &hyrust_api_types::Sees) -> Self {
+        Self { level: sees.level.role(), hide: sees.hide.clone() }
+    }
+}
+
 /// What one list of hidden tags hid when the store was at `generation`.
 pub(crate) struct HiddenEntry {
     tags: Vec<String>,
@@ -86,6 +106,27 @@ impl Library {
         out.sort();
         out.dedup();
         Ok(out)
+    }
+
+    /// The tags hidden from a caller with this view.
+    pub fn hidden_tags_seen(&self, view: &View, key_prefix: Option<&str>) -> Result<Vec<String>> {
+        let mut out = self.hidden_tags_for(view.level, key_prefix)?;
+        if !view.hide.is_empty() {
+            out.extend(view.hide.iter().cloned());
+            out.sort();
+            out.dedup();
+        }
+        Ok(out)
+    }
+
+    /// Hidden files for a caller with this view, or None when nothing is
+    /// hidden from them.
+    pub fn hidden_seen(&self, view: &View, key_prefix: Option<&str>) -> Result<Option<Arc<RoaringBitmap>>> {
+        let tags = self.hidden_tags_seen(view, key_prefix)?;
+        if tags.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(self.hidden_files_cached(&tags)?))
     }
 
     /// Every file in any file domain that carries one of these tags, as
@@ -177,7 +218,12 @@ impl Library {
         role: Role,
         key_prefix: Option<&str>,
     ) -> Result<Vec<u32>> {
-        let tags = self.hidden_tags_for(role, key_prefix)?;
+        self.visible_subset_seen(ids, &View::of(role), key_prefix)
+    }
+
+    /// The same for a caller with a view of its own.
+    pub fn visible_subset_seen(&self, ids: &[u32], view: &View, key_prefix: Option<&str>) -> Result<Vec<u32>> {
+        let tags = self.hidden_tags_seen(view, key_prefix)?;
         if tags.is_empty() {
             return Ok(ids.to_vec());
         }

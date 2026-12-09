@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Hyrust
-Comment=Media library with a booru, in the system tray
-Exec=hyrust-desktop
+Comment=Media library with a booru
+Exec=hyrust-app
 Terminal=false
 Categories=Graphics;Viewer;

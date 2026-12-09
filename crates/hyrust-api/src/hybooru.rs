@@ -66,6 +66,12 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/api/tags", get(tags))
         .route("/api/ids", get(ids))
         .route("/api/events", get(events))
+        // when the server was running, for the app's title graph: whoever
+        // may browse the booru may see it
+        .route("/api/uptime", get(crate::uptime::report))
+        // how far the server is with the posts' colours (the ambient
+        // colour experiment), for its settings card
+        .route("/api/colours", get(colours))
         .route("/files/{name}", get(file))
         .merge(crate::social::router())
 }
@@ -128,6 +134,23 @@ pub(crate) fn post_json(s: &hyrust_api_types::FileSummary) -> Value {
     })
 }
 
+/// `GET /api/colours`: whether the ambient colour experiment is on, what
+/// the colour worker is doing (`off`, `working`, `done`) and how many
+/// files have their colour of how many.
+async fn colours(State(state): State<SharedState>) -> ApiResult<Json<Value>> {
+    use hyrust_library::access::Rules;
+    use hyrust_library::colours::{DONE, WORKER, WORKING};
+    let lib = Arc::clone(&state.library);
+    let (on, (done, all)) = blocking(move || Ok::<_, hyrust_library::LibraryError>((lib.access_rules()?.feature_on("ambient"), lib.colour_progress()?))).await?;
+    let worker = match WORKER.load(std::sync::atomic::Ordering::Relaxed) {
+        _ if !on => "off",
+        WORKING => "working",
+        DONE => "done",
+        _ => "starting",
+    };
+    Ok(Json(json!({ "on": on, "state": worker, "done": done, "all": all })))
+}
+
 fn posted(ms: u64) -> Option<String> {
     jiff::Timestamp::from_millisecond(ms as i64).ok().map(|t| t.to_string())
 }
@@ -186,17 +209,25 @@ fn off(flag: &str) -> bool {
     matches!(flag.trim(), "0" | "false" | "no" | "off")
 }
 
-/// Posts as a listing gives them: the summary and the votes.
+/// Posts as a listing gives them: the summary, the votes, and the colour
+/// signature for the ambient colour (`hyrust_core::colour`; absent while
+/// the background pass has not reached it).
 fn posts_json(lib: &hyrust_library::Library, ids: &[u32]) -> hyrust_library::Result<Vec<Value>> {
     let summaries = lib.summaries(ids)?;
-    let scores = lib.scores(&summaries.iter().map(|s| s.id).collect::<Vec<u32>>())?;
+    let shown: Vec<u32> = summaries.iter().map(|s| s.id).collect();
+    let scores = lib.scores(&shown)?;
+    let colours = lib.colours(&shown)?;
     Ok(summaries
         .iter()
         .zip(scores)
-        .map(|(s, (up, down))| {
+        .zip(colours)
+        .map(|((s, (up, down)), colour)| {
             let mut p = post_json(s);
             p["up"] = json!(up);
             p["down"] = json!(down);
+            if let Some(c) = colour {
+                p["colour"] = json!(c);
+            }
             p
         })
         .collect())
@@ -325,7 +356,14 @@ async fn posts(
         Ok((res.total as u64, posts_json(&lib, &res.ids)?, side_tags(&res.ids)?))
     })
     .await?;
-    let mut out = json!({ "posts": posts, "total": total, "pageSize": PAGE_SIZE });
+    // `colours`: the ambient colour (an experiment) is on here, and this
+    // server works out the posts' colours itself, so the apps need not (a
+    // post without one is not done yet)
+    let colours = {
+        use hyrust_library::access::Rules;
+        state.library.access_rules().is_ok_and(|r| r.feature_on("ambient"))
+    };
+    let mut out = json!({ "posts": posts, "total": total, "pageSize": PAGE_SIZE, "colours": colours });
     if first {
         out["tags"] = json!(tags);
     }
@@ -378,6 +416,9 @@ async fn post(
         let (up, down) = lib.score(id)?;
         p["up"] = json!(up);
         p["down"] = json!(down);
+        if let Some(c) = lib.colours(&[id])?.pop().flatten() {
+            p["colour"] = json!(c);
+        }
         Ok(Some(p))
     })
     .await?;
@@ -437,10 +478,10 @@ async fn tags(
         return Ok(Json(json!({ "tags": {} })));
     }
     let lib = Arc::clone(&state.library);
-    let (role, key) = (caller.role, caller.key_prefix.clone());
+    let (view, key) = (caller.view.clone(), caller.key_prefix.clone());
     let user = crate::social::keeper(&caller);
     let hits = blocking(move || {
-        let mut hidden_tags = lib.hidden_tags_for(role, key.as_deref())?;
+        let mut hidden_tags = lib.hidden_tags_seen(&view, key.as_deref())?;
         // Tags blocked for this account are not offered to it either.
         if let Some(u) = user {
             for t in lib.user_blocked_tags(u)? {

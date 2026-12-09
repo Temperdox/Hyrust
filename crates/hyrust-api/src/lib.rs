@@ -10,6 +10,7 @@
 pub mod accounts;
 pub mod backup;
 pub mod booru;
+pub mod discovery;
 pub mod guard;
 pub mod identity;
 mod auth;
@@ -17,9 +18,12 @@ mod handlers;
 pub mod hybooru;
 pub mod hydrus;
 pub mod metrics;
+pub mod presence;
+pub mod access;
 pub mod setup;
 pub mod social;
 pub mod tls;
+pub mod uptime;
 pub mod visibility;
 
 use std::net::SocketAddr;
@@ -47,8 +51,20 @@ pub struct ApiConfig {
     pub bind: Option<SocketAddr>,
     /// Where the Hydrus-compatible API listens, if it is on.
     pub hydrus_bind: Option<SocketAddr>,
+    /// The port the booru listens on, if it is served: told to clients in
+    /// `/version`.
+    pub booru_port: Option<u16>,
     /// Mark session cookies Secure (the API is served over HTTPS).
     pub secure_cookies: bool,
+    /// The listeners serve HTTPS: told to clients in `/ports`.
+    pub https: bool,
+    /// Where the management API and the booru are reached from outside, as
+    /// the owner says: told to clients in `/ports`.
+    pub public_url: Option<String>,
+    pub booru_public_url: Option<String>,
+    /// The discovery listener runs, and the booru says where the other
+    /// listeners are (`discovery`).
+    pub discovery: bool,
     /// Run by the desktop app (`--control-stdin`), which restarts the daemon
     /// on another library when told to.
     pub desktop: bool,
@@ -219,13 +235,16 @@ async fn web_cache_headers(req: axum::extract::Request, next: axum::middleware::
 }
 
 pub fn router(state: SharedState) -> Router {
+    uptime::start(&state);
     let api = Router::new()
         .route("/version", get(handlers::version))
+        .route("/ports", get(discovery::on_api))
         .route("/verify", get(handlers::verify))
         .route("/services", get(handlers::services))
         .route("/stats", get(handlers::stats))
         .route("/stats/activity", get(handlers::activity))
         .route("/status", get(handlers::status))
+        .route("/uptime", get(uptime::uptime))
         .route("/events", get(handlers::events))
         .route("/pages", get(handlers::pages_list))
         .route(
@@ -329,8 +348,14 @@ pub fn router(state: SharedState) -> Router {
             "/access-keys",
             get(handlers::access_keys_list).post(handlers::access_keys_create),
         )
+        .route("/access-keys/current", delete(handlers::access_keys_revoke_own))
         .route("/access-keys/{key}", delete(handlers::access_keys_revoke))
         .route("/access-keys/{key}/role", put(handlers::access_keys_set_role))
+        .route("/access-keys/{key}/sees", put(handlers::access_keys_set_sees))
+        .route("/access-keys/{key}/staff", delete(handlers::access_keys_make_bot))
+        .route("/access-keys/{key}/reveal", get(handlers::access_keys_reveal))
+        .route("/access-keys/{key}/regenerate", post(handlers::access_keys_regenerate))
+        .route("/access-keys/{key}/permissions", put(handlers::access_keys_set_permissions))
         .route("/content-rules", get(handlers::content_rules_get).put(handlers::content_rules_put))
         .route("/tagging-rules", get(handlers::tagging_rules_get).put(handlers::tagging_rules_put))
         .route("/source-tags", get(handlers::source_tags_get).put(handlers::source_tags_put))
@@ -356,6 +381,47 @@ pub fn router(state: SharedState) -> Router {
         .layer(TraceLayer::new_for_http())
 }
 
+/// Resolves when the daemon is asked to stop, however that is asked:
+/// ctrl-c everywhere; SIGTERM (`kill`, systemd, Docker, TrueNAS) and
+/// SIGHUP on Unix; on Windows the console being closed, the user logging
+/// off or the computer shutting down. Every listener waits on its own
+/// copy, so all of them hear it. Before 2026-12-09 only ctrl-c was heard,
+/// and a plain `kill` ended the daemon on the spot.
+pub async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (Ok(mut term), Ok(mut hup)) = (signal(SignalKind::terminate()), signal(SignalKind::hangup())) else {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+            _ = hup.recv() => {}
+        }
+    }
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_logoff, ctrl_shutdown};
+        let (Ok(mut close), Ok(mut brk), Ok(mut logoff), Ok(mut down)) = (ctrl_close(), ctrl_break(), ctrl_logoff(), ctrl_shutdown()) else {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = close.recv() => {}
+            _ = brk.recv() => {}
+            _ = logoff.recv() => {}
+            _ = down.recv() => {}
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 /// Serves the native API (and the web app, when given) on `addr`, over
 /// HTTPS when `tls` is set.
 pub async fn serve(
@@ -365,8 +431,8 @@ pub async fn serve(
     tls: Option<&tls::Tls>,
 ) -> std::io::Result<()> {
     serve_until(state, addr, web_dir, tls, async {
-        let _ = tokio::signal::ctrl_c().await;
-        tracing::info!("shutting down");
+        shutdown_signal().await;
+        tracing::info!("asked to stop: finishing the requests under way");
     })
     .await
 }

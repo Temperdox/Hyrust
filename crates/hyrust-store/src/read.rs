@@ -101,6 +101,31 @@ impl ReadTxn {
         Ok(out)
     }
 
+    /// A file's colour signature (ten bytes), if worked out.
+    /// (The table is made by the first one kept: a library from before it
+    /// has none, and no schema change, so an older server still opens it.)
+    pub fn colour(&self, id: FileId) -> Result<Option<Vec<u8>>> {
+        match self.txn.open_table(tables::COLOURS) {
+            Ok(t) => Ok(t.get(id.raw())?.map(|g| g.value().to_vec())),
+            Err(redb::TableError::TableDoesNotExist(_)) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The files whose colour signature is worked out.
+    pub fn coloured_ids(&self) -> Result<RoaringBitmap> {
+        let t = match self.txn.open_table(tables::COLOURS) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(RoaringBitmap::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut bm = RoaringBitmap::new();
+        for entry in t.iter()? {
+            bm.insert(entry?.0.value());
+        }
+        Ok(bm)
+    }
+
     pub fn phash_count(&self) -> Result<u64> {
         Ok(self.txn.open_table(tables::PHASHES)?.len()?)
     }
@@ -492,6 +517,17 @@ impl ReadTxn {
     pub fn session(&self, token_hash: &[u8; 32]) -> Result<Option<SessionRecord>> {
         let t = self.txn.open_table(tables::SESSIONS)?;
         t.get(token_hash)?.map(|g| decode_json(g.value())).transpose()
+    }
+
+    /// Every session with the hash it is kept under.
+    pub fn sessions_keyed(&self) -> Result<Vec<([u8; 32], SessionRecord)>> {
+        let t = self.txn.open_table(tables::SESSIONS)?;
+        let mut out = Vec::new();
+        for entry in t.iter()? {
+            let (k, v) = entry?;
+            out.push((k.value(), decode_json(v.value())?));
+        }
+        Ok(out)
     }
 
     pub fn sessions(&self) -> Result<Vec<SessionRecord>> {

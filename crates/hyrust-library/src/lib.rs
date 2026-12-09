@@ -23,11 +23,16 @@ mod import;
 mod jobs;
 pub mod network;
 pub mod notices;
+pub mod presence;
+pub mod key_accounts;
+pub mod access;
 mod ops;
+pub mod colours;
 mod pages;
 mod quality;
 pub mod recover;
 pub mod reports;
+pub mod roles;
 pub mod social;
 mod rules;
 mod search;
@@ -109,8 +114,8 @@ pub type Result<T> = std::result::Result<T, LibraryError>;
 /// and the owner are people, not keys.
 fn key_role(role: hyrust_core::Role) -> Result<()> {
     match role {
-        hyrust_core::Role::Guest | hyrust_core::Role::Unverified | hyrust_core::Role::Owner => {
-            Err(LibraryError::Invalid("a key's role is admin, moderator or user".into()))
+        hyrust_core::Role::Unverified | hyrust_core::Role::Owner | hyrust_core::Role::Bot => {
+            Err(LibraryError::Invalid("a key sees what an admin, a moderator, a user or a guest does".into()))
         }
         _ => Ok(()),
     }
@@ -151,6 +156,8 @@ impl Library {
         Store::create(&db)?;
         let lib = Self::open(root)?;
         lib.layout.create_dirs()?;
+        // a new library has no keys from before keys were bots
+        lib.put_staff_keys(&Default::default())?;
         Ok(lib)
     }
 
@@ -180,6 +187,19 @@ impl Library {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Remove temporary files a run stopped hard left in the file store
+    /// and the library folder (`write::clear_stale_temps`): only the
+    /// program's own pattern, from another run, older than ten minutes.
+    /// Reads every store folder once: for a background task at start.
+    pub fn clear_stale_temps(&self) -> usize {
+        let layout = self.layout();
+        let dirs = FileStoreLayout::file_prefixes()
+            .map(|p| layout.files_root().join(p))
+            .chain(FileStoreLayout::thumb_prefixes().map(|p| layout.thumbs_root().join(p)))
+            .chain([self.root().to_path_buf()]);
+        write::clear_stale_temps(dirs, std::time::Duration::from_secs(600))
     }
 
     pub fn layout(&self) -> &FileStoreLayout {
@@ -391,6 +411,10 @@ impl Library {
     }
 
     pub fn access_keys(&self) -> Result<Vec<AccessKeyInfo>> {
+        let owners = self.key_owners()?;
+        let hides = self.all_key_hides()?;
+        let staff = self.staff_keys()?;
+        let names: std::collections::HashMap<u32, String> = self.store.read()?.users()?.into_iter().map(|(id, u)| (id, u.name)).collect();
         Ok(self
             .store
             .read()?
@@ -402,8 +426,90 @@ impl Library {
                 permissions: r.permissions,
                 created_ms: r.created_ms,
                 role: r.role,
+                sees: self.sees_of(&k, r.role, &hides),
+                staff: staff.get(&encode_hex(&k[..8])).copied().filter(|_| !owners.contains_key(&encode_hex(&k[..4]))),
+                account: owners.get(&encode_hex(&k[..4])).and_then(|id| names.get(id).cloned()),
             })
             .collect())
+    }
+
+    /// The one key a full key or a start of it names.
+    fn one_key(&self, hex_or_prefix: &str) -> Result<Option<([u8; 32], AccessKeyRecord)>> {
+        let needle = hex_or_prefix.trim().to_ascii_lowercase();
+        if needle.len() < 4 {
+            return Ok(None);
+        }
+        let mut found = self.store.read()?.access_keys()?.into_iter().filter(|(k, _)| encode_hex(k).starts_with(&needle));
+        Ok(match (found.next(), found.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        })
+    }
+
+    /// The account a key acts as, if any (by full key or unique prefix).
+    pub fn access_key_account(&self, hex_or_prefix: &str) -> Result<Option<u32>> {
+        let Some((key, _)) = self.one_key(hex_or_prefix)? else { return Ok(None) };
+        Ok(self.key_owners()?.get(&encode_hex(&key[..4])).copied())
+    }
+
+    /// Change what a key may do. False: no such key.
+    pub fn set_access_key_permissions(&self, hex_or_prefix: &str, permissions: &[Permission]) -> Result<bool> {
+        let Some((key, mut rec)) = self.one_key(hex_or_prefix)? else { return Ok(false) };
+        let mut perms = permissions.to_vec();
+        perms.sort();
+        perms.dedup();
+        rec.permissions = perms;
+        let mut w = self.store.write()?;
+        w.put_access_key(&key, &rec)?;
+        w.commit()?;
+        Ok(true)
+    }
+
+    /// The whole key, to copy again (the server keeps it, as Hydrus does).
+    pub fn reveal_access_key(&self, hex_or_prefix: &str) -> Result<Option<String>> {
+        Ok(self.one_key(hex_or_prefix)?.map(|(k, _)| encode_hex(&k)))
+    }
+
+    /// A new key in place of an old one: the same name, permissions and
+    /// what it sees, the same account if it acts as one, named in the same
+    /// content and tagging rules. The old key stops working at once. The
+    /// new key, to be shown once; none: no such key.
+    pub fn regenerate_access_key(&self, hex_or_prefix: &str) -> Result<Option<String>> {
+        let Some((old, rec)) = self.one_key(hex_or_prefix)? else { return Ok(None) };
+        let new: [u8; 32] = rand::random();
+        let (old_hex, new_hex) = (encode_hex(&old), encode_hex(&new));
+        {
+            let mut w = self.store.write()?;
+            w.put_access_key(&new, &AccessKeyRecord { created_ms: now_ms(), ..rec })?;
+            w.revoke_access_key(&old)?;
+            w.commit()?;
+        }
+        self.move_key_settings(&old_hex, &new_hex)?;
+        // rules that name the key by a start of it name the new one
+        let renamed = |scope: &mut hyrust_api_types::RuleScope| {
+            if let hyrust_api_types::RuleScope::Keys { prefixes } = scope {
+                for p in prefixes.iter_mut() {
+                    let low = p.trim().to_ascii_lowercase();
+                    if !low.is_empty() && old_hex.starts_with(&low) {
+                        *p = new_hex[..low.len().max(8)].to_string();
+                    }
+                }
+            }
+        };
+        let mut content = self.content_rules()?;
+        let before = content.clone();
+        content.rules.iter_mut().for_each(|r| renamed(&mut r.scope));
+        if content != before {
+            self.set_content_rules(content)?;
+        }
+        let mut tagging = self.tagging_rules()?;
+        let before = tagging.clone();
+        tagging.rules.iter_mut().for_each(|r| renamed(&mut r.scope));
+        if tagging != before {
+            self.set_tagging_rules(tagging)?;
+        }
+        self.emit(hyrust_api_types::Change::ContentRulesChanged);
+        Ok(Some(new_hex))
     }
 
     /// Revoke by full key or by unique prefix.

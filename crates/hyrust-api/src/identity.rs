@@ -123,7 +123,7 @@ pub async fn proxy_user(state: &SharedState, peer: Option<SocketAddr>, headers: 
         return Err(ApiError::forbidden("this account is disabled"));
     }
     let permissions = hyrust_library::accounts::effective_permissions(&rec);
-    Ok(Some(SessionUser { id, name: rec.name, role: rec.role, permissions }))
+    Ok(Some(SessionUser { id, name: rec.name, role: rec.role, permissions, sees: None, pages: None }))
 }
 
 // OpenID Connect

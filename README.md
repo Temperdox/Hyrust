@@ -66,7 +66,8 @@ the Tauri desktop shell.
 | `hyrust-api` | Native HTTP API (axum) with Hydrus-style permissions |
 | `hyrust-client` | Blocking Rust client for the API |
 | `hyrustd` | Headless daemon serving the API |
-| `hyrust-connect` | Hyrust Connect: one window onto somebody else's Hyrust and booru, with saved connections (Windows) |
+| `hyrust-app` | The desktop app (egui): the management app and the booru in one window, hosting a server on this computer and connecting to anybody's |
+| `hyrust-desktop`, `hyrust-connect` | The older tray app and Hyrust Connect, replaced by `hyrust-app`; kept in the source, no longer released |
 | `hyrust-cli` | The `hyrust` binary; runs against a local library or a daemon (`--server`) |
 
 ## Install
@@ -79,44 +80,34 @@ the Tauri desktop shell.
   Applications. It is not notarized: the first time, right-click it and
   choose Open.
 - Linux: `hyrust-<version>-linux-x64-desktop.tar.gz`, unpack and run
-  `./install-desktop.sh` (add `--autostart` to start at sign-in). The tray
-  icon needs a desktop with StatusNotifierItem support (KDE, XFCE,
-  Cinnamon, GNOME with the AppIndicator extension).
+  `./install-desktop.sh` (add `--autostart` to start at sign-in).
+- Using somebody else's Hyrust, on Windows:
+  `hyrust-app-<version>-windows-x64.exe` is the app alone, one file,
+  nothing to install.
 
-Starting Hyrust starts everything: the library, the management app and the
-booru. It sits in the system tray (the menu bar on macOS); right-click
-the icon to open Hyrust or the booru in your browser, stop or start the
-booru or Hyrust on their own, or quit, which stops both. The library and
-`desktop.toml` live in `%APPDATA%\Hyrust`, `~/Library/Application
-Support/Hyrust` or `~/.local/share/hyrust`. By default everything stays on
-this computer (127.0.0.1) and needs no sign-in; set `host = "0.0.0.0"` in
-`desktop.toml` to reach it from your phone or other computers, and Hyrust
-then asks for keys and accounts (the first admin key is written to
-`admin-key.txt` beside it).
+Hyrust is one window with two views, switched at the top right: **Hyrust**,
+the management app, and the **Booru**. The first time, it opens on the
+connect page:
 
-On Windows, Hyrust and the booru open in the app's own windows, not in a
-browser tab (they are the same pages, shown by the webview that is part of
-Windows; `window = false` in `desktop.toml` goes back to the browser). To
-use the app for a Hyrust that runs somewhere else, such as a NAS, start it
-once as `hyrust-desktop --server http://your-nas:8787` (add
-`--booru http://your-nas:8872` if the booru is elsewhere): it remembers
-that, starts nothing on this computer, and its tray menu opens that
-server's Hyrust and booru, which ask for a sign-in themselves.
-`--server none` goes back to a library on this computer.
+- **Host your own** starts a Hyrust server on this computer, with its
+  library in a folder you choose, and connects to it. Its rail button,
+  **Server**, holds the rest: letting other devices (your phone, other
+  computers, through port forwarding or Tailscale) connect with a key or an
+  account, HTTPS, the ports, starting it when the app opens, and the log.
+  While it hosts, closing the window keeps the server running in the system
+  tray (the menu bar on macOS; on Linux closing stops it).
+- **Connect** to a server somewhere else, such as a NAS: its name is
+  enough (`nas`, or `hyrust.example.ts.net`), the app finds the ports and
+  whether it speaks HTTPS. Sign in with an account, or with an invite key
+  the server's owner made for you.
 
-### Hyrust Connect: an app for somebody else's Hyrust
-
-`hyrust-connect.exe` (Windows; one file, nothing to install) is for a person
-who uses a Hyrust that somebody else runs. It starts no library of its own.
-It is one window: a bar along the top switches between **Hyrust** and the
-**Booru** of the connection in use (each keeps its place while the other is
-shown), and carries one button for every saved connection, so going to
-another is one click. The **+** opens the connections page, where a
-connection is added (a name, the Hyrust address as it would be typed into a
-browser, and the booru's address if it is not the same computer on port
-8872), changed or removed. The first time it opens there is only that page.
-Each server asks for its own sign-in and the app remembers it. Connections
-are kept in `%APPDATA%\Hyrust Connect\connections.toml`.
+Saved connections are listed in the box beside the view switch; choosing
+one moves to it. Signing in to an account on Hyrust signs you in to its
+booru too. Settings live in `%APPDATA%\Hyrust`, `~/Library/Application
+Support/Hyrust` or `~/.local/share/hyrust`; saved sign-ins are kept by the
+system's credential store, not in a file. Updating from the older tray app
+(`hyrust-desktop`) or Hyrust Connect carries over the library, the server
+settings and the saved connections by themselves.
 
 **Coming from Hydrus?** The first time Hyrust opens, it asks how to start:
 

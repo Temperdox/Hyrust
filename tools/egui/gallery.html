@@ -1,0 +1,131 @@
+<!doctype html>
+<!-- The web app's own controls, laid out the same as the egui gallery
+     (crates/hyrust-app/src/gallery.rs). Open it in a browser, or take its
+     picture with headless Chrome, and compare with `hyrust-app --screenshot`.
+     Dark, as the app is, unless ?light is in the address; ?accent=ocean and ?focus give the other looks. -->
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../../apps/web/src/styles.css">
+<style>
+  body { padding: 24px; display: flex; gap: 24px; align-items: flex-start; }
+  form { flex: none; }
+  .chrome { flex: none; width: 560px; box-sizing: border-box; display: flex; gap: 20px; align-items: flex-start; background: var(--card);
+            border: 1px solid var(--line); padding: 28px; border-radius: var(--radius); box-shadow: var(--shadow); }
+  .chrome .rail { border-radius: 12px; width: 76px; flex: none; }
+  .chrome .rail .logo { margin-bottom: 10px; display: grid; }
+  .chrome .col { display: grid; gap: 14px; min-width: 0; justify-items: start; }
+  .chrome .tabs { overflow: visible; padding: 0; flex-wrap: wrap; }
+  .chrome .toast { width: 360px; box-sizing: border-box; }
+  .chrome .toast-bar.alone { width: 360px; }
+  .chrome .toast-bar.alone i { animation: none; transform: translateX(-100%); }
+  .pagecol { flex: none; width: 480px; display: grid; gap: 16px; justify-items: start; }
+  .pagecol .section { width: 100%; box-sizing: border-box; }
+  .pagecol .cells { display: flex; gap: 8px; }
+  .pagecol .cell { width: 120px; height: 120px; box-sizing: border-box; }
+  .pagecol .states { display: flex; gap: 12px; font-size: 12px; }
+  .pagecol .statusbar .live, .pagecol .statusbar .sync { margin-right: 0; }
+  .pagecol .statusbar { display: flex; padding: 0; min-height: 0; }
+  form { width: 440px; display: grid; gap: 14px; background: var(--card); border: 1px solid var(--line);
+         padding: 28px; border-radius: var(--radius); box-shadow: var(--shadow); }
+  h1 { margin: 0; }
+  .row > .seg { justify-self: start; }
+  input[type="range"] { display: block; }
+  textarea { resize: none; }
+</style>
+</head>
+<body>
+<form onsubmit="return false">
+  <h1>Hyrust</h1>
+  <div class="row">
+    <button type="button">Plain</button>
+    <button type="button" class="primary">Primary</button>
+    <button type="button" class="on">Pressed</button>
+    <button type="button" class="danger">Danger</button>
+    <button type="button" class="link">Link</button>
+  </div>
+  <div class="row">
+    <button type="button" class="small">Small</button>
+    <button type="button" disabled>Disabled</button>
+    <button type="button" class="primary" disabled>Disabled</button>
+  </div>
+  <div class="row">
+    <div class="seg" id="seg">
+      <span class="seg-thumb"></span>
+      <button type="button">account</button>
+      <button type="button" class="on">access key</button>
+      <button type="button">guest</button>
+    </div>
+  </div>
+  <label>Server <input value="http://nas:8787"></label>
+  <label>Access key <input type="password" value="secret"></label>
+  <label>Empty <input placeholder="leave empty if the daemon runs with --no-auth"></label>
+  <div class="row">
+    <button type="button" class="select" style="width: 160px">import time</button>
+    <label class="inline"><input type="checkbox" checked> ticked</label>
+    <label class="inline"><input type="checkbox"> not ticked</label>
+  </div>
+  <div><input type="range" min="0" max="100" value="40" style="--fill: 40%"></div>
+  <textarea rows="2">A text area
+with two lines</textarea>
+  <button type="button" style="justify-content: center">Connect</button>
+</form>
+<div class="chrome">
+  <nav class="rail">
+    <div class="logo"><svg viewBox="0 0 32 32" width="30" height="30"><defs><linearGradient id="hy-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff8a5c"/><stop offset="1" stop-color="#ff4f93"/></linearGradient></defs><rect x="4" y="4" width="9" height="24" rx="4.5" fill="url(#hy-grad)"/><rect x="19" y="4" width="9" height="24" rx="4.5" fill="url(#hy-grad)"/><rect x="4" y="12" width="24" height="8" rx="4" fill="url(#hy-grad)" opacity="0.9"/></svg></div>
+    <button type="button" class="rail-btn active"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></svg></button>
+    <button type="button" class="rail-btn"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13h5l1.5 2.5h5L16 13h5"/><path d="M5 5h14l2 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6z"/></svg><span class="badge">12</span></button>
+    <button type="button" class="rail-btn"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></button>
+    <button type="button" class="rail-btn"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.9 10.4 L21.9 13.6 L19.1 14.0 L18.5 15.6 L20.1 17.9 L17.9 20.1 L15.6 18.5 L14.0 19.1 L13.6 21.9 L10.4 21.9 L10.0 19.1 L8.4 18.5 L6.1 20.1 L3.9 17.9 L5.5 15.6 L4.9 14.0 L2.1 13.6 L2.1 10.4 L4.9 10.0 L5.5 8.4 L3.9 6.1 L6.1 3.9 L8.4 5.5 L10.0 4.9 L10.4 2.1 L13.6 2.1 L14.0 4.9 L15.6 5.5 L17.9 3.9 L20.1 6.1 L18.5 8.4 L19.1 10.0Z"/><circle cx="12" cy="12" r="3.5"/></svg></button>
+  </nav>
+  <div class="col">
+    <div class="tabs">
+      <div class="tab active"><span class="tab-icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></svg></span><span class="tab-title">files</span><span class="tab-count">1,204</span><button type="button" class="close"><svg viewBox="0 0 10 10" width="8" height="8"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"/></svg></button></div>
+      <div class="tab"><span class="tab-icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13h5l1.5 2.5h5L16 13h5"/><path d="M5 5h14l2 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6z"/></svg></span><span class="tab-title">inbox</span><span class="tab-count">12</span><button type="button" class="close"><svg viewBox="0 0 10 10" width="8" height="8"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"/></svg></button></div>
+      <div class="tab"><span class="tab-icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span><span class="tab-title">downloads</span></div>
+    </div>
+    <div class="stat-pills"><span class="pill">files <b>1,204</b></span><span class="pill">inbox <b>12</b></span></div>
+    <div class="row"><span class="chip">plain</span><span class="chip active">active</span><span class="chip warn">warn</span><button type="button" class="chip">button</button></div>
+    <div class="row" id="tags"></div>
+    <div class="toast"><div class="toast-head"><b class="toast-title">Downloading</b></div><p class="toast-line">14 of 40 files</p><div class="toast-bar"><i style="width: 35%; transition: none"></i></div></div>
+    <div class="toast-bar alone indeterminate"><i></i></div>
+  </div>
+</div>
+<div class="pagecol">
+  <div class="section taglist-panel">
+    <div class="section-head"><span class="head-title">tags</span></div>
+    <ul class="listbox taglist">
+      <li class="ns ns-creator"><span class="tag">creator:someone</span><span class="count">12</span><button type="button" class="x">×</button></li>
+      <li class="ns ns-character selected"><span class="tag">character:a hero</span><span class="count">3</span><button type="button" class="x">×</button></li>
+      <li class="ns ns-series"><span class="tag">series:a story</span><span class="count">40</span><button type="button" class="x">×</button></li>
+      <li class="ns-none"><span class="tag">blue sky</span><span class="count">1,204</span><button type="button" class="x">×</button></li>
+      <li class="ns ns-meta"><span class="tag">meta:animated</span></li>
+      <li class="ns ns-page negative"><span class="tag">page:3</span></li>
+    </ul>
+  </div>
+  <div class="cells">
+    <div class="cell"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='100'%3E%3Crect width='150' height='100' fill='%234aa78c'/%3E%3C/svg%3E"></div>
+    <div class="cell inbox selected"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='100'%3E%3Crect width='150' height='100' fill='%234aa78c'/%3E%3C/svg%3E"><div class="banner"><span class="banner-text">someone</span><span class="banner-icons"><span class="duration">0:12</span></span></div></div>
+  </div>
+  <div class="statusbar"><span class="live live"><span style="width:8px;height:8px;border-radius:50%;background:currentColor"></span>live</span><span class="live offline"><span style="width:8px;height:8px;border-radius:50%;background:currentColor"></span>offline</span><span class="live"><span style="width:8px;height:8px;border-radius:50%;background:currentColor"></span>connecting</span><span class="sync busy">saving</span></div>
+  <div class="statusbar"><span class="statusbar-text">1,204 files, 2 selected</span></div>
+</div>
+<script>
+  // tagHue from apps/web/src/state/tagColor.ts
+  function tagHue(t) { let h = 0x811c9dc5; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193); } h = (h >>> 0) % 360;
+    const d = (a, b) => { const x = Math.abs(a - b) % 360; return x > 180 ? 360 - x : x; };
+    for (const s of [0, 35, 145, 212, 262]) if (d(h, s) < 20) h = (s + 20 + (h >= s ? 0 : 180)) % 360; return h; }
+  for (const t of ["creator:someone", "blue sky", "meta:animated", "tree", "zzz"]) {
+    const e = document.createElement("span"); e.className = "q-tag"; e.textContent = t; e.style.setProperty("--tag-h", tagHue(t)); document.getElementById("tags").append(e); }
+
+  const q = new URLSearchParams(location.search);
+  if (!q.has("light")) document.documentElement.dataset.mode = "dark";
+  if (q.get("accent")) document.documentElement.dataset.theme = q.get("accent");
+  if (q.has("focus")) { const i = document.querySelector("input"); i.focus(); i.setSelectionRange(99, 99); }
+  const on = document.querySelector("#seg button.on"), thumb = document.querySelector("#seg .seg-thumb");
+  thumb.style.transition = "none";
+  thumb.style.transform = `translateX(${on.offsetLeft}px)`;
+  thumb.style.width = on.offsetWidth + "px";
+</script>
+</body>
+</html>

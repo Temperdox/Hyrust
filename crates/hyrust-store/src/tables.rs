@@ -34,6 +34,9 @@ pub const MAPPING_ACTORS: TableDefinition<(u16, u32, u32), &str> = TableDefiniti
 pub const INBOX: TableDefinition<&str, &[u8]> = TableDefinition::new("inbox");
 /// FileId -> postcard(Vec<[u8; 8]>) perceptual hashes
 pub const PHASHES: TableDefinition<u32, &[u8]> = TableDefinition::new("phashes");
+/// Each file's colour signature (`hyrust_core::colour`, ten bytes), for
+/// the booru's ambient colour; worked out in the background.
+pub const COLOURS: TableDefinition<u32, &[u8]> = TableDefinition::new("colours");
 /// url string -> url id
 pub const URL_IDS: TableDefinition<&str, u32> = TableDefinition::new("url_ids");
 /// url id -> url string
@@ -171,6 +174,7 @@ pub fn create_all(txn: &WriteTransaction) -> Result<()> {
     txn.open_table(MAPPING_ACTORS)?;
     txn.open_table(INBOX)?;
     txn.open_table(PHASHES)?;
+    txn.open_table(COLOURS)?;
     txn.open_table(URL_IDS)?;
     txn.open_table(URL_STRINGS)?;
     txn.open_table(FILE_URLS)?;

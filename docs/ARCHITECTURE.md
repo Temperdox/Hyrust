@@ -511,6 +511,46 @@ Pinning rule: a crate younger than six months or with a single owner is pinned
 to an exact version (`=x.y.z`) so `cargo update` cannot pull an unreviewed
 release. Cargo.lock checksums protect the pinned version from tampering.
 
+### The egui app's video player
+
+The egui app (`hyrust-app`, the released desktop app) plays video and audio itself,
+behind its `video` feature (off by default, so the workspace builds
+without any of this).
+
+- **FFmpeg is linked here, and only here.** The rule below ("ffmpeg is a
+  runtime binary, never linked") still holds for the daemon and the
+  command-line tools; the desktop app is the exception, because a player
+  needs the decoders in its own process. It links FFmpeg's **LGPL shared
+  build** (FFmpeg-Builds, `ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip`,
+  checked against the release's `checksums.sha256`), unpacked to the
+  folder `FFMPEG_DIR` names (`third_party/ffmpeg`, not in the
+  repository). Linking is dynamic: `avcodec`, `avformat`, `avutil`,
+  `swresample` and `swscale` DLLs (about 125 MB) ship beside the program
+  with FFmpeg's `LICENSE.txt`, which is what the LGPL asks of a program
+  under another licence. A GPL build must not be put there: it would make
+  the shipped app GPL.
+- `ffmpeg-next =9.1.0` with `ffmpeg-sys-next 9.1.1` (zmwangx; about 10
+  million downloads each; the usual Rust bindings). The `-sys` crate has a
+  build script: with `FFMPEG_DIR` set it compiles nothing of FFmpeg, runs
+  `bindgen` over the headers (which needs libclang, so LLVM on the build
+  machine) and compiles one small C program with the system compiler to
+  read version macros. Its `build` feature, which would clone and build
+  FFmpeg, is off. Only the `codec`, `format`, `software-resampling` and
+  `software-scaling` features are on. Pinned.
+- `cpal 0.18` (RustAudio; 33 million downloads): the sound output. On
+  Windows it talks to WASAPI through the `windows` crate eframe already
+  brings; no C.
+- Build machine only: a C compiler (MSVC Build Tools) and LLVM. A machine
+  that runs the built app needs neither.
+
+### The egui app's credential store
+
+- `hyrust-app` asks for `windows-sys 0.61` directly (Windows only), with
+  the `Win32_Security_Credentials` feature: the Credential Manager calls
+  for `src/vault.rs`. Not a new crate: the same one and the same version
+  `hyrust-connect` uses and eframe already pulls in. Bindings only, no
+  build script that compiles anything.
+
 ### TypeScript bindings and web app
 
 - `ts-rs 12` (Aleph-Alpha/NyxCode, 26 million downloads, since 2020). Derives
@@ -658,7 +698,13 @@ work on bytes; `postcard` builds without default features, dropping
   macOS, and on Linux `ksni` with `zbus`/`zvariant` and the smol async stack;
   55 crates in all. Build scripts only probe the compiler or set cfgs;
   network and process use is where each crate's job puts it. No C on any
-  target. **Accepted.**
+  target. **Accepted.** Since 2026-12-09 the egui app (`hyrust-app`) uses
+  the same crate, version and features on Windows and macOS for its tray
+  icon while it hosts a server; nothing new in the lock file. Its Server
+  page lists this computer's addresses through `GetAdaptersAddresses`:
+  three more features of the `windows-sys` it already has
+  (`Win32_NetworkManagement_IpHelper`, `..._Ndis`, `Win32_Networking_WinSock`),
+  no new crate.
 - `wry =0.58.2` (tauri-apps: the Tauri team's webview library, the one
   inside Tauri), Windows only, with `default-features = false`: the app's
   own windows are the system webview (WebView2) in a plain Win32 window

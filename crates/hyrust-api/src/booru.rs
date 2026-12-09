@@ -89,6 +89,8 @@ pub fn router(state: SharedState, dir: Option<PathBuf>) -> Router {
         .route("/login", get(move || async move { login_pages.get("login.html", LOGIN) }))
         .route("/logout", get(logout))
         .route("/health", get(|| async { "ok" }))
+        // where the server's other listeners are, while discovery is on
+        .route("/api/v1/ports", get(crate::discovery::shared))
         .route("/vendor/{*path}", get(move |path: Path<String>, headers: HeaderMap| vendor(vendor_pages.clone(), path, headers)))
         .route("/auth/oidc/start", get(identity::booru_oidc_start))
         .route("/auth/oidc/callback", get(identity::booru_oidc_callback))
@@ -254,7 +256,7 @@ async fn authenticate(State(state): State<SharedState>, mut req: Request, next: 
         if cred.starts_with(hyrust_library::accounts::TOKEN_PREFIX) {
             crate::blocking(move || lib.session_user(&c)).await?.map(Caller::from_session)
         } else {
-            crate::blocking(move || lib.verify_access_key(&c)).await?.map(|r| Caller::from_record(&cred, r))
+            crate::blocking(move || lib.key_holder(&c)).await?.map(|h| Caller::from_key(&cred, h))
         }
     } else {
         None
@@ -283,16 +285,16 @@ async fn authenticate(State(state): State<SharedState>, mut req: Request, next: 
         None if path == "/" => return Ok(Redirect::to("/login").into_response()),
         None => return Err(ApiError::new(StatusCode::UNAUTHORIZED, "sign in to browse")),
     };
+    crate::access::gate(&state, &caller, &path).await?;
+    crate::presence::seen(&state, &caller);
     req.extensions_mut().insert(caller);
     Ok(next.run(req).await)
 }
 
 /// Serve the booru on `addr` (HTTPS with the daemon's certificate when
-/// given) until ctrl-c.
+/// given) until the daemon is asked to stop (`shutdown_signal`).
 pub async fn serve(state: SharedState, addr: SocketAddr, dir: Option<PathBuf>, tls: Option<&crate::tls::Tls>) -> std::io::Result<()> {
-    serve_until(state, addr, dir, tls, async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
+    serve_until(state, addr, dir, tls, crate::shutdown_signal())
     .await
 }
 

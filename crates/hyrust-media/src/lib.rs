@@ -4,6 +4,7 @@
 //! Everything here is pure Rust. Video goes through an ffmpeg sidecar
 //! (`video`): the binaries run as child processes, nothing is linked.
 
+pub mod colour;
 pub mod hash;
 pub mod phash;
 pub mod quality;
@@ -14,6 +15,7 @@ pub mod video;
 use hyrust_core::Mime;
 use thiserror::Error;
 
+pub use colour::colour_signature;
 pub use hash::{FileHashes, MultiHasher, hash_bytes, hash_file, hash_reader};
 pub use phash::{phash_from_bytes, phash_image};
 pub use sniff::{detect_mime, probe};

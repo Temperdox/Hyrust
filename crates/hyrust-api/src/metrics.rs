@@ -56,6 +56,10 @@ pub struct Metrics {
     pub event_streams: AtomicU64,
     /// Key prefix -> last request (unix ms).
     keys_seen: Mutex<HashMap<String, u64>>,
+    /// When the daemon was running, kept from the first router made.
+    pub uptime: std::sync::OnceLock<crate::uptime::Uptime>,
+    /// Which accounts are using the server, and since when (`presence`).
+    pub presence: crate::presence::Live,
 }
 
 impl Default for Metrics {
@@ -68,6 +72,8 @@ impl Default for Metrics {
             hydrus_up: AtomicBool::new(false),
             event_streams: AtomicU64::new(0),
             keys_seen: Mutex::new(HashMap::new()),
+            uptime: std::sync::OnceLock::new(),
+            presence: crate::presence::Live::default(),
         }
     }
 }

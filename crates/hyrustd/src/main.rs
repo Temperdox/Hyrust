@@ -52,6 +52,24 @@ struct Args {
     /// Do not serve the Hydrus-compatible Client API.
     #[arg(long)]
     no_hydrus_api: bool,
+    /// Port of the discovery listener (on the bind address's ip): it
+    /// answers only which ports the server uses, so apps find it by its
+    /// name alone.
+    #[arg(long, env = "HYRUST_DISCOVERY_PORT", default_value_t = hyrust_api::discovery::DISCOVERY_PORT)]
+    discovery_port: u16,
+    /// No discovery listener, and the booru does not say where the
+    /// management API is: the server is found only by those who know its
+    /// ports.
+    #[arg(long, env = "HYRUST_NO_DISCOVERY")]
+    no_discovery: bool,
+    /// Where the management API is reached from outside, when that is not
+    /// this computer's name and the port (a reverse proxy, a Tailscale
+    /// sidecar): apps that find the server are told it.
+    #[arg(long, env = "HYRUST_PUBLIC_URL")]
+    public_url: Option<String>,
+    /// Where the booru is reached from outside, likewise.
+    #[arg(long, env = "HYRUST_BOORU_PUBLIC_URL")]
+    booru_public_url: Option<String>,
     /// Address of the booru (the browsing front end, with sign-in and
     /// sign-up). Defaults to the bind address's ip on port 8872.
     #[arg(long, env = "HYRUST_BOORU_BIND")]
@@ -89,6 +107,29 @@ struct Args {
 /// The listeners under `--control-stdin`, each started and stopped on its
 /// own: "hyrust" is the management app with the native and
 /// Hydrus-compatible APIs, "booru" the booru.
+/// Where the discovery listener goes: the bind address's ip on the
+/// discovery port. None when it is off, or when that port is one of the
+/// other listeners'.
+fn discovery_addr(args: &Args) -> Option<SocketAddr> {
+    if args.no_discovery {
+        return None;
+    }
+    let taken = [Some(args.bind.port()), (!args.no_booru).then(|| args.booru_bind.map_or(8872, |a| a.port())), (!args.no_hydrus_api).then(|| args.hydrus_bind.map_or(45869, |a| a.port()))];
+    if taken.contains(&Some(args.discovery_port)) {
+        tracing::warn!(port = args.discovery_port, "discovery is off: its port is another listener's");
+        return None;
+    }
+    Some(SocketAddr::new(args.bind.ip(), args.discovery_port))
+}
+
+/// Serve the discovery listener until `shutdown`. A port taken (another
+/// Hyrust on this computer) is said, and the rest runs without it.
+async fn discover(state: Arc<AppState>, addr: SocketAddr, shutdown: impl std::future::Future<Output = ()> + Send + 'static) {
+    if let Err(e) = hyrust_api::discovery::serve_until(state, addr, shutdown).await {
+        tracing::warn!(%addr, error = %e, "discovery listener not started");
+    }
+}
+
 async fn controlled(state: Arc<AppState>, args: &Args, web_dir: Option<PathBuf>, tls: Option<hyrust_api::tls::Tls>) -> Result<()> {
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::sync::oneshot;
@@ -112,6 +153,16 @@ async fn controlled(state: Arc<AppState>, args: &Args, web_dir: Option<PathBuf>,
             }),
             tx,
         ));
+        if let Some(addr) = discovery_addr(args) {
+            let (tx, rx) = oneshot::channel::<()>();
+            let st = Arc::clone(&state);
+            out.push((
+                tokio::spawn(discover(st, addr, async move {
+                    let _ = rx.await;
+                })),
+                tx,
+            ));
+        }
         if let Some(addr) = hydrus_addr {
             let (tx, rx) = oneshot::channel::<()>();
             let (st, t) = (Arc::clone(&state), tls.clone());
@@ -162,6 +213,11 @@ async fn controlled(state: Arc<AppState>, args: &Args, web_dir: Option<PathBuf>,
         !r.is_empty() && r.iter().any(|(t, _)| !t.is_finished())
     }
 
+    // the app hosting this trusts the certificate by it; said before the
+    // first state line, so it is known before anything connects
+    if let Some(t) = &tls {
+        println!("tls {}", t.fingerprint);
+    }
     let mut hyrust: Running = start_hyrust();
     let mut booru: Running = if args.no_booru { Vec::new() } else { start_booru() };
     let say = |h: &Running, b: &Running| {
@@ -174,9 +230,10 @@ async fn controlled(state: Arc<AppState>, args: &Args, web_dir: Option<PathBuf>,
     loop {
         let line = tokio::select! {
             l = lines.next_line() => l,
-            _ = tokio::signal::ctrl_c() => Ok(None),
+            () = hyrust_api::shutdown_signal() => Ok(None),
         };
-        // stdin closed (the desktop app is gone) or ctrl-c: quit
+        // stdin closed (the desktop app is gone), "quit", or a stop asked
+        // for by the system: quit
         let Ok(Some(line)) = line else { break };
         match line.trim() {
             "stop booru" => stop(&mut booru).await,
@@ -198,7 +255,78 @@ async fn controlled(state: Arc<AppState>, args: &Args, web_dir: Option<PathBuf>,
     tracing::info!("shutting down");
     stop(&mut booru).await;
     stop(&mut hyrust).await;
+    finish(&state).await;
     Ok(())
+}
+
+/// The last of a stop, once the listeners are closed: running jobs stop at
+/// their next safe point and go back in the queue, then the store is let go
+/// (it commits whole, so nothing is ever half-written). Says how it went.
+/// Set at the stop: the colour worker finishes the batch in hand and ends.
+static COLOURS_STOP: std::sync::LazyLock<Arc<std::sync::atomic::AtomicBool>> = std::sync::LazyLock::new(Default::default);
+
+/// Each file's colour for the booru's ambient colour, worked out in the
+/// background from the thumbnails on disk (`Library::colour_pass`), while
+/// the `ambient` experiment is on: passes
+/// of a few dozen files with a pause between until none is left, then a
+/// look a minute for new ones. Imports and searches never wait on it.
+fn colour_worker(lib: Arc<Library>) {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    let stop = Arc::clone(&COLOURS_STOP);
+    let mut busy = false;
+    while !stop.load(Ordering::Relaxed) {
+        // an experiment: nothing is worked out while it is off
+        let on = lib.access_rules().is_ok_and(|r| hyrust_library::access::Rules::feature_on(&r, "ambient"));
+        let pass = if on { lib.colour_pass(hyrust_library::colours::BATCH) } else { Ok(0) };
+        {
+            use hyrust_library::colours::{DONE, OFF, WORKER, WORKING};
+            WORKER.store(
+                match &pass {
+                    _ if !on => OFF,
+                    Ok(0) => DONE,
+                    _ => WORKING,
+                },
+                Ordering::Relaxed,
+            );
+        }
+        let pause = match pass {
+            Ok(0) => {
+                if busy {
+                    tracing::info!("colours worked out for every file with a thumbnail");
+                    busy = false;
+                }
+                Duration::from_secs(60)
+            }
+            Ok(_) => {
+                if !busy && let Ok((done, all)) = lib.colour_progress() {
+                    tracing::info!(done, all, "working out the colours of files for the booru's ambient colour");
+                }
+                busy = true;
+                Duration::from_millis(150)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "colour pass failed");
+                Duration::from_secs(60)
+            }
+        };
+        // asleep in short steps: a stop is heard within half a second
+        let until = Instant::now() + pause;
+        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(500).min(until.saturating_duration_since(Instant::now())));
+        }
+    }
+}
+
+async fn finish(state: &hyrust_api::SharedState) {
+    COLOURS_STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+    const JOBS_GRACE: std::time::Duration = std::time::Duration::from_secs(25);
+    let dropped = state.jobs.shutdown(JOBS_GRACE).await;
+    if dropped == 0 {
+        tracing::info!("stopped cleanly");
+    } else {
+        tracing::warn!(jobs = dropped, "stopped; jobs still busy after {}s were left to carry on at the next start", JOBS_GRACE.as_secs());
+    }
 }
 
 /// Daemon-only settings read from the library's `hyrust.toml`.
@@ -334,6 +462,7 @@ async fn main() -> Result<()> {
         config: ApiConfig {
             no_auth: args.no_auth,
             bind: Some(args.bind),
+            booru_port: (!args.no_booru).then(|| args.booru_bind.map_or(8872, |a| a.port())),
             hydrus_bind: if args.no_hydrus_api {
                 None
             } else {
@@ -343,6 +472,10 @@ async fn main() -> Result<()> {
                 )
             },
             secure_cookies: args.tls || args.tls_cert.is_some() || args.tls_key.is_some(),
+            https: args.tls || args.tls_cert.is_some() || args.tls_key.is_some(),
+            discovery: discovery_addr(&args).is_some(),
+            public_url: args.public_url.as_deref().map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty()),
+            booru_public_url: args.booru_public_url.as_deref().map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty()),
             desktop: args.control_stdin,
             allowed_origins: args.allow_origin.clone(),
         },
@@ -380,6 +513,19 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    // what a run stopped hard (or a power cut) left half-written, cleared
+    // in the background: reading the store's 512 folders takes a while
+    let lib = Arc::clone(&state.library);
+    tokio::task::spawn_blocking(move || {
+        let cleared = lib.clear_stale_temps();
+        if cleared > 0 {
+            tracing::info!(files = cleared, "cleared temporary files an earlier run left");
+        }
+    });
+    let lib = Arc::clone(&state.library);
+    if let Err(e) = std::thread::Builder::new().name("colours".into()).spawn(move || colour_worker(lib)) {
+        tracing::warn!(error = %e, "colour worker not started");
+    }
     if args.control_stdin {
         return controlled(state, &args, web_dir, tls).await;
     }
@@ -387,6 +533,9 @@ async fn main() -> Result<()> {
     // is taken (a Hydrus client on the same box, an older booru), say so
     // and carry on without it.
     let mut side = Vec::new();
+    if let Some(addr) = discovery_addr(&args) {
+        side.push(tokio::spawn(discover(Arc::clone(&state), addr, hyrust_api::shutdown_signal())));
+    }
     if !args.no_hydrus_api {
         let hydrus_addr = args
             .hydrus_bind
@@ -407,9 +556,14 @@ async fn main() -> Result<()> {
             }
         }));
     }
-    hyrust_api::serve(state, args.bind, web_dir, tls.as_ref()).await?;
-    for task in side {
-        task.abort();
+    let served = hyrust_api::serve(Arc::clone(&state), args.bind, web_dir, tls.as_ref()).await;
+    // the other listeners heard the same stop; give them their grace too
+    for mut task in side {
+        if tokio::time::timeout(hyrust_api::tls::STOP_GRACE + std::time::Duration::from_secs(1), &mut task).await.is_err() {
+            task.abort();
+        }
     }
+    finish(&state).await;
+    served?;
     Ok(())
 }

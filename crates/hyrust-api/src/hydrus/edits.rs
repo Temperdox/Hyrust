@@ -173,9 +173,9 @@ pub async fn search_tags(State(state): State<SharedState>, Extension(caller): Ex
     let prefix = search.trim().trim_end_matches('*').to_string();
     let lib = Arc::clone(&state.library);
     let display = args.text("tag_display_type").map(|t| t == "display").unwrap_or(false);
-    let (role, key_prefix) = (caller.role, caller.key_prefix.clone());
+    let (view, key_prefix) = (caller.view.clone(), caller.key_prefix.clone());
     let hits = blocking(move || {
-        let hidden_tags = lib.hidden_tags_for(role, key_prefix.as_deref())?;
+        let hidden_tags = lib.hidden_tags_seen(&view, key_prefix.as_deref())?;
         let hidden = if hidden_tags.is_empty() { None } else { Some(lib.hidden_files_cached(&hidden_tags)?) };
         lib.autocomplete_visible(service, &prefix, 100, display, &hidden_tags, hidden.as_deref())
     })
@@ -310,7 +310,7 @@ pub async fn add_tags(State(state): State<SharedState>, Extension(caller): Exten
     }
     let lib = Arc::clone(&state.library);
     let actor = caller.tag_actor(None);
-    let (role, prefix) = (caller.role, caller.key_prefix.clone());
+    let (role, prefix) = (caller.view.level, caller.key_prefix.clone());
     blocking(move || {
         // Files a tagging rule keeps from this key are left alone.
         let ids = lib.taggable(&ids, role, prefix.as_deref())?.allowed;

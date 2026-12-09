@@ -5,6 +5,7 @@
 //! namespaces, the mime enumeration (kept numerically identical to Hydrus so
 //! migrated metadata maps one to one), and the on-disk file store layout.
 
+pub mod colour;
 pub mod hash;
 pub mod ids;
 pub mod layout;

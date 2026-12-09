@@ -302,8 +302,11 @@ impl<'a> axum::extract::connect_info::Connected<axum::serve::IncomingStream<'a, 
     }
 }
 
-/// Serves `app` on `addr`, over TLS when given. `label` names the listener
-/// in the log.
+/// How long a stop waits for requests under way.
+pub const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Serves `app` on `addr`, over TLS when given, until `shutdown`, then for
+/// at most `STOP_GRACE` more. `label` names the listener in the log.
 pub async fn serve_on(
     addr: SocketAddr,
     app: axum::Router,
@@ -313,22 +316,51 @@ pub async fn serve_on(
 ) -> std::io::Result<()> {
     let tcp = TcpListener::bind(addr).await?;
     let local = tcp.local_addr()?;
+    // a stop lets requests under way finish, for a while: the live event
+    // streams (`/events`) never end by themselves and would hold it open
+    let (fired, heard) = tokio::sync::oneshot::channel::<()>();
+    let shutdown = async move {
+        shutdown.await;
+        let _ = fired.send(());
+    };
+    let overdue = async move {
+        if heard.await.is_ok() {
+            tokio::time::sleep(STOP_GRACE).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
     match tls {
         Some(t) => {
             tracing::info!("{label} listening on https://{local}");
             let listener = TlsListener::new(tcp, Arc::clone(&t.config))?;
-            axum::serve(listener, app.into_make_service_with_connect_info::<PeerAddr>()).with_graceful_shutdown(shutdown).await
+            let serve = axum::serve(listener, app.into_make_service_with_connect_info::<PeerAddr>()).with_graceful_shutdown(shutdown);
+            tokio::select! {
+                r = std::future::IntoFuture::into_future(serve) => r,
+                () = overdue => {
+                    tracing::info!("{label}: closing the connections still open");
+                    Ok(())
+                }
+            }
         }
         None => {
             tracing::info!("{label} listening on http://{local}");
-            if !local.ip().is_loopback() {
+            // discovery says only port numbers: nothing to keep secret
+            if !local.ip().is_loopback() && label != "discovery" {
                 tracing::warn!(
                     "{label} serves plain HTTP on {local}: access keys and files cross the network \
                      unencrypted. Fine on a trusted LAN or over Tailscale; before forwarding this \
                      port to the internet, turn on --tls (see docs: HTTPS)"
                 );
             }
-            axum::serve(tcp, app.into_make_service_with_connect_info::<PeerAddr>()).with_graceful_shutdown(shutdown).await
+            let serve = axum::serve(tcp, app.into_make_service_with_connect_info::<PeerAddr>()).with_graceful_shutdown(shutdown);
+            tokio::select! {
+                r = std::future::IntoFuture::into_future(serve) => r,
+                () = overdue => {
+                    tracing::info!("{label}: closing the connections still open");
+                    Ok(())
+                }
+            }
         }
     }
 }

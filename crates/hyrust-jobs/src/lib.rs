@@ -18,7 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -41,6 +41,11 @@ pub enum JobsError {
     WrongState(u64, JobState, &'static str),
     #[error("bad job parameters: {0}")]
     Params(String),
+    /// A route says which country it must come out in, and that could not
+    /// be confirmed, so the job did not start. Usually the route's VPN or
+    /// proxy is down; the job's own settings are fine.
+    #[error("could not check where route \"{route}\" comes out, so nothing was downloaded: {why}. Its VPN or proxy may be down; try again when it is back")]
+    Route { route: String, why: String },
     #[error("task failed: {0}")]
     Join(String),
 }
@@ -50,6 +55,8 @@ pub type Result<T> = std::result::Result<T, JobsError>;
 const CTL_RUN: u8 = 0;
 const CTL_PAUSE: u8 = 1;
 const CTL_CANCEL: u8 = 2;
+/// The daemon is stopping: leave the job queued, to go on at the next start.
+const CTL_STOP: u8 = 3;
 
 /// Most gallery pages one job will walk.
 const MAX_GALLERY_PAGES: u32 = 500;
@@ -65,6 +72,8 @@ pub struct Runner {
     wake: Notify,
     controls: Mutex<HashMap<u64, Arc<AtomicU8>>>,
     running: Mutex<HashMap<u64, tokio::task::JoinHandle<()>>>,
+    /// Set by `shutdown`: nothing new is started.
+    stopping: AtomicBool,
 }
 
 type Boxed = Box<dyn std::error::Error + Send + Sync>;
@@ -162,7 +171,35 @@ impl Runner {
             wake: Notify::new(),
             controls: Mutex::new(HashMap::new()),
             running: Mutex::new(HashMap::new()),
+            stopping: AtomicBool::new(false),
         })
+    }
+
+    /// Stop for the daemon's shutdown: no job is started or checked for
+    /// any more, and every running one is asked to stop at its next safe
+    /// point (between items: a file is never left half-imported) and is put
+    /// back in the queue, to carry on at the next start. Waits up to
+    /// `grace` for them; one still busy then (a long download) is dropped,
+    /// which is safe too: files are written to a temporary name and renamed,
+    /// the store commits whole, and a job left running is queued again at
+    /// the next start. Gives how many jobs had to be dropped.
+    pub async fn shutdown(&self, grace: Duration) -> usize {
+        self.stopping.store(true, Ordering::SeqCst);
+        for c in self.controls.lock().await.values() {
+            // a pause or cancel already asked for stands
+            let _ = c.compare_exchange(CTL_RUN, CTL_STOP, Ordering::SeqCst, Ordering::SeqCst);
+        }
+        let handles: Vec<_> = self.running.lock().await.drain().map(|(_, h)| h).collect();
+        let deadline = Instant::now() + grace;
+        let mut dropped = 0;
+        for mut h in handles {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if tokio::time::timeout(left, &mut h).await.is_err() {
+                h.abort();
+                dropped += 1;
+            }
+        }
+        dropped
     }
 
     pub fn library(&self) -> &Arc<Library> {
@@ -244,6 +281,9 @@ impl Runner {
     }
 
     async fn schedule(self: &Arc<Self>) -> Result<()> {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         {
             let mut running = self.running.lock().await;
             running.retain(|_, h| !h.is_finished());
@@ -303,6 +343,9 @@ impl Runner {
     /// Queue a check for every enabled query whose next check is due and
     /// has no job already queued or running.
     async fn check_subscriptions(&self) -> Result<()> {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let lib = Arc::clone(&self.lib);
         let subs = blocking(move || lib.subscriptions()).await?;
         if subs.is_empty() {
@@ -693,7 +736,7 @@ impl Runner {
                             .await;
                     }
                     Ok(None) => {}
-                    Err(e) => return Err(JobsError::Params(e.to_string())),
+                    Err(e) => return Err(JobsError::Route { route: route.clone(), why: e.to_string() }),
                 }
             }
             // pixiv and fanbox only serve Japan properly and sit behind
@@ -719,6 +762,12 @@ impl Runner {
                         .await?;
                     self.log(id, LogLevel::Info, "paused".into()).await;
                     self.report_subscription(&params, &rec, "paused").await;
+                    return Ok(());
+                }
+                CTL_STOP => {
+                    let lib = Arc::clone(&self.lib);
+                    blocking(move || lib.update_job(id, |r| r.state = JobState::Queued)).await?;
+                    self.log(id, LogLevel::Info, "stopped with the server; it carries on at the next start".into()).await;
                     return Ok(());
                 }
                 CTL_CANCEL => {
@@ -931,7 +980,8 @@ impl Runner {
                         if ctl.load(Ordering::SeqCst) != CTL_RUN {
                             break;
                         }
-                        tokio::time::sleep(Duration::from_secs(15).min(until - Instant::now())).await;
+                        // a second at a time, so a stop is not kept waiting
+                        tokio::time::sleep(Duration::from_secs(1).min(until - Instant::now())).await;
                     }
                     continue;
                 }

@@ -3,13 +3,14 @@
 #   - "Run workflow" on the Actions tab publishes a pre-release, "Hyrust test
 #     build <version>-test.<run number>", for trying a build before a release.
 # Each carries:
-#   - hyrust-<v>-windows-x64-setup.exe   installer (tray app + daemon + CLI + MCP + web app)
+#   - hyrust-<v>-windows-x64-setup.exe   installer (the app + daemon + CLI + MCP + web app)
 #   - hyrust-<v>-windows-x64.zip         the same, unpacked
-#   - hyrust-connect-<v>-windows-x64.exe Hyrust Connect: the app for somebody else's Hyrust (one file)
+#   - hyrust-app-<v>-windows-x64.exe     the app alone, for somebody else's Hyrust (one file)
 #   - hyrust-<v>-macos-universal.dmg     Hyrust.app (Apple silicon and Intel)
-#   - hyrust-<v>-linux-x64-desktop.tar.gz  tray app and the rest, with install-desktop.sh
+#   - hyrust-<v>-linux-x64-desktop.tar.gz  the app and the rest, with install-desktop.sh
 #   - hyrust-<v>-linux-x64-server.tar.gz   static daemon, CLI and MCP server only
-# The desktop builds start the booru with the daemon from the tray app; the
+# The app (hyrust-app, egui) replaced hyrust-desktop and Hyrust Connect: it
+# hosts the daemon from its Server page and connects to anybody's. The
 # server archive starts nothing by itself (see "Install on a server" in the
 # README). Only GitHub's own actions are used; the release is made with the
 # gh CLI the runners carry.
@@ -59,7 +60,7 @@ jobs:
       - name: Toolchain
         run: rustup update stable --no-self-update && rustup default stable
       - name: Build
-        run: cargo build --release --locked -p hyrustd -p hyrust-cli -p hyrust-mcp -p hyrust-desktop -p hyrust-connect
+        run: cargo build --release --locked -p hyrustd -p hyrust-cli -p hyrust-mcp -p hyrust-app
       - name: Version
         id: v
         shell: bash
@@ -77,11 +78,11 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist/windows
-          cp target/release/{hyrust-desktop,hyrustd,hyrust,hyrust-mcp}.exe dist/windows/
+          cp target/release/{hyrust-app,hyrustd,hyrust,hyrust-mcp}.exe dist/windows/
           cp -r web-dist dist/windows/web
           cp README.md dist/windows/
-          # Hyrust Connect goes out by itself: it is for people who run no Hyrust of their own
-          cp target/release/hyrust-connect.exe "dist/hyrust-connect-${{ steps.v.outputs.version }}-windows-x64.exe"
+          # the app also goes out by itself: for people who run no Hyrust of their own
+          cp target/release/hyrust-app.exe "dist/hyrust-app-${{ steps.v.outputs.version }}-windows-x64.exe"
       - name: Installer
         shell: pwsh
         run: |
@@ -112,7 +113,7 @@ jobs:
       - name: Build (Apple silicon and Intel)
         run: |
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo build --release --locked --target "$t" -p hyrustd -p hyrust-cli -p hyrust-mcp -p hyrust-desktop
+            cargo build --release --locked --target "$t" -p hyrustd -p hyrust-cli -p hyrust-mcp -p hyrust-app
           done
       - name: Hyrust.app and the disk image
         run: |
@@ -127,7 +128,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-test.${GITHUB_RUN_NUMBER}"; fi
           app=dist/Hyrust.app
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-          for b in hyrust-desktop hyrustd hyrust hyrust-mcp; do
+          for b in hyrust-app hyrustd hyrust hyrust-mcp; do
             lipo -create -output "$app/Contents/MacOS/$b" \
               "target/aarch64-apple-darwin/release/$b" "target/x86_64-apple-darwin/release/$b"
           done
@@ -157,8 +158,8 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
       - name: Build
         run: |
-          # the desktop build links the system C library (the tray talks D-Bus in pure Rust)
-          cargo build --release --locked -p hyrustd -p hyrust-cli -p hyrust-mcp -p hyrust-desktop
+          # the desktop build links the system C library
+          cargo build --release --locked -p hyrustd -p hyrust-cli -p hyrust-mcp -p hyrust-app
           # the server build is static (musl, rust-lld; see .cargo/config.toml)
           cargo build --release --locked --target x86_64-unknown-linux-musl -p hyrustd -p hyrust-cli -p hyrust-mcp
       - name: Archives
@@ -174,7 +175,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-test.${GITHUB_RUN_NUMBER}"; fi
           d="hyrust-$v-linux-x64-desktop"
           mkdir -p "dist/$d"
-          cp target/release/{hyrust-desktop,hyrustd,hyrust,hyrust-mcp} "dist/$d/"
+          cp target/release/{hyrust-app,hyrustd,hyrust,hyrust-mcp} "dist/$d/"
           cp -r web-dist "dist/$d/web"
           cp packaging/linux/hyrust.desktop packaging/linux/install-desktop.sh README.md "dist/$d/"
           chmod +x "dist/$d/install-desktop.sh"

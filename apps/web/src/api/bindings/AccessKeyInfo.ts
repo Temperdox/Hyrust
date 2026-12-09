@@ -6,4 +6,9 @@ export type AccessKeyInfo = {
 /**
  * First eight hex characters, enough to recognise a key without leaking it.
  */
-key_prefix: string, name: string, permissions: Array<Permission>, created_ms: number, role: Role, };
+key_prefix: string, name: string, permissions: Array<Permission>, created_ms: number, role: Role, 
+/**
+ * The account the key acts as (an invite key's person, the owner's
+ * first key), by name; none for a key of its own.
+ */
+account?: string | null, };

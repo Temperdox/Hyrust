@@ -21,7 +21,7 @@
 
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
-use hyrust_api_types::{AccountSettings, Change, InviteInfo, NewInvite, SignupOutcome, UserInfo};
+use hyrust_api_types::{AccountSettings, Change, InviteInfo, NewInvite, SessionInfo, SignupOutcome, UserInfo};
 use hyrust_core::{InviteRecord, Permission, Role, SessionRecord, UserRecord, UserSource, UserStatus, now_ms};
 use sha2::{Digest, Sha256};
 
@@ -41,7 +41,8 @@ const SEEN_SLACK_MS: u64 = 10 * 60 * 1000;
 pub fn role_permissions(role: Role) -> Vec<Permission> {
     use Permission::*;
     match role {
-        Role::Guest | Role::Unverified | Role::User => vec![SearchForAndFetchFiles],
+        // (a bot's are its key's; this is what one has with none set)
+        Role::Guest | Role::Unverified | Role::User | Role::Bot => vec![SearchForAndFetchFiles],
         Role::Moderator => vec![
             SearchForAndFetchFiles,
             EditFileTags,
@@ -117,6 +118,12 @@ fn dummy_hash() -> &'static str {
     H.get_or_init(|| hash_password("not a real password, only for timing").unwrap_or_default())
 }
 
+/// What a session is called in its account's list: the start of the hash
+/// it is kept under, which names it without being able to sign in.
+fn session_id(hash: &[u8; 32]) -> String {
+    hash[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub fn token_hash(token: &str) -> [u8; 32] {
     Sha256::digest(token.trim().as_bytes()).into()
 }
@@ -168,6 +175,7 @@ fn user_info(id: u32, u: &UserRecord) -> UserInfo {
         last_login_ms: u.last_login_ms,
         invite: u.invite.clone(),
         has_password: u.password_hash.is_some(),
+        custom_role: None,
     }
 }
 
@@ -201,9 +209,14 @@ pub struct SessionUser {
     pub name: String,
     pub role: Role,
     pub permissions: Vec<Permission>,
+    /// What its role of the library's own making says it sees and which
+    /// pages it may open, if it has one that says (`roles`).
+    pub sees: Option<hyrust_api_types::Sees>,
+    pub pages: Option<Vec<String>>,
 }
 
 /// What an account may do: what another service set, or its role's.
+/// (`Library::session_for` also counts a role of the library's own making.)
 pub fn effective_permissions(u: &UserRecord) -> Vec<Permission> {
     u.permissions.clone().unwrap_or_else(|| role_permissions(u.role))
 }
@@ -243,13 +256,15 @@ impl Library {
     }
 
     pub fn users(&self) -> Result<Vec<UserInfo>> {
-        let mut v: Vec<UserInfo> = self.store.read()?.users()?.iter().map(|(id, u)| user_info(*id, u)).collect();
+        let custom = self.custom_role_ids()?;
+        let mut v: Vec<UserInfo> = self.store.read()?.users()?.iter().map(|(id, u)| UserInfo { custom_role: custom.get(id).copied(), ..user_info(*id, u) }).collect();
         v.sort_by(|a, b| b.role.rank().cmp(&a.role.rank()).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
         Ok(v)
     }
 
     pub fn user_info(&self, id: u32) -> Result<Option<UserInfo>> {
-        Ok(self.store.read()?.user(id)?.map(|u| user_info(id, &u)))
+        let custom = self.custom_role_ids()?.get(&id).copied();
+        Ok(self.store.read()?.user(id)?.map(|u| UserInfo { custom_role: custom, ..user_info(id, &u) }))
     }
 
     pub fn owner(&self) -> Result<Option<UserInfo>> {
@@ -303,6 +318,26 @@ impl Library {
         w.commit()?;
         self.emit(Change::AccountsChanged);
         Ok(id)
+    }
+
+    /// An account with no password, for an invite key (`key_accounts`):
+    /// its person comes in with the key, and may set a password later.
+    pub(crate) fn create_user_without_password(&self, name: &str, role: Role) -> Result<UserInfo> {
+        let name = valid_name(name)?;
+        let rec = UserRecord {
+            name,
+            password_hash: None,
+            role,
+            status: UserStatus::Active,
+            source: UserSource::Local,
+            created_ms: now_ms(),
+            last_login_ms: None,
+            invite: None,
+            permissions: None,
+            recovery_hash: None,
+        };
+        let id = self.insert_user(rec.clone())?;
+        Ok(user_info(id, &rec))
     }
 
     /// The first owner, claimed by someone who already holds an admin key
@@ -431,7 +466,7 @@ impl Library {
     pub fn start_session(&self, id: u32, u: &UserRecord, now: u64) -> Result<String> {
         let days = self.account_settings()?.session_days as u64;
         let token = new_token();
-        let rec = SessionRecord { user_id: id, created_ms: now, expires_ms: now + days * DAY_MS, last_seen_ms: now };
+        let rec = SessionRecord { user_id: id, created_ms: now, expires_ms: now + days * DAY_MS, last_seen_ms: now, device: String::new(), address: None };
         let mut w = self.store.write()?;
         w.delete_expired_sessions(now)?;
         w.put_session(&token_hash(&token), &rec)?;
@@ -456,13 +491,77 @@ impl Library {
             return Ok(None);
         }
         if now.saturating_sub(s.last_seen_ms) > SEEN_SLACK_MS {
+            // A session in use is renewed: it runs `session_days` from when
+            // it was last used, not from the sign-in, so somebody who keeps
+            // using a device is not asked for the password again. One left
+            // unused that long ends, and any can be ended from the
+            // account's list of devices.
+            let days = self.account_settings()?.session_days as u64;
             let mut w = self.store.write()?;
-            w.put_session(&h, &SessionRecord { last_seen_ms: now, ..s.clone() })?;
+            w.put_session(&h, &SessionRecord { last_seen_ms: now, expires_ms: s.expires_ms.max(now + days * DAY_MS), ..s.clone() })?;
             w.commit()?;
         }
         // Unverified: what a guest may, so nothing where guests may not browse.
-        let permissions = if u.role == Role::Unverified && !self.account_settings()?.guest_browse { Vec::new() } else { effective_permissions(&u) };
-        Ok(Some(SessionUser { id: s.user_id, name: u.name, role: u.role, permissions }))
+        let mut session = self.session_for(s.user_id, &u)?;
+        if u.role == Role::Unverified && !self.account_settings()?.guest_browse {
+            session.permissions = Vec::new();
+        }
+        Ok(Some(session))
+    }
+
+    /// Note what a new session was signed in from: the device as it named
+    /// itself, and its address.
+    pub fn name_session(&self, token: &str, device: &str, address: Option<String>) -> Result<()> {
+        let h = token_hash(token);
+        let mut w = self.store.write()?;
+        if let Some(s) = w.session(&h)? {
+            // a name is for people to read: one line, not too long
+            let device: String = device.chars().filter(|c| !c.is_control()).take(160).collect();
+            w.put_session(&h, &SessionRecord { device: device.trim().to_string(), address, ..s })?;
+            w.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Where an account is signed in: its live sessions, the most
+    /// recently used first. `current` is the token asking, to mark its own.
+    pub fn sessions_of(&self, user_id: u32, current: Option<&str>) -> Result<Vec<SessionInfo>> {
+        let now = now_ms();
+        let mine = current.map(token_hash);
+        let mut out: Vec<SessionInfo> = self
+            .store
+            .read()?
+            .sessions_keyed()?
+            .into_iter()
+            .filter(|(_, s)| s.user_id == user_id && s.expires_ms > now)
+            .map(|(h, s)| SessionInfo { id: session_id(&h), device: s.device, address: s.address, created_ms: s.created_ms, last_seen_ms: s.last_seen_ms, expires_ms: s.expires_ms, current: mine == Some(h) })
+            .collect();
+        out.sort_by_key(|s| std::cmp::Reverse(s.last_seen_ms));
+        Ok(out)
+    }
+
+    /// End one of an account's own sessions, by the id its list gives.
+    /// False when it has no such session.
+    pub fn end_session(&self, user_id: u32, id: &str) -> Result<bool> {
+        let found = self.store.read()?.sessions_keyed()?.into_iter().find(|(h, s)| s.user_id == user_id && session_id(h) == id);
+        let Some((h, _)) = found else { return Ok(false) };
+        let mut w = self.store.write()?;
+        let gone = w.delete_session(&h)?;
+        w.commit()?;
+        Ok(gone)
+    }
+
+    /// End every session of an account but the one asking. Gives how many
+    /// ended.
+    pub fn end_other_sessions(&self, user_id: u32, keep_token: &str) -> Result<usize> {
+        let keep = token_hash(keep_token);
+        let others: Vec<[u8; 32]> = self.store.read()?.sessions_keyed()?.into_iter().filter(|(h, s)| s.user_id == user_id && *h != keep).map(|(h, _)| h).collect();
+        let mut w = self.store.write()?;
+        for h in &others {
+            w.delete_session(h)?;
+        }
+        w.commit()?;
+        Ok(others.len())
     }
 
     pub fn log_out(&self, token: &str) -> Result<()> {
@@ -585,6 +684,8 @@ impl Library {
             crate::reports::log(&mut w, actor, "accounts", format!("made {} a {} (was a {})", u.name, role.name(), was.name()), Some(undo))?;
         }
         w.commit()?;
+        // a built-in role set by hand ends a role of the library's own making
+        self.forget_custom_role(id)?;
         self.emit(Change::AccountsChanged);
         Ok(user_info(id, &u))
     }
@@ -850,6 +951,62 @@ mod tests {
         assert_eq!(lib.transfer_ownership(&o, u.id).unwrap().role, Role::Owner);
         assert_eq!(lib.user_info(owner.id).unwrap().unwrap().role, Role::Admin);
         assert!(lib.transfer_ownership(&admin, owner.id).is_err());
+    }
+
+    #[test]
+    fn an_account_sees_and_ends_its_own_sessions() {
+        let (_d, lib) = lib();
+        let o = actor(Role::Owner);
+        let anna = lib.create_user(&o, "anna", "password1", Role::User).unwrap();
+        let ulla = lib.create_user(&o, "ulla", "password1", Role::User).unwrap();
+        let (here, _) = lib.log_in("anna", "password1").unwrap();
+        let (there, _) = lib.log_in("anna", "password1").unwrap();
+        let (hers, _) = lib.log_in("ulla", "password1").unwrap();
+        lib.name_session(&here, "Hyrust app on
+the study computer", Some("10.0.0.5".into())).unwrap();
+
+        let list = lib.sessions_of(anna.id, Some(&here)).unwrap();
+        assert_eq!(list.len(), 2, "her two, not ulla's");
+        let mine = list.iter().find(|s| s.current).unwrap();
+        assert_eq!(mine.device, "Hyrust app onthe study computer", "one line");
+        assert_eq!(mine.address.as_deref(), Some("10.0.0.5"));
+        let other = list.iter().find(|s| !s.current).unwrap();
+        assert!(!here.contains(&mine.id) && !there.contains(&other.id), "an id is not the token");
+
+        // nobody ends a session that is not their own
+        assert!(!lib.end_session(ulla.id, &other.id).unwrap());
+        assert!(lib.session_user(&there).unwrap().is_some());
+        assert!(lib.end_session(anna.id, &other.id).unwrap());
+        assert!(lib.session_user(&there).unwrap().is_none(), "that device is signed out");
+        assert!(lib.session_user(&here).unwrap().is_some());
+
+        // everywhere but here
+        let (third, _) = lib.log_in("anna", "password1").unwrap();
+        assert_eq!(lib.end_other_sessions(anna.id, &here).unwrap(), 1);
+        assert!(lib.session_user(&third).unwrap().is_none());
+        assert!(lib.session_user(&here).unwrap().is_some());
+        assert!(lib.session_user(&hers).unwrap().is_some(), "ulla is untouched");
+    }
+
+    #[test]
+    fn a_session_in_use_is_renewed() {
+        let (_d, lib) = lib();
+        lib.create_user(&actor(Role::Owner), "anna", "password1", Role::User).unwrap();
+        let (token, _) = lib.log_in("anna", "password1").unwrap();
+        let h = token_hash(&token);
+        // as if signed in 29 days ago and not seen since yesterday
+        let now = now_ms();
+        let old = lib.store.read().unwrap().session(&h).unwrap().unwrap();
+        let aged = SessionRecord { created_ms: now - 29 * DAY_MS, expires_ms: now + DAY_MS, last_seen_ms: now - DAY_MS, ..old };
+        let mut w = lib.store.write().unwrap();
+        w.put_session(&h, &aged).unwrap();
+        w.commit().unwrap();
+
+        assert!(lib.session_user(&token).unwrap().is_some());
+        let after = lib.store.read().unwrap().session(&h).unwrap().unwrap();
+        let days = lib.account_settings().unwrap().session_days as u64;
+        assert!(after.expires_ms >= now + days * DAY_MS, "runs from this use, not from the sign-in");
+        assert_eq!(after.created_ms, aged.created_ms);
     }
 
     #[test]

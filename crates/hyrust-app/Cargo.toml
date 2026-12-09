@@ -1,0 +1,46 @@
+[package]
+name = "hyrust-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Hyrust in one native window (egui): the management app and the booru, a connection page for somebody else's server, and hosting your own"
+
+[[bin]]
+name = "hyrust-app"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true }
+# A collection's file (src/share.rs). Already in the workspace: the
+# client and the daemon use it.
+serde_json = { workspace = true }
+toml = { workspace = true }
+image = { workspace = true }
+hyrust-client = { workspace = true }
+hyrust-core = { workspace = true }
+hyrust-api-types = { workspace = true }
+# The interface (the released desktop app since 2026-12-09); see docs/REFERENCE-PERSONAL.md
+# ("First check of egui's crates") for what was and was not vetted.
+eframe = "=0.38.0"
+# Playing video and audio in the viewer (src/video.rs), behind the `video`
+# feature: FFmpeg's libraries decode, cpal plays the sound. FFmpeg is not
+# built here: its LGPL shared build (headers, import libraries, DLLs) is
+# expected in the folder FFMPEG_DIR names; see docs/ARCHITECTURE.md.
+ffmpeg-next = { version = "=9.1.0", optional = true, default-features = false, features = ["codec", "format", "software-resampling", "software-scaling"] }
+cpal = { version = "0.18", optional = true }
+
+[features]
+video = ["dep:ffmpeg-next", "dep:cpal"]
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# The tray icon while a hosted server runs with the window closed
+# (src/tray.rs). The same crate, version and features hyrust-desktop
+# uses, vetted for it; nothing new in the lock file.
+tray-icon = { version = "=0.28.0", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# The Credential Manager, where saved credentials are kept (src/vault.rs).
+# The same crate and version hyrust-connect uses.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security_Credentials", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }

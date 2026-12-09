@@ -33,6 +33,9 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/auth/password", post(change_password))
         .route("/auth/recover", post(recover))
         .route("/auth/recovery-code", post(recovery_code))
+        .route("/auth/sessions", get(sessions_list))
+        .route("/auth/sessions/end-others", post(sessions_end_others))
+        .route("/auth/sessions/{id}", axum::routing::delete(sessions_end))
         .route("/auth/claim-owner", post(claim_owner))
         .route("/accounts/settings", get(settings_get).put(settings_put))
         .route("/users", get(users_list).post(users_create))
@@ -41,6 +44,10 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/users/{id}/reject", post(users_reject))
         .route("/users/{id}/transfer-ownership", post(users_transfer))
         .route("/invites", get(invites_list).post(invites_create))
+        .route("/invite-keys", post(invite_key_create))
+        .route("/roles", get(roles_list).post(roles_save))
+        .route("/roles/{id}", axum::routing::delete(roles_delete))
+        .route("/users/{id}/custom-role", axum::routing::put(users_custom_role))
         .route("/invites/{code}", axum::routing::delete(invites_revoke))
         .route("/blocks", get(blocks_list).post(blocks_create))
         .route("/blocks/{id}", axum::routing::delete(blocks_lift))
@@ -61,6 +68,9 @@ pub fn public_router() -> axum::Router<SharedState> {
         .route("/auth/password", post(change_password))
         .route("/auth/recover", post(recover))
         .route("/auth/recovery-code", post(recovery_code))
+        .route("/auth/sessions", get(sessions_list))
+        .route("/auth/sessions/end-others", post(sessions_end_others))
+        .route("/auth/sessions/{id}", axum::routing::delete(sessions_end))
 }
 
 /// Paths anyone may call without a key or session.
@@ -153,6 +163,11 @@ pub struct Credentials {
     password: String,
     #[serde(default)]
     invite: Option<String>,
+    /// What is signing in, for the account's list of devices ("Hyrust app
+    /// on the study computer"). A browser sends none: its User-Agent is
+    /// kept instead.
+    #[serde(default)]
+    device: Option<String>,
 }
 
 /// Who connected, when the server knows (it does not under test).
@@ -177,6 +192,7 @@ async fn login(State(state): State<SharedState>, peer: Peer, headers: HeaderMap,
     }
     let lib = Arc::clone(&state.library);
     let name = body.name.clone();
+    let device = body.device.clone().filter(|d| !d.trim().is_empty()).or_else(|| headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(str::to_string)).unwrap_or_default();
     let out = blocking(move || {
         let (t, u) = lib.log_in(&body.name, &body.password)?;
         Ok((t, u, lib.account_settings()?.session_days as u64))
@@ -195,6 +211,9 @@ async fn login(State(state): State<SharedState>, peer: Peer, headers: HeaderMap,
                 let (lib, id) = (Arc::clone(&state.library), v.1.id);
                 let _ = blocking(move || lib.saw_address(id, ip)).await;
             }
+            // what signed in and from where, for the account's list of devices
+            let (lib, token, address) = (Arc::clone(&state.library), v.0.clone(), ip.map(|ip| ip.to_string()));
+            let _ = blocking(move || lib.name_session(&token, &device, address)).await;
             v
         }
         Err(e) => {
@@ -279,6 +298,40 @@ async fn change_password(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The session token a request was sent with: its cookie, or its bearer.
+fn own_token(headers: &HeaderMap) -> Option<String> {
+    cookie_token(headers).or_else(|| headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|s| s.strip_prefix("Bearer ")).map(|s| s.trim().to_string()))
+}
+
+/// Where the signed-in account is signed in: its sessions, the newest
+/// used first, the asking one marked.
+async fn sessions_list(State(state): State<SharedState>, Extension(caller): Extension<Caller>, headers: HeaderMap) -> ApiResult<Json<Vec<hyrust_api_types::SessionInfo>>> {
+    let id = caller.user_id.ok_or_else(|| ApiError::forbidden("sign in to an account to see where it is signed in"))?;
+    let (lib, token) = (Arc::clone(&state.library), own_token(&headers));
+    Ok(Json(blocking(move || lib.sessions_of(id, token.as_deref())).await?))
+}
+
+/// End one of the signed-in account's sessions: that device is signed
+/// out, and needs the password to come back.
+async fn sessions_end(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(session): Path<String>) -> ApiResult<StatusCode> {
+    let id = caller.user_id.ok_or_else(|| ApiError::forbidden("sign in to an account to sign its devices out"))?;
+    let lib = Arc::clone(&state.library);
+    if blocking(move || lib.end_session(id, &session)).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::new(StatusCode::NOT_FOUND, "this account has no such session"))
+    }
+}
+
+/// Sign the account out everywhere but here.
+async fn sessions_end_others(State(state): State<SharedState>, Extension(caller): Extension<Caller>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    let id = caller.user_id.ok_or_else(|| ApiError::forbidden("sign in to an account to sign its devices out"))?;
+    let token = own_token(&headers).ok_or_else(|| ApiError::forbidden("this needs the session it is asked from"))?;
+    let lib = Arc::clone(&state.library);
+    let ended = blocking(move || lib.end_other_sessions(id, &token)).await?;
+    Ok(Json(json!({ "ended": ended })))
+}
+
 #[derive(Deserialize)]
 pub struct Recovery {
     name: String,
@@ -334,6 +387,64 @@ pub struct NewAccount {
     role: Option<Role>,
 }
 
+/// An invite key: an account for someone and the key they connect with.
+async fn invite_key_create(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<hyrust_api_types::NewInviteKey>,
+) -> ApiResult<Json<hyrust_api_types::InviteKey>> {
+    need(&caller, Role::Admin)?;
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    let inv = blocking(move || lib.invite_key(&a, &body.name, body.role.unwrap_or(Role::User))).await?;
+    Ok(Json(hyrust_api_types::InviteKey { user_id: inv.user_id, name: inv.name, access_key: inv.access_key }))
+}
+
+/// `GET /roles`: the roles of the library's own making, and the pages
+/// there are to choose from.
+async fn roles_list(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<hyrust_api_types::RolesInfo>> {
+    need(&caller, Role::Moderator)?;
+    let may_edit = caller.role.at_least(Role::Admin);
+    let lib = Arc::clone(&state.library);
+    let roles = blocking(move || lib.custom_roles()).await?;
+    let pages = hyrust_library::access::PAGES.iter().map(|(id, label, _)| (id.to_string(), label.to_string())).collect();
+    Ok(Json(hyrust_api_types::RolesInfo { roles, pages, may_edit }))
+}
+
+/// `POST /roles`: make a role (id 0) or change one.
+async fn roles_save(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<hyrust_api_types::CustomRole>,
+) -> ApiResult<Json<hyrust_api_types::CustomRole>> {
+    need(&caller, Role::Admin)?;
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.save_custom_role(&a, body)).await?))
+}
+
+async fn roles_delete(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u32>) -> ApiResult<Json<serde_json::Value>> {
+    need(&caller, Role::Admin)?;
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    let removed = blocking(move || lib.delete_custom_role(&a, id)).await?;
+    Ok(Json(serde_json::json!({ "removed": removed })))
+}
+
+/// `PUT /users/{id}/custom-role`: give an account a role made here, or
+/// take it away.
+async fn users_custom_role(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<u32>,
+    Json(body): Json<hyrust_api_types::SetCustomRoleBody>,
+) -> ApiResult<Json<UserInfo>> {
+    need(&caller, Role::Admin)?;
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.set_custom_role(&a, id, body.role)).await?))
+}
+
 async fn claim_owner(
     State(state): State<SharedState>,
     Extension(caller): Extension<Caller>,
@@ -341,7 +452,19 @@ async fn claim_owner(
 ) -> ApiResult<Json<UserInfo>> {
     let a = actor(&caller);
     let lib = Arc::clone(&state.library);
-    Ok(Json(blocking(move || lib.claim_owner(&a, &body.name, &body.password)).await?))
+    // the key that claimed is the new owner's from now on
+    let tag = caller.key_tag.clone();
+    Ok(Json(blocking(move || {
+        let owner = lib.claim_owner(&a, &body.name, &body.password)?;
+        match tag {
+            Some(t) => lib.tie_key(&t, Some(owner.id))?,
+            // claimed with no key (on this computer): settle whose the keys
+            // are now, so a key made later is not taken for the owner's first
+            None => lib.settle_key_ties()?,
+        }
+        Ok(owner)
+    })
+    .await?))
 }
 
 async fn settings_get(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<AccountSettings>> {

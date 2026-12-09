@@ -139,11 +139,14 @@ pub async fn authenticate(
         let lib = Arc::clone(&state.library);
         let key = presented.clone();
         let lookup = key.clone();
-        let record = tokio::task::spawn_blocking(move || lib.verify_access_key(&lookup))
+        let record = tokio::task::spawn_blocking(move || match lib.verify_access_key(&lookup)? {
+            Some(r) => Ok::<_, hyrust_library::LibraryError>(Some((r, lib.key_hide(&lookup)?))),
+            None => Ok(None),
+        })
             .await
             .map_err(|e| HyError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
         match record {
-            Some(r) => Caller::from_record(&key, r),
+            Some((r, hide)) => Caller::from_record(&key, r, hide),
             None if open => Caller::anonymous(),
             None => return Err(HyError::forbidden("access key is not recognised")),
         }

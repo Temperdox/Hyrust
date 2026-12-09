@@ -17,10 +17,11 @@ use crate::{ApiError, ApiResult, Caller, SharedState, blocking};
 
 // Basics
 
-pub async fn version() -> Json<VersionInfo> {
+pub async fn version(State(state): State<SharedState>) -> Json<VersionInfo> {
     Json(VersionInfo {
         api_version: API_VERSION,
         hyrust_version: hyrust_core::VERSION.to_string(),
+        booru_port: state.config.booru_port,
     })
 }
 
@@ -29,6 +30,7 @@ pub async fn verify(Extension(caller): Extension<Caller>) -> Json<VerifyResponse
         name: caller.name,
         permissions: caller.permissions,
         role: caller.role,
+        sees: hyrust_api_types::Sees { level: hyrust_api_types::SeesLevel::of(caller.view.level), hide: caller.view.hide },
     })
 }
 
@@ -649,9 +651,9 @@ pub async fn file_tags(
     };
     let lib = Arc::clone(&state.library);
     let actor = caller.tag_actor(body.source.as_deref());
-    let (role, prefix) = (caller.role, caller.key_prefix.clone());
+    let (view, prefix) = (caller.view.clone(), caller.key_prefix.clone());
     let (changes, kept) = blocking(move || {
-        let kept = lib.taggable(&[file_id(id)], role, prefix.as_deref())?;
+        let kept = lib.taggable(&[file_id(id)], view.level, prefix.as_deref())?;
         if kept.skipped > 0 {
             return Ok((0, kept));
         }
@@ -982,10 +984,10 @@ pub async fn autocomplete(
 ) -> ApiResult<Json<Vec<AutocompleteHit>>> {
     caller.require(Permission::SearchForAndFetchFiles)?;
     let lib = Arc::clone(&state.library);
-    let (role, prefix) = (caller.role, caller.key_prefix.clone());
+    let (view, prefix) = (caller.view.clone(), caller.key_prefix.clone());
     let hits = blocking(move || {
         let service = lib.tag_service_for_read(q.service.as_deref())?;
-        let hidden_tags = lib.hidden_tags_for(role, prefix.as_deref())?;
+        let hidden_tags = lib.hidden_tags_seen(&view, prefix.as_deref())?;
         let hidden = if hidden_tags.is_empty() { None } else { Some(lib.hidden_files_cached(&hidden_tags)?) };
         lib.autocomplete_visible(service, &q.prefix, q.limit.unwrap_or(20), q.display, &hidden_tags, hidden.as_deref())
     })
@@ -1014,11 +1016,11 @@ pub async fn files_tags(
     let lib = Arc::clone(&state.library);
     let ids: Vec<FileId> = body.ids.iter().map(|i| FileId::new(*i)).collect();
     let actor = caller.tag_actor(body.source.as_deref());
-    let (role, prefix) = (caller.role, caller.key_prefix.clone());
+    let (view, prefix) = (caller.view.clone(), caller.key_prefix.clone());
     let (changes, kept) = blocking(move || {
         // Files a tagging rule keeps from this caller are left alone; the
         // rest are edited and the answer says how many were skipped.
-        let kept = lib.taggable(&ids, role, prefix.as_deref())?;
+        let kept = lib.taggable(&ids, view.level, prefix.as_deref())?;
         let service = lib.tag_service_for_write(body.service.as_deref())?;
         Ok((lib.edit_tags_many_as(&kept.allowed, service, &edit, actor.as_deref())?, kept))
     })
@@ -1123,8 +1125,16 @@ pub async fn access_keys_create(
                 .collect::<ApiResult<_>>()?
         };
     let lib = Arc::clone(&state.library);
-    let role = body.role.unwrap_or_default();
-    let access_key = blocking(move || lib.create_access_key(&body.name, &perms, role)).await?;
+    // what it may see: `sees`, or (older clients) a role's
+    let sees = body.sees.clone().unwrap_or_else(|| hyrust_api_types::Sees { level: hyrust_api_types::SeesLevel::of(body.role.unwrap_or_default()), hide: Vec::new() });
+    let access_key = blocking(move || {
+        let key = lib.create_access_key(&body.name, &perms, sees.level.role())?;
+        if !sees.hide.is_empty() {
+            lib.set_access_key_sees(&key, &sees)?;
+        }
+        Ok(key)
+    })
+    .await?;
     Ok(Json(CreateKeyResponse { access_key }))
 }
 
@@ -1139,6 +1149,35 @@ pub async fn access_keys_set_role(
     let changed = blocking(move || lib.set_access_key_role(&key, body.role)).await?;
     if !changed {
         return Err(ApiError::not_found("no key with that prefix (or the prefix is not unique)"));
+    }
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.access_keys()).await?))
+}
+
+/// `PUT /access-keys/{key}/sees`: what a key may see.
+pub async fn access_keys_set_sees(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(key): Path<String>,
+    Json(body): Json<hyrust_api_types::SetSeesBody>,
+) -> ApiResult<Json<Vec<AccessKeyInfo>>> {
+    caller.require(Permission::ManageDatabase)?;
+    let lib = Arc::clone(&state.library);
+    let changed = blocking(move || lib.set_access_key_sees(&key, &body.sees)).await?;
+    if !changed {
+        return Err(ApiError::not_found("no key with that prefix (or the prefix is not unique)"));
+    }
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.access_keys()).await?))
+}
+
+/// `DELETE /access-keys/{key}/staff`: a key from before keys were bots,
+/// which still stands as staff, becomes a bot like any other.
+pub async fn access_keys_make_bot(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(key): Path<String>) -> ApiResult<Json<Vec<AccessKeyInfo>>> {
+    caller.require(Permission::ManageDatabase)?;
+    let lib = Arc::clone(&state.library);
+    if !blocking(move || lib.make_key_bot(&key)).await? {
+        return Err(ApiError::not_found("no key from before with that prefix (or the prefix is not unique)"));
     }
     let lib = Arc::clone(&state.library);
     Ok(Json(blocking(move || lib.access_keys()).await?))
@@ -1249,8 +1288,68 @@ pub async fn tagging_rules_mine(
 ) -> ApiResult<Json<hyrust_api_types::TaggingRules>> {
     caller.require(Permission::EditFileTags)?;
     let lib = Arc::clone(&state.library);
-    let (role, prefix) = (caller.role, caller.key_prefix.clone());
-    Ok(Json(hyrust_api_types::TaggingRules { rules: blocking(move || lib.tagging_rules_for(role, prefix.as_deref())).await? }))
+    let (view, prefix) = (caller.view.clone(), caller.key_prefix.clone());
+    Ok(Json(hyrust_api_types::TaggingRules { rules: blocking(move || lib.tagging_rules_for(view.level, prefix.as_deref())).await? }))
+}
+
+/// Whether the caller may touch a key that acts as an account: only that
+/// account itself and the owner may (an admin must not get, change or
+/// end the owner's key). Keys of their own are anyone's with the
+/// permission to manage them.
+async fn may_touch_key(state: &SharedState, caller: &Caller, key: &str) -> Result<(), ApiError> {
+    let (lib, k) = (Arc::clone(&state.library), key.to_string());
+    let account = blocking(move || lib.access_key_account(&k)).await?;
+    match account {
+        Some(id) if caller.role != hyrust_core::Role::Owner && caller.user_id != Some(id) => Err(ApiError::forbidden("that key acts as an account: only that account and the owner may touch it")),
+        _ => Ok(()),
+    }
+}
+
+/// Copying or regenerating a key hands over the key itself: that needs an
+/// admin or the owner, never a bot.
+fn may_hand_out_keys(caller: &Caller) -> Result<(), ApiError> {
+    caller.require(Permission::ManageDatabase)?;
+    if caller.role.at_least(hyrust_core::Role::Admin) {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden("copying or regenerating a key needs an admin or the owner"))
+    }
+}
+
+/// `GET /access-keys/{key}/reveal`: the whole key, to copy again.
+pub async fn access_keys_reveal(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(key): Path<String>) -> ApiResult<Json<CreateKeyResponse>> {
+    may_hand_out_keys(&caller)?;
+    may_touch_key(&state, &caller, &key).await?;
+    let lib = Arc::clone(&state.library);
+    let found = blocking(move || lib.reveal_access_key(&key)).await?;
+    found.map(|access_key| Json(CreateKeyResponse { access_key })).ok_or_else(|| ApiError::not_found("no key with that prefix (or the prefix is not unique)"))
+}
+
+/// `POST /access-keys/{key}/regenerate`: a new key in place of the old,
+/// which stops working; shown once.
+pub async fn access_keys_regenerate(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(key): Path<String>) -> ApiResult<Json<CreateKeyResponse>> {
+    may_hand_out_keys(&caller)?;
+    may_touch_key(&state, &caller, &key).await?;
+    let lib = Arc::clone(&state.library);
+    let made = blocking(move || lib.regenerate_access_key(&key)).await?;
+    made.map(|access_key| Json(CreateKeyResponse { access_key })).ok_or_else(|| ApiError::not_found("no key with that prefix (or the prefix is not unique)"))
+}
+
+/// `PUT /access-keys/{key}/permissions`: what a key may do.
+pub async fn access_keys_set_permissions(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(key): Path<String>,
+    Json(body): Json<SetPermissionsBody>,
+) -> ApiResult<Json<Vec<AccessKeyInfo>>> {
+    caller.require(Permission::ManageDatabase)?;
+    may_touch_key(&state, &caller, &key).await?;
+    let lib = Arc::clone(&state.library);
+    if !blocking(move || lib.set_access_key_permissions(&key, &body.permissions)).await? {
+        return Err(ApiError::not_found("no key with that prefix (or the prefix is not unique)"));
+    }
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.access_keys()).await?))
 }
 
 pub async fn access_keys_revoke(
@@ -1259,6 +1358,22 @@ pub async fn access_keys_revoke(
     Path(key): Path<String>,
 ) -> ApiResult<Json<RevokeResponse>> {
     caller.require(Permission::ManageDatabase)?;
+    may_touch_key(&state, &caller, &key).await?;
+    let lib = Arc::clone(&state.library);
+    let revoked = blocking(move || lib.revoke_access_key(&key)).await?;
+    Ok(Json(RevokeResponse { revoked }))
+}
+
+/// Revoke the access key this request was made with: what an app does
+/// when its user signs out and wants the key gone from the server too,
+/// not only from the app. Any key may give itself up, whatever it is
+/// allowed; the key travels in the request's own header, never in the
+/// address. A session is not a key: that is `/auth/logout`.
+pub async fn access_keys_revoke_own(State(state): State<SharedState>, Extension(caller): Extension<Caller>, req: axum::extract::Request) -> ApiResult<Json<RevokeResponse>> {
+    if caller.key_prefix.is_none() {
+        return Err(ApiError::forbidden("this is for a caller with an access key; a session signs out"));
+    }
+    let key = crate::auth::credential(&req).ok_or_else(|| ApiError::forbidden("no access key came with this request"))?;
     let lib = Arc::clone(&state.library);
     let revoked = blocking(move || lib.revoke_access_key(&key)).await?;
     Ok(Json(RevokeResponse { revoked }))
@@ -1295,6 +1410,8 @@ impl From<hyrust_jobs::JobsError> for ApiError {
             E::Library(l) => ApiError::from(l),
             E::WrongState(..) => ApiError::new(StatusCode::CONFLICT, e.to_string()),
             E::Params(_) => ApiError::bad_request(e.to_string()),
+            // the route's VPN or proxy is down: nothing wrong with what was asked
+            E::Route { .. } => ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()),
             E::Join(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         }
     }
@@ -1826,9 +1943,9 @@ pub(crate) fn event_stream(
         .event("hello")
         .data(format!("{{\"seq\":{}}}", state.library.event_seq()));
     let lib = Arc::clone(&state.library);
-    let (role, prefix) = (caller.role, caller.key_prefix.clone());
+    let (sees, prefix) = (caller.view.clone(), caller.key_prefix.clone());
     let guard = crate::metrics::StreamGuard::new(Arc::clone(&state.metrics));
-    let live = futures_util::stream::unfold((rx, lib, role, prefix, guard), move |(mut rx, lib, role, prefix, guard)| async move {
+    let live = futures_util::stream::unfold((rx, lib, sees, prefix, guard), move |(mut rx, lib, sees, prefix, guard)| async move {
         loop {
             match rx.recv().await {
                 Ok(mut ev) => {
@@ -1836,7 +1953,7 @@ pub(crate) fn event_stream(
                         match &ev.change {
                             Change::FilesAdded { .. } | Change::FilesChanged { .. } | Change::FilesPurged { .. } => {}
                             Change::ContentRulesChanged | Change::TagRulesChanged { .. } | Change::IndexRebuilt | Change::AccountsChanged => {
-                                return Some((Ok(Event::default().event("resync").data("{}")), (rx, lib, role, prefix, guard)));
+                                return Some((Ok(Event::default().event("resync").data("{}")), (rx, lib, sees, prefix, guard)));
                             }
                             _ => continue,
                         }
@@ -1850,7 +1967,8 @@ pub(crate) fn event_stream(
                     if let Some(ids) = ids {
                         let l = Arc::clone(&lib);
                         let p = prefix.clone();
-                        let visible = tokio::task::spawn_blocking(move || l.visible_subset(&ids, role, p.as_deref()))
+                        let v = sees.clone();
+                        let visible = tokio::task::spawn_blocking(move || l.visible_subset_seen(&ids, &v, p.as_deref()))
                             .await
                             .map_err(|e| e.to_string())
                             .and_then(|r| r.map_err(|e| e.to_string()));
@@ -1890,12 +2008,12 @@ pub(crate) fn event_stream(
                         Change::NoticesChanged => "notices_changed",
                     };
                     let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".into());
-                    return Some((Ok(Event::default().event(name).id(ev.seq.to_string()).data(data)), (rx, lib, role, prefix, guard)));
+                    return Some((Ok(Event::default().event(name).id(ev.seq.to_string()).data(data)), (rx, lib, sees, prefix, guard)));
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                     return Some((
                         Ok(Event::default().event("resync").data(format!("{{\"missed\":{n}}}"))),
-                        (rx, lib, role, prefix, guard),
+                        (rx, lib, sees, prefix, guard),
                     ));
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,

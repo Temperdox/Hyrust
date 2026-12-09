@@ -1,0 +1,72 @@
+<!doctype html>
+<!-- The booru's own pieces, laid out the same as the egui gallery's booru
+     view (crates/hyrust-app/src/gallery.rs, `hyrust-app --booru <theme>`).
+     The style sheet is read out of apps/booru/index.html when the page
+     opens, so this is the booru's real CSS; open it with a browser started
+     with --allow-file-access-from-files. ?theme=neon picks a theme. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style id="own">
+  .shell main .grid { grid-template-columns: repeat(4, 150px); }
+  .rowx { display: flex; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+  .status { position: static !important; padding: 0 !important; background: none !important; backdrop-filter: none !important; }
+  .status .sync { margin-left: 0 !important; }
+  #side .tag { cursor: pointer; }
+</style>
+</head>
+<body>
+<header id="top">
+  <a class="tbrand">booru<b>&middot;</b></a>
+  <nav class="nav"><a class="cur">posts<span class="n">1204</span></a><a>favourites<span class="n">12</span></a><a>collections</a></nav>
+  <div class="who"><a class="tb">sign in</a><a class="tb pri">register</a></div>
+</header>
+<div class="shell">
+  <aside id="side">
+    <div class="side-h">Search</div>
+    <form class="sform" onsubmit="return false"><input placeholder="tags, -tags, creator:name"></form>
+    <div class="side-tools"><button class="tool on">surprise</button><button class="tool">layout</button></div>
+    <div class="side-h" id="side-tags-h">Tags<span class="count">5</span></div>
+    <a class="tag k-creator">someone<span class="cnt">12</span></a>
+    <a class="tag k-character">a hero<span class="cnt">3</span></a>
+    <a class="tag k-series">a story<span class="cnt">40</span></a>
+    <a class="tag">blue sky<span class="cnt">1204</span></a>
+    <a class="tag k-meta">animated<span class="cnt">7</span></a>
+  </aside>
+  <main>
+    <div class="grid">
+      <div class="cell"><img class="on" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='100'%3E%3Crect width='150' height='100' fill='%234aa78c'/%3E%3C/svg%3E"></div>
+      <div class="cell"><img class="on" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='100'%3E%3Crect width='150' height='100' fill='%234aa78c'/%3E%3C/svg%3E"><span class="badge fmt">GIF</span></div>
+      <div class="cell"><img class="on" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='100'%3E%3Crect width='150' height='100' fill='%234aa78c'/%3E%3C/svg%3E"><span class="badge fmt">0:12</span></div>
+      <div class="cell"></div>
+    </div>
+    <div class="rowx" style="gap: 8px"><button class="b">favourite</button><button class="b on">kept</button><button class="b danger">delete</button><button class="b" disabled>disabled</button>
+      <span class="dlg" style="position: static; display: contents"><span class="acts" style="display: contents"><button class="b quiet">cancel</button><button class="b">save</button></span></span></div>
+    <div class="rowx" style="gap: 12px"><div class="seg"><button class="cur">grid</button><button>full</button><button>list</button></div><button class="sw on"></button><button class="sw"></button></div>
+    <div class="rowx status" style="gap: 12px"><span id="s-total">1204 posts</span><span class="sep">&#9474;</span><span id="s-mode">grid</span><span class="sep">&#9474;</span>
+      <span class="sync"><i></i><span>live</span></span><span class="sync out"><i></i><span>offline</span></span></div>
+  </main>
+</div>
+<script>
+  const THEMES = {
+    terminal:['#0a0e17','#0d1420','#26314a','#1a2334','#c6d2e2','#738095','#313c52','#4de1c1','#57e389','#e8cf5b','#f0685a'],
+    neon:['#0b0714','#120a1f','#34204a','#1c1230','#f0e9ff','#8575a3','#3a2a52','#33e6ff','#5dffa0','#c04dff','#ff3d9a'],
+    mocha:['#1e1e2e','#181825','#45475a','#313244','#cdd6f4','#8287a0','#313244','#cba6f7','#a6e3a1','#f9e2af','#f38ba8'],
+    gruvbox:['#282828','#1d2021','#504945','#3c3836','#ebdbb2','#9d8e7b','#3c3836','#8ec07c','#b8bb26','#fabd2f','#f95b43'],
+    tokyo:['#1a1b26','#16161e','#2f334d','#24283b','#c0caf5','#7a83ae','#24283b','#7aa2f7','#9ece6a','#e0af68','#f7768e'],
+    dracula:['#282a36','#21222c','#44475a','#343746','#f8f8f2','#8692b7','#343746','#bd93f9','#50fa7b','#f1fa8c','#ff5555'],
+    nord:['#2e3440','#272c36','#434c5e','#3b4252','#e5e9f0','#969ead','#3b4252','#88c0d0','#a3be8c','#ebcb8b','#cb8d95'],
+    amber:['#0c0802','#141006','#40311a','#251c0e','#f6e7cb','#a08a66','#40311a','#ffb642','#9be36b','#6bc7ff','#ff6257'],
+    matrix:['#020803','#06120a','#1d3a2a','#0f2418','#dcf5e4','#7d9c8a','#1d3a2a','#4dff88','#4dd8ff','#ffd25c','#ff6b7a'],
+  };
+  const VARS = ['--bg','--bg2','--box','--box-soft','--fg','--dim','--faint','--accent','--g1','--g2','--g3'];
+  const t = THEMES[new URLSearchParams(location.search).get("theme") || "terminal"];
+  VARS.forEach((v, i) => document.documentElement.style.setProperty(v, t[i]));
+  fetch("../../apps/booru/index.html").then(r => r.text()).then(page => {
+    const sheet = document.createElement("style");
+    sheet.textContent = page.slice(page.indexOf("<style>") + 7, page.indexOf("</style>")).replace(/transition:[^;}]*/g, "transition:none");
+    document.head.insertBefore(sheet, document.getElementById("own"));
+  });
+</script>
+</body>
+</html>

@@ -8,3 +8,7 @@ rustflags = ["-C", "linker-flavor=ld.lld", "-C", "link-self-contained=yes", "-C"
 # ts-rs output for `cargo test -p hyrust-api-types --features ts`
 TS_RS_EXPORT_DIR = { value = "apps/web/src/api/bindings", relative = true }
 TS_RS_LARGE_INT = "number"
+# Where FFmpeg's headers, import libraries and DLLs are, for the egui app's
+# `video` feature (nothing reads it otherwise). Not in the repository:
+# see docs/ARCHITECTURE.md for the build to put there.
+FFMPEG_DIR = { value = "third_party/ffmpeg", relative = true }

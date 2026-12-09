@@ -8,7 +8,10 @@
 use std::path::PathBuf;
 
 use hyrust_core::{
-    DuplicateGroup, JobItemStatus, JobKind, JobState, LogLevel, Permission, RatingValue, Role, UserSource, UserStatus};
+    DuplicateGroup, UserSource, UserStatus};
+/// What a rating is, for those who build a [`RatingBody`] or read a
+/// [`RatingInfo`] without `hyrust-core` of their own.
+pub use hyrust_core::{JobItemStatus, JobKind, JobState, LogLevel, Permission, RatingValue, Role};
 use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
@@ -20,6 +23,40 @@ pub const API_VERSION: u32 = 1;
 pub struct VersionInfo {
     pub api_version: u32,
     pub hyrust_version: String,
+    /// The port this server's booru listens on, when it serves one: a
+    /// client that knows the management address finds the booru without
+    /// being told (same host, this port).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub booru_port: Option<u16>,
+}
+
+/// The default port of a server's discovery listener, which answers only
+/// [`Ports`]: an app given a bare name asks there where everything is.
+pub const DISCOVERY_PORT: u16 = 8780;
+
+/// Where a server's listeners are (`GET /api/v1/ports`, no sign-in): on
+/// its discovery port, its management API, and its booru. `None` for a
+/// listener that is off. `https`: they are served over HTTPS.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct Ports {
+    pub api_version: u32,
+    #[serde(default)]
+    pub hyrust: Option<u16>,
+    #[serde(default)]
+    pub booru: Option<u16>,
+    #[serde(default)]
+    pub hydrus: Option<u16>,
+    #[serde(default)]
+    pub https: bool,
+    /// Where the management API and the booru are reached from outside,
+    /// when the owner says (`--public-url`, `--booru-public-url`): behind a
+    /// proxy or a Tailscale sidecar each has an address of its own, which
+    /// the ports cannot tell. Tried after the name the server was reached by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hyrust_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub booru_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -27,8 +64,12 @@ pub struct VersionInfo {
 pub struct VerifyResponse {
     pub name: String,
     pub permissions: Vec<Permission>,
+    /// An account's role; a key of its own is a bot.
     #[serde(default)]
     pub role: Role,
+    /// What the caller may see.
+    #[serde(default)]
+    pub sees: Sees,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -535,6 +576,24 @@ pub struct ApiStatus {
     pub errors: u64,
 }
 
+/// One run of the daemon: from when it started to when it was last
+/// known to be going (now, for the run that is answering).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct UptimeRun {
+    pub started_ms: u64,
+    pub last_ms: u64,
+}
+
+/// `GET /uptime`: when the daemon was running over the last 90 days,
+/// oldest run first, and the daemon's clock.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct UptimeReport {
+    pub now_ms: u64,
+    pub runs: Vec<UptimeRun>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct DaemonStatus {
@@ -860,12 +919,159 @@ pub struct AccessKeyInfo {
     pub created_ms: u64,
     #[serde(default)]
     pub role: Role,
+    /// What the key may see (`role` says the same as a role, for older
+    /// clients).
+    #[serde(default)]
+    pub sees: Sees,
+    /// A key from before keys were bots that stood as staff then and
+    /// still does, as this role, until it is made a bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staff: Option<Role>,
+    /// The account the key acts as (an invite key's person, the owner's
+    /// first key), by name; none for a key of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+/// Make an invite key: an account for someone, and the key they connect
+/// with. The key is shown once.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NewInviteKey {
+    pub name: String,
+    /// user (the default), moderator, or admin (the owner only).
+    #[serde(default)]
+    pub role: Option<Role>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct InviteKey {
+    pub user_id: u32,
+    pub name: String,
+    pub access_key: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct SetRoleBody {
     pub role: Role,
+}
+
+/// Whose content rules apply to a key or a role of one's own making.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum SeesLevel {
+    /// No content rule applies but one naming the key.
+    Everything,
+    /// What staff see: the rules for everyone but admins apply.
+    Staff,
+    /// What users see: the rules for users apply too.
+    #[default]
+    Users,
+    /// What guests see: every rule but one naming other keys.
+    Guests,
+}
+
+impl SeesLevel {
+    /// The role whose content rules these are.
+    pub fn role(self) -> Role {
+        match self {
+            SeesLevel::Everything => Role::Admin,
+            SeesLevel::Staff => Role::Moderator,
+            SeesLevel::Users => Role::User,
+            SeesLevel::Guests => Role::Guest,
+        }
+    }
+
+    /// What someone with `role` sees.
+    pub fn of(role: Role) -> SeesLevel {
+        match role {
+            Role::Owner | Role::Admin => SeesLevel::Everything,
+            Role::Moderator => SeesLevel::Staff,
+            Role::User | Role::Bot => SeesLevel::Users,
+            Role::Guest | Role::Unverified => SeesLevel::Guests,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SeesLevel::Everything => "everything",
+            SeesLevel::Staff => "what staff see",
+            SeesLevel::Users => "what users see",
+            SeesLevel::Guests => "what guests see",
+        }
+    }
+}
+
+/// What a key, or a role of one's own making, may see: whose content
+/// rules apply, and tags of its own whose files it never sees.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct Sees {
+    #[serde(default)]
+    pub level: SeesLevel,
+    /// Files carrying any of these tags are hidden too.
+    #[serde(default)]
+    pub hide: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SetSeesBody {
+    pub sees: Sees,
+}
+
+/// What a key may do, set anew.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SetPermissionsBody {
+    pub permissions: Vec<Permission>,
+}
+
+/// A role of the library's own making, for accounts. It stands at a
+/// built-in role's rank (`base`: user, moderator or admin), which decides
+/// whom it may manage; what it may do, which pages it may open and what it
+/// may see are its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct CustomRole {
+    /// 0 for a new one.
+    #[serde(default)]
+    pub id: u32,
+    pub name: String,
+    /// Its colour, `#rrggbb`, shown on its holders' names; none: no colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
+    pub base: Role,
+    pub permissions: Vec<Permission>,
+    /// The booru pages it may open; none: those its rank may.
+    #[serde(default)]
+    pub pages: Option<Vec<String>>,
+    /// What it sees; none: what its rank sees.
+    #[serde(default)]
+    pub sees: Option<Sees>,
+}
+
+/// The roles of one's own making, and what there is to choose from.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct RolesInfo {
+    pub roles: Vec<CustomRole>,
+    /// The booru's pages: id and name.
+    pub pages: Vec<(String, String)>,
+    /// Whether the caller may make and change roles.
+    pub may_edit: bool,
+}
+
+/// Give an account a role of one's own making, or (none) take it away:
+/// the account keeps the role's rank as its built-in role.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SetCustomRoleBody {
+    #[serde(default)]
+    pub role: Option<u32>,
 }
 
 // Content rules: tags whose files some keys never see.
@@ -1024,6 +1230,141 @@ pub struct AuditEntry {
     pub undone_by: Option<String>,
 }
 
+// Presence and messages (an experiment: the shapes may change)
+
+/// What someone chose to show of themselves. `Auto`: online while they
+/// use the server, away after a while, offline once they have gone.
+/// `Invisible`: offline to everyone else, whatever they are doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum PresenceChoice {
+    #[default]
+    Auto,
+    Away,
+    Busy,
+    Invisible,
+}
+
+/// How someone is, as others see it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum PresenceStatus {
+    Online,
+    Away,
+    Busy,
+    #[default]
+    Offline,
+}
+
+/// One account's presence (`GET /api/presence`). `last_seen_ms` is none
+/// for someone invisible, or never seen.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct PresenceInfo {
+    pub user_id: u32,
+    pub name: String,
+    pub status: PresenceStatus,
+    /// A few words they set ("back at six").
+    pub note: String,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub last_seen_ms: Option<u64>,
+    /// Only in one's own: what one chose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choice: Option<PresenceChoice>,
+}
+
+/// Who may open a booru page: the lowest role (`GET`/`PUT /api/access`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct PageRule {
+    pub page: String,
+    pub role: Role,
+    /// What the page is, from the server; ignored when sent.
+    #[serde(default)]
+    pub label: String,
+}
+
+/// An experiment, on or off for everyone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FeatureRule {
+    pub id: String,
+    pub on: bool,
+    /// Its name and what it does, from the server; ignored when sent.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+}
+
+/// Which roles open which booru pages, which experiments are on, and the
+/// lowest role that may change these (admin or owner).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct AccessRules {
+    pub pages: Vec<PageRule>,
+    pub features: Vec<FeatureRule>,
+    pub editors: Role,
+}
+
+/// The rules, and what they mean for whoever asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct AccessInfo {
+    pub rules: AccessRules,
+    /// The pages they may open.
+    pub open: Vec<String>,
+    /// Whether they may change the rules.
+    pub may_edit: bool,
+}
+
+/// `PUT /api/me/presence`: what to change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct PresencePatch {
+    pub choice: Option<PresenceChoice>,
+    pub note: Option<String>,
+}
+
+/// One direct message.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct MessageInfo {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    pub from: u32,
+    pub to: u32,
+    pub body: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub sent_ms: u64,
+    /// When the one it was sent to read it.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub read_ms: Option<u64>,
+}
+
+/// A conversation with someone, as the list of them shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct ConversationInfo {
+    pub with: u32,
+    pub name: String,
+    pub last: Option<MessageInfo>,
+    pub unread: u32,
+}
+
+/// `POST /api/messages/{user}`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NewMessage {
+    pub body: String,
+}
+
 /// What an account keeps about itself and its view of the booru.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -1135,6 +1476,26 @@ pub struct SubRequestDecision {
     pub subscription: Option<u64>,
 }
 
+/// One place an account is signed in: a row of its own "devices" list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SessionInfo {
+    /// Names the session for ending it. Not the token: it cannot sign in.
+    pub id: String,
+    /// What signed in, as it named itself or as its User-Agent said.
+    pub device: String,
+    /// The address it signed in from, when the server knew it.
+    pub address: Option<String>,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub created_ms: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub last_seen_ms: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub expires_ms: u64,
+    /// The session that asked for the list.
+    pub current: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct UserInfo {
@@ -1149,6 +1510,9 @@ pub struct UserInfo {
     pub last_login_ms: Option<u64>,
     pub invite: Option<String>,
     pub has_password: bool,
+    /// The role of the library's own making the account has, if one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_role: Option<u32>,
 }
 
 /// Keeping someone out: a kick (meant to be short) or a ban. Both end the
@@ -1517,9 +1881,13 @@ pub struct CreateKeyBody {
     /// Permission names, Hydrus ids, or "all".
     #[serde(default)]
     pub permissions: Vec<String>,
-    /// admin, moderator or user (the default).
+    /// What it may see, as a role (older clients): admin, moderator or
+    /// user (the default). `sees` wins when both are given.
     #[serde(default)]
     pub role: Option<Role>,
+    /// What it may see.
+    #[serde(default)]
+    pub sees: Option<Sees>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

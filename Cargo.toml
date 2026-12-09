@@ -75,6 +75,13 @@ indicatif = "0.18"
 memmap2 = "0.9"
 toml = "1"
 
+# Dependencies are optimised in development builds too: unoptimised, the
+# picture decoders and the egui app's drawing are many times slower, which
+# shows as a slow app, not as a slow build. The workspace's own crates stay
+# unoptimised, so they still build fast and debug well.
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 4

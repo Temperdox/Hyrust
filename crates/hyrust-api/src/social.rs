@@ -64,6 +64,12 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/api/reports/{user}/resolve", post(resolve_reports))
         .route("/api/audit", get(audit))
         .route("/api/audit/{id}/undo", post(undo_audit))
+        // presence and direct messages: an experiment
+        .route("/api/access", get(crate::access::get).put(crate::access::put))
+        .route("/api/presence", get(crate::presence::list))
+        .route("/api/me/presence", put(crate::presence::set))
+        .route("/api/messages", get(crate::presence::conversations))
+        .route("/api/messages/{user}", get(crate::presence::thread).post(crate::presence::send))
 }
 
 /// Whose favourites, votes, picture and the rest these are: the caller's

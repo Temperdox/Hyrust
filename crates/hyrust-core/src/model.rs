@@ -320,8 +320,9 @@ pub struct AccessKeyRecord {
     pub name: String,
     pub permissions: Vec<Permission>,
     pub created_ms: u64,
-    /// Who holds the key, for content rules: admins and moderators are
-    /// staff, users are everyone else.
+    /// What the key may see, as the role whose content rules apply to it:
+    /// admin (everything), moderator (what staff see), user, guest. The
+    /// key itself acts as a bot (`Role::Bot`), never as this role.
     #[serde(default)]
     pub role: Role,
 }
@@ -346,6 +347,10 @@ pub enum Role {
     Guest,
     Owner,
     Unverified,
+    /// A key of its own (an agent, a script, an extension): not a person.
+    /// It never passes a check for staff, whatever it may see; what it
+    /// may do is its permissions, what it may see is set on the key.
+    Bot,
 }
 
 impl Role {
@@ -357,6 +362,7 @@ impl Role {
             "user" => Some(Role::User),
             "unverified" => Some(Role::Unverified),
             "guest" => Some(Role::Guest),
+            "bot" => Some(Role::Bot),
             _ => None,
         }
     }
@@ -369,15 +375,17 @@ impl Role {
             Role::User => "user",
             Role::Unverified => "unverified",
             Role::Guest => "guest",
+            Role::Bot => "bot",
         }
     }
 
-    /// Guest 0, unverified 1, user 2, moderator 3, admin 4, owner 5.
+    /// Guest 0, unverified 1, user 2, moderator 3, admin 4, owner 5. A bot
+    /// stands where a user does: above guests, never staff.
     pub fn rank(self) -> u8 {
         match self {
             Role::Guest => 0,
             Role::Unverified => 1,
-            Role::User => 2,
+            Role::User | Role::Bot => 2,
             Role::Moderator => 3,
             Role::Admin => 4,
             Role::Owner => 5,
@@ -462,6 +470,14 @@ pub struct SessionRecord {
     pub created_ms: u64,
     pub expires_ms: u64,
     pub last_seen_ms: u64,
+    /// What signed in, as it named itself or as its User-Agent said: for
+    /// the account's own list of where it is signed in. Empty for
+    /// sessions from before this was kept.
+    #[serde(default)]
+    pub device: String,
+    /// The address it signed in from, when the server knew it.
+    #[serde(default)]
+    pub address: Option<String>,
 }
 
 /// An invite code: signing up with it skips approval while it has uses
