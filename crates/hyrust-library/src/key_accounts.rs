@@ -30,6 +30,15 @@ const SETTING: &str = "key_accounts";
 /// Keys from before keys were bots that stood as staff, and as what: the
 /// first 16 hex characters of each and its role then. See `staff_keys`.
 const STAFF: &str = "staff_keys";
+/// The Hyrust Companion extension's key, by its first 16 hex characters.
+const COMPANION: &str = "companion_key";
+/// What the companion extension does: sends pages, links and images to be
+/// imported and follows their job (import), puts a site's login cookies
+/// here (cookies and network), and reads which files and urls the library
+/// has, to mark posts already here or never here (search and view). It
+/// sees everything: a file it could not see would be marked "you don't
+/// have this", the answer that must always be sure.
+pub const COMPANION_PERMISSIONS: [Permission; 3] = [Permission::SearchForAndFetchFiles, Permission::ImportAndDeleteFiles, Permission::ManageCookiesAndHeaders];
 
 fn tag(key_hex: &str) -> String {
     key_hex.trim().to_ascii_lowercase().chars().take(16).collect()
@@ -79,7 +88,9 @@ impl Library {
         };
         Ok(match self.account_for_key(key_hex, &record.permissions)? {
             KeyAccount::None => {
-                let keeper = record.role == Role::Admin && !self.store.read()?.users()?.iter().any(|(_, u)| u.role == Role::Owner);
+                // (never the companion's key: it sees everything, but is a bot)
+                let companion = self.store.read()?.setting(COMPANION)?.is_some_and(|t| t == tag(key_hex));
+                let keeper = !companion && record.role == Role::Admin && !self.store.read()?.users()?.iter().any(|(_, u)| u.role == Role::Owner);
                 let staff = self.staff_keys()?.get(&tag(key_hex)).copied();
                 Some(KeyHolder { record, account: None, hide: self.key_hide(key_hex)?, keeper, staff })
             }
@@ -135,7 +146,42 @@ impl Library {
             staff.insert(new.clone(), role);
             self.put_staff_keys(&staff)?;
         }
+        if self.store.read()?.setting(COMPANION)?.as_deref() == Some(old.as_str()) {
+            let mut w = self.store.write()?;
+            w.put_setting(COMPANION, &new)?;
+            w.commit()?;
+        }
         self.move_key_hide(&old, &new)
+    }
+
+    /// The companion extension's key, as its first 16 hex characters, if
+    /// one was made and is still there.
+    pub fn companion_key_tag(&self) -> Result<Option<String>> {
+        let Some(t) = self.store.read()?.setting(COMPANION)? else { return Ok(None) };
+        let alive = self.store.read()?.access_keys()?.iter().any(|(k, _)| tag(&hyrust_core::hash::encode_hex(k)) == t);
+        Ok(alive.then_some(t))
+    }
+
+    /// Make the companion extension's key (anew, if there was one): the
+    /// permissions it needs, seeing everything. The whole key.
+    pub fn make_companion_key(&self) -> Result<String> {
+        let key = self.create_access_key("Hyrust Companion", &COMPANION_PERMISSIONS, Role::Admin)?;
+        let mut w = self.store.write()?;
+        w.put_setting(COMPANION, &tag(&key))?;
+        w.commit()?;
+        Ok(key)
+    }
+
+    /// Make the companion's key once, the first time a server starts on a
+    /// library without one, so nobody has to choose its permissions. Once
+    /// made (and even if later revoked) it is never made again by itself.
+    /// True if it was made now.
+    pub fn ensure_companion_key(&self) -> Result<bool> {
+        if self.store.read()?.setting(COMPANION)?.is_some() {
+            return Ok(false);
+        }
+        self.make_companion_key()?;
+        Ok(true)
     }
 
     /// Make a key from before a bot like any other (by full key or a
@@ -178,7 +224,9 @@ impl Library {
             // no owner yet: nothing to tie, and asked again once there is one
             return Ok(ties);
         };
-        let first = self.store.read()?.access_keys()?.into_iter().min_by_key(|(_, r)| r.created_ms);
+        // (the companion's key is never the owner's)
+        let companion = self.store.read()?.setting(COMPANION)?;
+        let first = self.store.read()?.access_keys()?.into_iter().filter(|(k, _)| companion.as_deref() != Some(tag(&hyrust_core::hash::encode_hex(k)).as_str())).min_by_key(|(_, r)| r.created_ms);
         if let Some((key, _)) = first {
             ties.insert(tag(&hyrust_core::hash::encode_hex(&key)), owner.id);
         }

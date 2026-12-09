@@ -927,6 +927,9 @@ pub struct AccessKeyInfo {
     /// still does, as this role, until it is made a bot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staff: Option<Role>,
+    /// The Hyrust Companion extension's key, made by the server.
+    #[serde(default)]
+    pub companion: bool,
     /// The account the key acts as (an invite key's person, the owner's
     /// first key), by name; none for a key of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]

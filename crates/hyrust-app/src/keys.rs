@@ -522,21 +522,77 @@ impl KeysPage {
     // ------------------------------------------------------------- the keys
 
     fn list(&mut self, ui: &mut Ui, t: &Tokens) {
-        let keys = self.keys.clone().unwrap_or_default();
+        let all = self.keys.clone().unwrap_or_default();
+        // keys that act as an account are on the accounts page, in its row;
+        // the companion's has a card of its own; the rest are agents'
+        let companion = all.iter().find(|k| k.companion).cloned();
+        let keys: Vec<AccessKeyInfo> = all.into_iter().filter(|k| k.account.is_none() && !k.companion).collect();
         let mut sees: Option<(String, Sees)> = None;
         let mut revoke: Option<String> = None;
         let mut bot: Option<String> = None;
         let mut copy: Option<(String, String)> = None;
         let mut regen: Option<(String, String)> = None;
         let mut set_perms: Option<(String, Vec<Permission>)> = None;
+        let mut make_companion = false;
+        // the Hyrust Companion extension's key, made by the server
+        if self.keys.is_some() {
+            kit::card(ui, 16.0, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                kit::say(ui, "Hyrust Companion", 14.0, BOLD, t.text);
+                note(ui, "The browser extension's key, made by the server with just what the extension needs: sending pages, links and images to be imported, putting a site's login cookies here, and reading which files the library has so posts already here are marked. Copy it into the extension's settings; there is nothing to choose.", t);
+                match &companion {
+                    Some(k) => {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            let g = text::mono(ui.ctx(), &format!("{}\u{2026}", k.key_prefix), 12.0, REGULAR, t.text_soft, 0.0, 0.0);
+                            let (rect, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                            ui.painter().galley(rect.min, g, t.text_soft);
+                            kit::say(ui, &format!("made {}", date(k.created_ms, Date::Long)), 12.0, REGULAR, t.muted);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if self.confirm_revoke.as_deref() == Some(&k.key_prefix) {
+                                    if ui.add(Button::new("keep").small().link()).clicked() {
+                                        self.confirm_revoke = None;
+                                    }
+                                    if ui.add(Button::new("revoke for good").small().danger()).clicked() {
+                                        revoke = Some(k.key_prefix.clone());
+                                    }
+                                } else if self.confirm_regen.as_deref() == Some(&k.key_prefix) {
+                                    if ui.add(Button::new("keep").small().link()).clicked() {
+                                        self.confirm_regen = None;
+                                    }
+                                    if ui.add(Button::new("regenerate: the old key stops working").small().danger()).clicked() {
+                                        regen = Some((k.key_prefix.clone(), k.name.clone()));
+                                    }
+                                } else {
+                                    if ui.add(Button::new("revoke").small()).clicked() {
+                                        self.confirm_revoke = Some(k.key_prefix.clone());
+                                    }
+                                    if ui.add(Button::new("regenerate").small()).clicked() {
+                                        self.confirm_regen = Some(k.key_prefix.clone());
+                                    }
+                                    if ui.add(Button::new("copy key").small().primary()).clicked() {
+                                        copy = Some((k.key_prefix.clone(), k.name.clone()));
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    None => {
+                        note(ui, "There is no companion key now (it was revoked).", t);
+                        make_companion = ui.add(Button::new("make the companion key").small().primary()).clicked();
+                    }
+                }
+            });
+        }
         kit::card(ui, 16.0, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
-            head(ui, "access keys", keys.len(), t);
+            head(ui, "agent keys", keys.len(), t);
             if let Some(said) = &self.copied {
                 kit::say(ui, said, 12.5, REGULAR, t.text_soft);
             }
             if self.keys.is_some() && keys.is_empty() {
-                kit::say(ui, "no keys yet; the daemon runs with --no-auth or nothing can connect", 12.5, REGULAR, t.muted);
+                kit::say(ui, "no agent keys yet. Keys that act as an account (yours, invite keys) are in that account's row on the accounts page.", 12.5, REGULAR, t.muted);
             }
             for k in &keys {
                 egui::Frame::NONE.fill(t.card_soft).stroke(Stroke::new(1.0, t.line)).corner_radius(corner(10.0)).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
@@ -694,6 +750,15 @@ impl KeysPage {
                     Msg::Copied(Ok(name))
                 }
                 Err(e) => Msg::Copied(Err(e.to_string())),
+            });
+        }
+        if make_companion {
+            self.busy = true;
+            let (client, tx, ctx) = (self.client.clone(), self.tx.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::Created(client.make_companion_key().map(|key| ("Hyrust Companion".to_string(), key)).map_err(|e| e.to_string())));
+                let _ = tx.send(Msg::Keys(client.access_keys().map_err(|e| e.to_string())));
+                ctx.request_repaint();
             });
         }
         if let Some((prefix, name)) = regen {

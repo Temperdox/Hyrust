@@ -776,6 +776,11 @@ impl Client {
         Ok(self.post_empty::<CreateKeyResponse>(&format!("/access-keys/{prefix}/regenerate"))?.access_key)
     }
 
+    /// The companion extension's key, made anew; shown once.
+    pub fn make_companion_key(&self) -> Result<String> {
+        Ok(self.post_empty::<CreateKeyResponse>("/access-keys/companion")?.access_key)
+    }
+
     /// What a key may do, set anew.
     pub fn set_key_permissions(&self, prefix: &str, permissions: &[Permission]) -> Result<Vec<AccessKeyInfo>> {
         self.put_json(&format!("/access-keys/{prefix}/permissions"), &hyrust_api_types::SetPermissionsBody { permissions: permissions.to_vec() })

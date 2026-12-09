@@ -414,6 +414,7 @@ impl Library {
         let owners = self.key_owners()?;
         let hides = self.all_key_hides()?;
         let staff = self.staff_keys()?;
+        let companion = self.companion_key_tag()?;
         let names: std::collections::HashMap<u32, String> = self.store.read()?.users()?.into_iter().map(|(id, u)| (id, u.name)).collect();
         Ok(self
             .store
@@ -428,6 +429,7 @@ impl Library {
                 role: r.role,
                 sees: self.sees_of(&k, r.role, &hides),
                 staff: staff.get(&encode_hex(&k[..8])).copied().filter(|_| !owners.contains_key(&encode_hex(&k[..4]))),
+                companion: companion.as_deref() == Some(encode_hex(&k[..8]).as_str()),
                 account: owners.get(&encode_hex(&k[..4])).and_then(|id| names.get(id).cloned()),
             })
             .collect())

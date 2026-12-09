@@ -12,12 +12,12 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Context, Id, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
-use hyrust_api_types::{AccountSettings, BlockInfo, BlockKind, CustomRole, InviteInfo, NewBlock, NewInvite, Permission, Role, RolesInfo, Sees, SeesLevel, UserInfo};
+use hyrust_api_types::{AccessKeyInfo, AccountSettings, BlockInfo, BlockKind, CustomRole, InviteInfo, NewBlock, NewInvite, Permission, Role, RolesInfo, Sees, SeesLevel, UserInfo};
 use hyrust_client::{Client, Me};
 
 use crate::keys::{Chip, chip, head, mono_block, note, permission_labels, typed_tags, wrapped};
 use crate::kit::paint::corner;
-use crate::kit::text::{self, BOLD, REGULAR};
+use crate::kit::text::{self, BOLD, REGULAR, SEMIBOLD};
 use crate::kit::tokens::Tokens;
 use crate::kit::{self, Button, Field};
 use crate::review::{IdentityCard, ReportsCard, RequestsCard};
@@ -111,6 +111,8 @@ struct Loaded {
     /// or why the server would not say.
     roles: Option<RolesInfo>,
     roles_error: Option<String>,
+    /// The access keys, for those that act as an account (shown in its row).
+    keys: Vec<AccessKeyInfo>,
 }
 
 /// Colours a role can have at a click (Discord's palette), a row of
@@ -201,6 +203,10 @@ impl RoleForm {
 }
 
 enum Msg {
+    /// A key copied (its name), or why not.
+    Copied(Result<String, String>),
+    /// A key regenerated: whose, and the new key, shown once.
+    Regenerated(Result<(String, String), String>),
     Invited(Result<(String, String), String>),
     Loaded(Box<Loaded>),
     Done(Result<String, String>),
@@ -249,6 +255,11 @@ pub struct AccountsPage {
     invited: Option<(String, String)>,
     /// The role being made or changed, and the one asked to be removed.
     role_form: Option<RoleForm>,
+    /// An account's key whose regenerating (true) or revoking (false) is
+    /// being confirmed.
+    confirm_key: Option<(String, bool)>,
+    /// An account's key just regenerated: whose, and the key, shown once.
+    renewed: Option<(String, String)>,
     confirm_role: Option<u32>,
     confirm: Option<(u32, Confirm)>,
     resetting: Option<(u32, String)>,
@@ -283,6 +294,8 @@ impl AccountsPage {
             inviting: (String::new(), 0),
             invited: None,
             role_form: None,
+            confirm_key: None,
+            renewed: None,
             confirm_role: None,
             confirm: None,
             resetting: None,
@@ -316,6 +329,7 @@ impl AccountsPage {
                 l.settings = c.account_settings().ok();
                 l.blocks = c.blocks().unwrap_or_default();
                 // (a server from before roles could be made answers nothing)
+                l.keys = c.access_keys().unwrap_or_default();
                 match c.roles() {
                     Ok(r) => l.roles = Some(r),
                     Err(e) => l.roles_error = Some(e.to_string()),
@@ -371,6 +385,17 @@ impl AccountsPage {
                     self.busy = false;
                     match done {
                         Ok(said) => (self.error, self.said) = (None, Some(said)),
+                        Err(e) => self.error = Some(e),
+                    }
+                    self.asked = Instant::now();
+                    self.load(ctx);
+                }
+                Msg::Copied(Ok(name)) => (self.error, self.said) = (None, Some(format!("the key \u{201c}{name}\u{201d} is on the clipboard"))),
+                Msg::Copied(Err(e)) => self.error = Some(e),
+                Msg::Regenerated(made) => {
+                    self.busy = false;
+                    match made {
+                        Ok(made) => (self.error, self.said, self.renewed) = (None, Some(format!("a new key for {}", made.0)), Some(made)),
                         Err(e) => self.error = Some(e),
                     }
                     self.asked = Instant::now();
@@ -570,6 +595,71 @@ impl AccountsPage {
         }
         if let Some(e) = &self.error {
             wrapped(ui, e, 12.5, t.danger);
+        }
+    }
+
+    /// One key that acts as an account: copy, regenerate, revoke; and the
+    /// new key once regenerated.
+    fn account_key(&mut self, ui: &mut Ui, k: &AccessKeyInfo, who: &str, t: &Tokens) {
+        let ctx = ui.ctx().clone();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            kit::say(ui, &format!("key \u{201c}{}\u{201d}", k.name), 12.5, SEMIBOLD, t.text_soft);
+            kit::say(ui, &format!("{}\u{2026} \u{b7} made {}", k.key_prefix, date(k.created_ms, Date::Long)), 12.0, REGULAR, t.muted);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (prefix, name, who) = (k.key_prefix.clone(), k.name.clone(), who.to_string());
+                match self.confirm_key.clone().filter(|(p, _)| *p == k.key_prefix) {
+                    Some((_, regen)) => {
+                        if ui.add(Button::new("keep").small().link()).clicked() {
+                            self.confirm_key = None;
+                        }
+                        let word = if regen { "regenerate: the old key stops working" } else { "revoke for good" };
+                        if ui.add(Button::new(word).small().danger().enabled(!self.busy)).clicked() {
+                            self.confirm_key = None;
+                            self.busy = true;
+                            if regen {
+                                self.run(&ctx, move |c| Msg::Regenerated(c.regenerate_key(&prefix).map(|key| (who, key)).map_err(|e| e.to_string())));
+                            } else {
+                                self.act(&ctx, format!("revoked {who}'s key \u{201c}{name}\u{201d}"), move |c| c.revoke_key(&prefix).map(|_| ()));
+                            }
+                        }
+                    }
+                    None => {
+                        if ui.add(Button::new("revoke").small()).clicked() {
+                            self.confirm_key = Some((k.key_prefix.clone(), false));
+                        }
+                        if ui.add(Button::new("regenerate").small()).clicked() {
+                            self.confirm_key = Some((k.key_prefix.clone(), true));
+                        }
+                        if ui.add(Button::new("copy key").small()).clicked() {
+                            let ctx2 = ctx.clone();
+                            self.run(&ctx, move |c| match c.reveal_key(&prefix) {
+                                Ok(key) => {
+                                    ctx2.copy_text(key);
+                                    Msg::Copied(Ok(name))
+                                }
+                                Err(e) => Msg::Copied(Err(e.to_string())),
+                            });
+                        }
+                    }
+                }
+            });
+        });
+        if let Some((_, key)) = self.renewed.clone().filter(|(w, _)| w == who) {
+            note(ui, "The new key, shown this once; the old one no longer works.", t);
+            egui::Frame::NONE.fill(t.primary_bg).corner_radius(corner(10.0)).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                mono_block(ui, &key, 13.0, t.primary_fg, true);
+            });
+            ui.horizontal(|ui| {
+                if ui.add(Button::new("copy the key").small()).clicked() {
+                    ui.ctx().copy_text(key.clone());
+                }
+                if ui.add(Button::new("done").small()).clicked() {
+                    self.renewed = None;
+                }
+            });
         }
     }
 
@@ -873,7 +963,8 @@ impl AccountsPage {
             head(ui, "accounts", others.len(), t);
             for u in &others {
                 let kept = l.blocks.iter().find(|b| live(b) && b.user == Some(u.id));
-                self.user_row(ui, u, role, me_name, kept, now, custom, may_give, t);
+                let keys: Vec<&AccessKeyInfo> = l.keys.iter().filter(|k| k.account.as_deref() == Some(u.name.as_str())).collect();
+                self.user_row(ui, u, role, me_name, kept, now, custom, may_give, &keys, t);
             }
         });
         self.roles(ui, l, role, t);
@@ -929,7 +1020,7 @@ impl AccountsPage {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn user_row(&mut self, ui: &mut Ui, u: &UserInfo, my_role: Option<Role>, me_name: Option<&str>, kept: Option<&BlockInfo>, now: u64, custom: &[CustomRole], may_give: bool, t: &Tokens) {
+    fn user_row(&mut self, ui: &mut Ui, u: &UserInfo, my_role: Option<Role>, me_name: Option<&str>, kept: Option<&BlockInfo>, now: u64, custom: &[CustomRole], may_give: bool, keys: &[&AccessKeyInfo], t: &Tokens) {
         let ctx = ui.ctx().clone();
         let roles = assignable(my_role, u.role);
         // roles made here that stand at a rank this one may give
@@ -994,6 +1085,11 @@ impl AccountsPage {
                     }
                 });
             });
+            // the keys that act as this account (an invite key, the owner's
+            // own), each with what can be done to it
+            for k in keys {
+                self.account_key(ui, k, &name, t);
+            }
             if !(manage || (can_block && kept.is_none())) {
                 return;
             }

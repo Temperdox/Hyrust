@@ -377,6 +377,11 @@ async fn main() -> Result<()> {
         println!("{key}");
         tracing::info!(name = %name, "created access key (printed to stdout once)");
     }
+    // the companion extension's key, made once so nobody has to set it up
+    // (after the first key: that one is the owner's)
+    if library.ensure_companion_key()? {
+        tracing::info!("made the key for the Hyrust Companion extension (copy it from the keys page)");
+    }
     let keys = library.access_keys()?.len();
     if !args.no_auth && keys == 0 {
         tracing::warn!(

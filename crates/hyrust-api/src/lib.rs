@@ -354,6 +354,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/access-keys/{key}/sees", put(handlers::access_keys_set_sees))
         .route("/access-keys/{key}/staff", delete(handlers::access_keys_make_bot))
         .route("/access-keys/{key}/reveal", get(handlers::access_keys_reveal))
+        .route("/access-keys/companion", post(handlers::access_keys_companion))
         .route("/access-keys/{key}/regenerate", post(handlers::access_keys_regenerate))
         .route("/access-keys/{key}/permissions", put(handlers::access_keys_set_permissions))
         .route("/content-rules", get(handlers::content_rules_get).put(handlers::content_rules_put))

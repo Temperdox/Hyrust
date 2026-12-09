@@ -1335,6 +1335,14 @@ pub async fn access_keys_regenerate(State(state): State<SharedState>, Extension(
     made.map(|access_key| Json(CreateKeyResponse { access_key })).ok_or_else(|| ApiError::not_found("no key with that prefix (or the prefix is not unique)"))
 }
 
+/// `POST /access-keys/companion`: the companion extension's key made
+/// anew (the old one, if any, keeps working until revoked); shown once.
+pub async fn access_keys_companion(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<CreateKeyResponse>> {
+    may_hand_out_keys(&caller)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(CreateKeyResponse { access_key: blocking(move || lib.make_companion_key()).await? }))
+}
+
 /// `PUT /access-keys/{key}/permissions`: what a key may do.
 pub async fn access_keys_set_permissions(
     State(state): State<SharedState>,

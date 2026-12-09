@@ -376,6 +376,41 @@ mod tests {
         assert_eq!(holder(&old_admin).staff, None);
     }
 
+    /// The companion extension's key: made once, with what it needs, seeing
+    /// everything, never the owner's and never an admin; made anew on asking.
+    #[test]
+    fn the_companion_key_is_made_once_with_what_it_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::init(dir.path()).unwrap();
+        // the first key is made first (it becomes the owner's), then the companion's
+        let first = lib.create_access_key("first", &Permission::ALL, Role::Admin).unwrap();
+        assert!(lib.ensure_companion_key().unwrap());
+        assert!(!lib.ensure_companion_key().unwrap(), "made once");
+        let listed = lib.access_keys().unwrap();
+        let c = listed.iter().find(|k| k.companion).unwrap();
+        assert_eq!((c.name.as_str(), c.sees.level), ("Hyrust Companion", SeesLevel::Everything));
+        assert_eq!(c.permissions.len(), crate::key_accounts::COMPANION_PERMISSIONS.len());
+        // no owner yet: the first key keeps the library, the companion's does not
+        let hex = lib.reveal_access_key(&c.key_prefix).unwrap().unwrap();
+        assert!(!lib.key_holder(&hex).unwrap().unwrap().keeper);
+        assert!(lib.key_holder(&first).unwrap().unwrap().keeper);
+        // revoked, it is not made again by itself; made on asking, still the companion's
+        assert!(lib.revoke_access_key(&c.key_prefix).unwrap());
+        assert!(!lib.ensure_companion_key().unwrap());
+        assert!(!lib.access_keys().unwrap().iter().any(|k| k.companion));
+        let again = lib.make_companion_key().unwrap();
+        // regenerated, the new key is the companion's
+        let renewed = lib.regenerate_access_key(&again).unwrap().unwrap();
+        let c = lib.access_keys().unwrap().into_iter().find(|k| k.companion).unwrap();
+        assert!(renewed.starts_with(&c.key_prefix));
+        // claimed with the first key: that key is the owner's, the companion's nobody's
+        let owner = lib.claim_owner(&Actor::local(), "boss", "demo-password-1").unwrap();
+        lib.tie_key(&first, Some(owner.id)).unwrap();
+        let keys = lib.access_keys().unwrap();
+        assert_eq!(keys.iter().find(|k| k.companion).unwrap().account, None);
+        assert_eq!(keys.iter().find(|k| k.name == "first").unwrap().account.as_deref(), Some("boss"));
+    }
+
     #[test]
     fn a_key_sees_what_it_is_set_to() {
         let (_d, lib, _owner) = lib();
