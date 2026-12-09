@@ -1082,6 +1082,19 @@ impl AccountsPage {
                         if !local {
                             kit::tooltip(ui, &response, "this role comes from another service");
                         }
+                        // the owner wears a role of the library's own, as a label:
+                        // its name and colour show, and they stay the owner
+                        if mine && u.role == Role::Owner && !custom.is_empty() {
+                            let names: Vec<&str> = std::iter::once("no role").chain(custom.iter().map(|r| r.name.as_str())).collect();
+                            let mut chosen = held.and_then(|h| custom.iter().position(|r| r.id == h.id)).map_or(0, |at| at + 1);
+                            let picked = kit::select(ui, &format!("accounts-own-role-{id}"), &mut chosen, &names, 160.0);
+                            kit::tooltip(ui, &response, "You are the owner whatever role you wear: a role shows its name and colour on your account and takes nothing away.");
+                            if picked {
+                                let rid = chosen.checked_sub(1).and_then(|at| custom.get(at)).map(|r| r.id);
+                                let said = rid.and_then(|r| custom.iter().find(|c| c.id == r)).map_or("you wear no role now".to_string(), |r| format!("you wear the role {} (still the owner)", r.name));
+                                self.act(&ctx, said, move |c| c.set_custom_role(id, rid).map(|_| ()));
+                            }
+                        }
                     }
                 });
             });

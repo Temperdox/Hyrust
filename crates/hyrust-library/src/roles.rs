@@ -181,7 +181,24 @@ impl Library {
     /// account keeps the role's rank as its built-in role). Who may is who
     /// may give the role's rank (`set_user_role`).
     pub fn set_custom_role(&self, actor: &Actor, user_id: u32, role: Option<u32>) -> Result<UserInfo> {
+        let target = self.store.read()?.user(user_id)?.ok_or_else(|| LibraryError::Invalid(format!("no account {user_id}")))?;
         let info = match role {
+            // The owner may wear a role, as on Discord: its name and colour
+            // show on their account, and nothing else changes. They stay
+            // the owner, with every permission and every page, seeing
+            // everything (`session_for` never applies a role to the owner).
+            // Only the owner puts one on themselves.
+            _ if target.role == Role::Owner => {
+                if actor.role != Role::Owner || actor.user_id != Some(user_id) {
+                    return Err(LibraryError::Forbidden("only the owner gives themselves a role".into()));
+                }
+                if let Some(id) = role
+                    && !self.custom_roles()?.iter().any(|r| r.id == id)
+                {
+                    return Err(LibraryError::Invalid(format!("no role {id}")));
+                }
+                crate::accounts::user_info(user_id, &target)
+            }
             Some(id) => {
                 let r = self.custom_roles()?.into_iter().find(|r| r.id == id).ok_or_else(|| LibraryError::Invalid(format!("no role {id}")))?;
                 // (this also clears a role the account had)
@@ -334,6 +351,28 @@ mod tests {
         assert!(lib.delete_custom_role(&owner, tagger.id).unwrap());
         let after = lib.user_info(ann.id).unwrap().unwrap();
         assert_eq!((after.role, after.custom_role), (Role::Moderator, None));
+    }
+
+    /// The owner wears a role as a label: it shows, and takes nothing away.
+    #[test]
+    fn the_owner_wears_a_role_without_losing_anything() {
+        let (_d, lib, owner) = lib();
+        let narrow = lib.save_custom_role(&owner, CustomRole { permissions: vec![], pages: Some(vec![]), sees: Some(Sees { level: SeesLevel::Guests, hide: vec!["anything".into()] }), ..role("narrow", Role::User) }).unwrap();
+        let given = lib.set_custom_role(&owner, owner.user_id.unwrap(), Some(narrow.id)).unwrap();
+        assert_eq!((given.role, given.custom_role), (Role::Owner, Some(narrow.id)));
+        let rec = lib.store.read().unwrap().user(owner.user_id.unwrap()).unwrap().unwrap();
+        let session = lib.session_for(owner.user_id.unwrap(), &rec).unwrap();
+        assert_eq!((session.role, session.sees, session.pages), (Role::Owner, None, None));
+        assert_eq!(session.permissions.len(), Permission::ALL.len());
+        // the role changed to another rank: the owner stays the owner
+        lib.save_custom_role(&owner, CustomRole { base: Role::Moderator, ..narrow.clone() }).unwrap();
+        assert_eq!(lib.store.read().unwrap().user(owner.user_id.unwrap()).unwrap().unwrap().role, Role::Owner);
+        // nobody else puts a role on the owner
+        let ann = lib.create_user(&owner, "ann", "demo-password-1", Role::Admin).unwrap();
+        let admin = Actor { role: Role::Admin, name: "ann".into(), user_id: Some(ann.id) };
+        assert!(lib.set_custom_role(&admin, owner.user_id.unwrap(), None).is_err());
+        // and taken off again
+        assert_eq!(lib.set_custom_role(&owner, owner.user_id.unwrap(), None).unwrap().custom_role, None);
     }
 
     #[test]

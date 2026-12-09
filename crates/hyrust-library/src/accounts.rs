@@ -164,7 +164,7 @@ fn recovery_hash(code: &str) -> [u8; 32] {
     Sha256::digest(plain.as_bytes()).into()
 }
 
-fn user_info(id: u32, u: &UserRecord) -> UserInfo {
+pub(crate) fn user_info(id: u32, u: &UserRecord) -> UserInfo {
     UserInfo {
         id,
         name: u.name.clone(),
