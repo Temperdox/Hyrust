@@ -217,6 +217,121 @@ pub fn stat_box(ui: &mut Ui, label: &str, value: &str, height: f32, ink: Option<
     response
 }
 
+/// The notched box's measures (the web app's `bellPath`, the same
+/// numbers): a count's circle of radius `NOTCH_BADGE` sits in the box's
+/// top-right corner, its centre `NOTCH_IN` in from the top and the right;
+/// the box's edge bends around it `NOTCH_GAP` away, joining the top and
+/// right edges with rounds of `NOTCH_JOIN`; the other corners are 12.
+pub const NOTCH_BADGE: f32 = 10.0;
+pub const NOTCH_GAP: f32 = 3.0;
+pub const NOTCH_IN: f32 = 10.0;
+pub const NOTCH_JOIN: f32 = 6.0;
+
+/// The outline of a 12-cornered box with the notch in its top-right corner,
+/// clockwise from the top of its left edge, inset half a point so a 1 pt
+/// line on it is crisp. Where the count's circle goes: [`notch_centre`].
+pub fn notched_outline(rect: Rect) -> Vec<egui::Pos2> {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    let r = rect.shrink(0.5);
+    let (l, t, rt, b) = (r.left(), r.top(), r.right(), r.bottom());
+    let big = 12.0;
+    let notch = NOTCH_BADGE + NOTCH_GAP;
+    let f = NOTCH_JOIN;
+    let c = notch_centre(rect);
+    // each join's centre is f inside its edge and notch + f from the notch's centre
+    let reach = ((notch + f).powi(2) - (NOTCH_IN - f).powi(2)).sqrt();
+    let f1 = pos2(c.x - reach, t + f);
+    let f2 = pos2(rt - f, c.y + reach);
+    let angle = |from: egui::Pos2, to: egui::Pos2| (to.y - from.y).atan2(to.x - from.x);
+    let mut out = Vec::with_capacity(96);
+    // an arc in screen terms: clockwise is a growing angle (y runs down)
+    let mut arc = |centre: egui::Pos2, radius: f32, from: f32, sweep: f32| {
+        let steps = ((sweep.abs() * radius / 2.0).ceil() as usize).clamp(4, 48);
+        for i in 0..=steps {
+            let a = from + sweep * i as f32 / steps as f32;
+            out.push(centre + vec2(a.cos(), a.sin()) * radius);
+        }
+    };
+    let cw = |from: f32, to: f32| (to - from).rem_euclid(TAU);
+    arc(pos2(l + big, t + big), big, PI, FRAC_PI_2);
+    let a1 = -FRAC_PI_2;
+    let a1e = angle(f1, c);
+    arc(f1, f, a1, cw(a1, a1e));
+    // the notch, the long way round through its bottom left (counter-clockwise)
+    let n1 = angle(c, f1);
+    let n2 = angle(c, f2);
+    arc(c, notch, n1, -(n1 - n2).rem_euclid(TAU));
+    let a2 = angle(f2, c);
+    arc(f2, f, a2, cw(a2, 0.0));
+    // on a short box the right join runs low: the corner under it gives way
+    let low = (b - f2.y).clamp(0.0, big);
+    arc(pos2(rt - low, b - low), low, 0.0, FRAC_PI_2);
+    arc(pos2(l + big, b - big), big, FRAC_PI_2, FRAC_PI_2);
+    out
+}
+
+/// Where a notched box's count circle sits (see [`notched_outline`]).
+pub fn notch_centre(rect: Rect) -> egui::Pos2 {
+    pos2(rect.right() - NOTCH_IN, rect.top() + NOTCH_IN)
+}
+
+/// A simple polygon (any shape, as long as its edges do not cross) cut into
+/// triangles by ear clipping: egui fills only convex paths, and a notched
+/// box is not one. Indices into `points`, three to a triangle.
+pub fn triangulate(points: &[egui::Pos2]) -> Vec<u32> {
+    let cross = |o: egui::Pos2, a: egui::Pos2, b: egui::Pos2| (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+    let n = points.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let area: f32 = (0..n).map(|i| cross(egui::Pos2::ZERO, points[i], points[(i + 1) % n])).sum();
+    let turn = area.signum();
+    let mut left: Vec<usize> = (0..n).collect();
+    let mut out = Vec::with_capacity(3 * n);
+    while left.len() > 3 {
+        let m = left.len();
+        let mut cut = None;
+        for i in 0..m {
+            let (a, b, c) = (left[(i + m - 1) % m], left[i], left[(i + 1) % m]);
+            let (pa, pb, pc) = (points[a], points[b], points[c]);
+            let bend = cross(pa, pb, pc) * turn;
+            if bend.abs() < 1e-6 {
+                // a point on a straight line: no triangle, just drop it
+                cut = Some((i, None));
+                break;
+            }
+            if bend < 0.0 {
+                continue;
+            }
+            let inside = |p: egui::Pos2| cross(pa, pb, p) * turn > 0.0 && cross(pb, pc, p) * turn > 0.0 && cross(pc, pa, p) * turn > 0.0;
+            if left.iter().all(|&k| k == a || k == b || k == c || !inside(points[k])) {
+                cut = Some((i, Some([a, b, c])));
+                break;
+            }
+        }
+        let Some((i, tri)) = cut else { break };
+        if let Some(tri) = tri {
+            out.extend(tri.iter().map(|&k| k as u32));
+        }
+        left.remove(i);
+    }
+    if left.len() == 3 {
+        out.extend(left.iter().map(|&k| k as u32));
+    }
+    out
+}
+
+/// Fill and line a closed outline of any shape (see [`triangulate`]).
+pub fn paint_outline(painter: &egui::Painter, points: Vec<egui::Pos2>, fill: Color32, line: Stroke) {
+    let mut mesh = egui::Mesh::default();
+    for &p in &points {
+        mesh.colored_vertex(p, fill);
+    }
+    mesh.indices = triangulate(&points);
+    painter.add(egui::Shape::mesh(mesh));
+    painter.add(egui::Shape::closed_line(points, line));
+}
+
 /// A saved connection in [`connection_box`]'s list.
 pub struct Place<'a> {
     pub name: &'a str,
@@ -638,6 +753,30 @@ pub fn toast(ui: &mut Ui, title: &str, line: &str, failed: bool, share: Option<O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_notched_box_is_filled_whole_and_once() {
+        // the triangles cover the outline's area exactly: none missing, none twice
+        for (w, h) in [(60.0, 52.0), (60.0, 40.0), (60.0, 34.0), (90.0, 52.0)] {
+            let rect = Rect::from_min_size(pos2(100.0, 20.0), vec2(w, h));
+            let pts = notched_outline(rect);
+            let tri = triangulate(&pts);
+            let shoelace: f32 = (0..pts.len()).map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                a.x * b.y - b.x * a.y
+            }).sum::<f32>().abs() / 2.0;
+            let filled: f32 = tri.chunks(3).map(|t| {
+                let (a, b, c) = (pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]);
+                ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() / 2.0
+            }).sum();
+            assert!((shoelace - filled).abs() < 0.5, "{w}x{h}: outline {shoelace}, filled {filled}");
+            // the notch takes a bite out of the corner: less than the plain box
+            assert!(shoelace < (w - 1.0) * (h - 1.0) - 100.0);
+            // the outline keeps clear of the count's circle by the gap
+            let c = notch_centre(rect);
+            assert!(pts.iter().all(|p| p.distance(c) >= NOTCH_BADGE + NOTCH_GAP - 0.6));
+        }
+    }
 
     #[test]
     fn hsl_is_css_hsl() {

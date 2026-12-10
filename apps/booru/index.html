@@ -177,6 +177,12 @@
     #side-tags-h .tgl{display:inline}
     #side:not(.open) .stags,#side:not(.open) .side-empty{display:none}
     #side.open .stags{margin-top:6px}
+    /* scrolled down through the posts: only the search field stays (slimSide) */
+    #side.slim{padding:8px 12px}
+    #side.slim>:not(.sform){display:none}
+    #side.slim>.sform{margin:0}
+    /* slimSide keeps the posts in place itself: the same in every browser (Safari does no scroll anchoring) */
+    html{overflow-anchor:none}
   }
 
   /* ---- grid ---- */
@@ -1206,6 +1212,17 @@ async function maybeLoad(){
   if(r.top < innerHeight+1000){ await loadPage(); maybeLoad(); }   // keep filling while the sentinel stays in reach
 }
 addEventListener('scroll',maybeLoad,{passive:true});
+/* on a phone the side panel sits above the posts: scrolled down past it, it slims to the search
+   field alone, and comes back whole at the top. The page is scrolled back by the height it gave
+   up, so the posts do not jump; slimming waits until that leaves it well clear of the top. */
+const phone=matchMedia('(max-width:720px)');
+function slimSide(){const s=$('#side');if(!s)return;
+  if(!phone.matches){s.classList.remove('slim');return;}
+  if(!s.classList.contains('slim')){const f=s.querySelector(':scope>.sform');if(!f||!s.offsetHeight)return;
+    const gives=s.offsetHeight-(f.offsetHeight+16);
+    if(gives>0&&scrollY>gives+60){const before=s.offsetHeight;s.classList.add('slim');scrollBy(0,-(before-s.offsetHeight));}}
+  else if(scrollY<10)s.classList.remove('slim');}
+addEventListener('scroll',slimSide,{passive:true});phone.addEventListener('change',slimSide);
 new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting))maybeLoad();},{rootMargin:'1000px'}).observe($('#sentinel'));
 
 /* ---------- viewer ---------- */
@@ -1673,7 +1690,15 @@ function openAcct(){const m=$('#acctm'),b=$('#acct-btn');if(!b)return;m.innerHTM
   b.classList.add('open');b.setAttribute('aria-expanded','true');const f=m.querySelector('button');if(f)f.focus();}
 function closeAcct(){const m=$('#acctm');if(!m||m.classList.contains('hidden'))return;m.classList.add('hidden');
   const b=$('#acct-btn');if(b){b.classList.remove('open');b.setAttribute('aria-expanded','false');}}
-addEventListener('mousedown',e=>{if(!$('#acctm').contains(e.target)&&!e.target.closest('#acct-btn'))closeAcct();});
+/* a press outside the open menu only closes it: the click it makes is swallowed, so a post (or
+   anything else) under it does not open as well. A press that becomes a scroll makes no click,
+   so the swallowing lapses after a moment. */
+let acctSwallow=0;
+addEventListener('pointerdown',e=>{const m=$('#acctm');if(m.classList.contains('hidden'))return;
+  if(m.contains(e.target)||e.target.closest('#acct-btn'))return;
+  closeAcct();acctSwallow=Date.now();},true);
+addEventListener('click',e=>{if(!acctSwallow)return;const fresh=Date.now()-acctSwallow<800;acctSwallow=0;
+  if(fresh){e.preventDefault();e.stopImmediatePropagation();}},true);
 addEventListener('resize',closeAcct);
 addEventListener('keydown',e=>{const m=$('#acctm');if(m.classList.contains('hidden'))return;
   if(e.key==='Escape'){e.stopImmediatePropagation();closeAcct();const b=$('#acct-btn');if(b)b.focus();}

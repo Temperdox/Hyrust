@@ -73,6 +73,78 @@ function fromRemote(n: NoticeInfo, onOpenJob: (job: number, title: string) => vo
   };
 }
 
+/// The notched bell box: the count's circle sits in the box's top-right
+/// corner and the box's edge bends around it, a gap away, with rounded
+/// joins where it leaves the top and right edges (the shape CSS
+/// `border-shape` will draw one day; drawn here as a path, so every browser
+/// has it). Sizes in CSS pixels:
+const BADGE = 10; // the count circle's radius
+const NOTCH_GAP = 3; // between the circle and the box's edge
+const NOTCH_IN = 10; // the circle's centre, this far in from the top and the right
+const JOIN = 6; // the rounded joins' radius
+const CORNER = 12; // the box's other corners
+
+/// The box's outline, `w` × `h`, with the notch when `notched`, inset half
+/// a pixel so the 1 px line is crisp.
+export function bellPath(w: number, h: number, notched: boolean): string {
+  const o = 0.5;
+  const R = CORNER;
+  const L = o;
+  const T = o;
+  const Rt = w - o;
+  const B = h - o;
+  const bottom = `L${Rt},${B - R} A${R},${R} 0 0 1 ${Rt - R},${B} L${L + R},${B} A${R},${R} 0 0 1 ${L},${B - R} L${L},${T + R} A${R},${R} 0 0 1 ${L + R},${T}`;
+  if (!notched) return `M${L + R},${T} L${Rt - R},${T} A${R},${R} 0 0 1 ${Rt},${T + R} ${bottom} Z`;
+  const r = BADGE + NOTCH_GAP;
+  const f = JOIN;
+  const cx = w - NOTCH_IN;
+  const cy = NOTCH_IN;
+  // each join's centre is f inside its edge and r + f from the notch's centre
+  const reach = Math.sqrt((r + f) ** 2 - (NOTCH_IN - f) ** 2);
+  const f1 = { x: cx - reach, y: T + f };
+  const f2 = { x: Rt - f, y: cy + reach };
+  const touch = (c: { x: number; y: number }) => {
+    const dx = cx - c.x;
+    const dy = cy - c.y;
+    const d = Math.hypot(dx, dy);
+    return { x: c.x + (dx / d) * f, y: c.y + (dy / d) * f };
+  };
+  const t1 = touch(f1);
+  const t2 = touch(f2);
+  // round the notch the long way (through its bottom-left), counter-clockwise
+  const a1 = Math.atan2(t1.y - cy, t1.x - cx);
+  const a2 = Math.atan2(t2.y - cy, t2.x - cx);
+  let span = a1 - a2;
+  if (span < 0) span += 2 * Math.PI;
+  const large = span > Math.PI ? 1 : 0;
+  const n = (v: number) => v.toFixed(2);
+  // on a short box the right join runs low: the corner under it gives way
+  const low = Math.min(R, Math.max(0, B - f2.y));
+  const below = `L${Rt},${n(B - low)} A${low},${low} 0 0 1 ${n(Rt - low)},${B} L${L + R},${B} A${R},${R} 0 0 1 ${L},${B - R} L${L},${T + R} A${R},${R} 0 0 1 ${L + R},${T}`;
+  return (
+    `M${L + R},${T} L${n(f1.x)},${T} A${f},${f} 0 0 1 ${n(t1.x)},${n(t1.y)} ` +
+    `A${r},${r} 0 ${large} 0 ${n(t2.x)},${n(t2.y)} A${f},${f} 0 0 1 ${Rt},${n(f2.y)} ${below} Z`
+  );
+}
+
+/// The bell's box: the outline drawn to the button's size.
+function BellBox({ notched }: { notched: boolean }) {
+  const ref = useRef<SVGSVGElement>(null);
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+  useEffect(() => {
+    const el = ref.current?.parentElement;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setSize({ w: el.offsetWidth, h: el.offsetHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <svg ref={ref} className="bell-box" aria-hidden="true" width={size?.w ?? 0} height={size?.h ?? 0}>
+      {size && <path d={bellPath(size.w, size.h, notched)} />}
+    </svg>
+  );
+}
+
 /// The bell in the header: an unread count, and a panel of every notice
 /// underneath it. Opening the panel marks them read.
 export function NotificationBell() {
@@ -106,8 +178,9 @@ export function NotificationBell() {
         aria-expanded={open}
         title="notifications"
       >
+        <BellBox notched={unread > 0} />
         <BellIcon />
-        {unread > 0 && <span className="badge">{unread > 99 ? "99+" : unread}</span>}
+        {unread > 0 && <span className={"badge" + (unread > 99 ? " many" : "")}>{unread > 99 ? "99+" : unread}</span>}
       </button>
       {open && (
         <div className="notice-panel" role="dialog" aria-label="notifications">

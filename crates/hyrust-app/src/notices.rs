@@ -788,26 +788,46 @@ pub fn rich(ctx: &Context, text: &str, size: f32, weight: f32, colour: Color32, 
 /// `.bell`: a round button with the bell and the unread count; a press
 /// opens the panel under it (and marks everything read).
 pub fn bell(ui: &mut Ui, unread: usize, open: bool, height: f32) -> egui::Response {
+    use crate::kit::chrome::{NOTCH_BADGE, NOTCH_GAP, NOTCH_IN, NOTCH_JOIN, notch_centre, notched_outline, paint_outline};
     let t = kit::tokens(ui.ctx());
     // a card like the files and inbox counts beside it: their height, their
-    // corners and shadow; the count sits inside it, never over its edge
+    // corners and shadow. With unread notices the count is a circle in its
+    // top-right corner and the box's edge bends around it (the web app's
+    // notched bell, the same measures)
     let words = (unread > 0).then(|| if unread > 99 { "99+".to_string() } else { unread.to_string() });
-    let g = words.as_ref().map(|w| text::line(ui.ctx(), w, 11.0, 800.0, Color32::WHITE, 1.0));
-    let badge_w = g.as_ref().map_or(0.0, |g| (g.size().x + 12.0).max(20.0) + 8.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(height + badge_w, height), Sense::click());
+    let g = words.as_ref().map(|w| text::line(ui.ctx(), w, if unread > 99 { 8.5 } else { 10.5 }, 800.0, Color32::WHITE, 1.0));
+    let (rect, response) = ui.allocate_exact_size(vec2((height + 8.0).max(60.0), height), Sense::click());
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || open, 0.12);
     let fill = tokens::mix(t.card_hover, hover, t.card);
+    let line = Stroke::new(1.0, if open { t.line_strong } else { t.line });
     let painter = ui.painter();
-    kit::paint::shadow(painter, rect, 12.0, t.shadow[1]);
-    kit::paint::shadow(painter, rect, 12.0, t.shadow[0]);
-    painter.rect(rect, corner(12.0), fill, Stroke::new(1.0, if open { t.line_strong } else { t.line }), StrokeKind::Inside);
-    icon::paint(painter, &icon::BELL, pos2(rect.left() + height / 2.0, rect.center().y), t.text);
     if let Some(g) = g {
-        let w = badge_w - 8.0;
-        let badge = Rect::from_center_size(pos2(rect.right() - 8.0 - w / 2.0, rect.center().y), vec2(w, g.size().y + 6.0));
-        painter.rect_filled(badge, corner(999.0), t.danger);
-        painter.galley(badge.center() - g.size() / 2.0, g, Color32::WHITE);
+        // the box's own shadow, kept out of the cut: everything below the
+        // notch, and left of it above
+        let below = NOTCH_IN + NOTCH_BADGE + NOTCH_GAP;
+        let left_of = rect.right() - NOTCH_IN - NOTCH_BADGE - NOTCH_GAP - NOTCH_JOIN;
+        let far = 80.0;
+        for clip in [
+            Rect::from_min_max(pos2(rect.left() - far, rect.top() + below), pos2(rect.right() + far, rect.bottom() + far)),
+            Rect::from_min_max(pos2(rect.left() - far, rect.top() - far), pos2(left_of, rect.top() + below)),
+        ] {
+            let p = painter.with_clip_rect(clip);
+            paint::shadow(&p, rect, 12.0, t.shadow[1]);
+            paint::shadow(&p, rect, 12.0, t.shadow[0]);
+        }
+        paint_outline(painter, notched_outline(rect), fill, line);
+        let c = notch_centre(rect);
+        let badge = Rect::from_center_size(c, vec2(NOTCH_BADGE, NOTCH_BADGE) * 2.0);
+        // box-shadow: 0 2px 6px, the accent at 45%
+        paint::shadow(painter, badge.translate(vec2(0.0, 2.0)), NOTCH_BADGE, kit::tokens::Shade { y: 0.0, blur: 6.0, color: t.accent.gamma_multiply(0.45) });
+        paint::gradient(painter, badge, NOTCH_BADGE, 135.0, t.grad.0, t.grad.1);
+        painter.galley(c - g.size() / 2.0, g, Color32::WHITE);
+    } else {
+        paint::shadow(painter, rect, 12.0, t.shadow[1]);
+        paint::shadow(painter, rect, 12.0, t.shadow[0]);
+        painter.rect(rect, corner(12.0), fill, line, StrokeKind::Inside);
     }
+    icon::paint(painter, &icon::BELL, rect.center(), t.text);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if !open {
         kit::tooltip(ui, &response, &if unread > 0 { format!("notifications ({unread} unread)") } else { "notifications".to_string() });
