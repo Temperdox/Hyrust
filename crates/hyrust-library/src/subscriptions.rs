@@ -511,6 +511,16 @@ impl Library {
         })
     }
 
+    /// Put off a query's next check until `at_ms` (its site's daily
+    /// allowance for the query is used up until then).
+    pub fn subscription_query_later(&self, id: u64, query_index: u32, at_ms: u64) -> Result<SubscriptionInfo> {
+        self.modify_subscription(id, |s| {
+            if let Some(q) = s.queries.get_mut(query_index as usize) {
+                q.next_check_ms = Some(at_ms);
+            }
+        })
+    }
+
     /// Files a job produced (added or already present), for `system:job=`.
     pub fn job_file_bitmap(&self, job: u64) -> Result<RoaringBitmap> {
         let read = self.store.read()?;

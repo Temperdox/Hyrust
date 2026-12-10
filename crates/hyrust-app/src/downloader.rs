@@ -334,7 +334,7 @@ impl DownloaderPage {
         if files.is_empty() {
             return;
         }
-        let opts = UploadQuery { tags: self.tag_list(), tag_service: None, archived: self.archived, allow_deleted: self.allow_deleted };
+        let opts = UploadQuery { tags: self.tag_list(), tag_service: None, archived: self.archived, allow_deleted: self.allow_deleted, url: None, page: None };
         let (client, tx, ctx) = (self.client.clone(), self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             for (at, path) in files {

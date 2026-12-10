@@ -639,6 +639,8 @@ impl Backend for RemoteBackend {
             tag_service: opts.tag_service.clone(),
             archived: opts.archived,
             allow_deleted: opts.allow_deleted,
+            url: None,
+            page: None,
         };
         let mut summary = ImportSummary::default();
         for path in files {

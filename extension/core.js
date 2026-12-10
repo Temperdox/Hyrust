@@ -75,17 +75,51 @@
     return null;
   }
 
-  async function cookiesOf(domain) {
+  async function cookiesOf(domain, storeId) {
+    const where = storeId ? { domain, storeId } : { domain };
     // Firefox with first-party isolation wants the first-party domain named
     // (null: any); Chromium refuses the unknown key.
     if (typeof browser !== "undefined") {
       try {
-        return await chrome.cookies.getAll({ domain, firstPartyDomain: null });
+        return await chrome.cookies.getAll({ ...where, firstPartyDomain: null });
       } catch {
         // an older or stricter build: fall through
       }
     }
-    return chrome.cookies.getAll({ domain });
+    return chrome.cookies.getAll(where);
+  }
+
+  // A site's cookies from the cookie store its login is in. Firefox keeps
+  // one store per container (Multi-Account Containers, or an extension that
+  // opens a site in one, such as a VPN router), and asking without a store
+  // gives the default one only: a login made in a container was never
+  // sent. Each store is asked; the one holding the most of the site's
+  // cookies is the one in use.
+  async function siteCookies(domain) {
+    let stores = [];
+    try {
+      stores = (await chrome.cookies.getAllCookieStores()).map((s) => s.id);
+    } catch {
+      // no stores to ask: the default one
+    }
+    // Firefox lists a container's store only while it has a tab open; its
+    // ids are firefox-container-<n>, so the first few are asked as well (an
+    // unknown one is refused and skipped)
+    if (typeof browser !== "undefined") {
+      for (let n = 1; n <= 40; n++) if (!stores.includes(`firefox-container-${n}`)) stores.push(`firefox-container-${n}`);
+    }
+    if (stores.length < 2) return cookiesOf(domain);
+    let best = [];
+    for (const id of stores) {
+      let got = [];
+      try {
+        got = await cookiesOf(domain, id);
+      } catch {
+        continue;
+      }
+      if (got.length > best.length) best = got;
+    }
+    return best;
   }
 
   // Every cookie of every listed site, in the daemon's shape.
@@ -93,7 +127,7 @@
     const out = [];
     const seen = new Set();
     for (const d of domainList(cfg.domains)) {
-      for (const c of await cookiesOf(d)) {
+      for (const c of await siteCookies(d)) {
         const domain = c.domain.replace(/^\./, "");
         const id = `${domain}\n${c.path}\n${c.name}`;
         if (seen.has(id)) continue;
@@ -176,18 +210,229 @@
     try {
       const u = new URL(url);
       if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-      if (u.hostname === "pbs.twimg.com" && u.pathname.startsWith("/media/")) {
+      const host = u.hostname;
+      if (host === "pbs.twimg.com" && u.pathname.startsWith("/media/")) {
         const dot = u.pathname.lastIndexOf(".");
         if (dot > 0 && !u.searchParams.get("format")) {
           u.searchParams.set("format", u.pathname.slice(dot + 1));
           u.pathname = u.pathname.slice(0, dot);
         }
         u.searchParams.set("name", "orig");
+      } else if (host === "preview.redd.it" || host === "external-preview.redd.it") {
+        // Reddit's resized copy: the upload itself is on i.redd.it
+        if (host === "preview.redd.it") {
+          u.hostname = "i.redd.it";
+          u.search = "";
+        }
+      } else if (host === "i.imgur.com") {
+        // a thumbnail is the id with a size letter after it (s, b, t, m, l, h)
+        const m = u.pathname.match(/^\/([A-Za-z0-9]{7})[sbtmlh](\.[a-z0-9]+)$/);
+        if (m) u.pathname = `/${m[1]}${m[2]}`;
+      } else if (host === "media.discordapp.net" && u.pathname.startsWith("/attachments/")) {
+        // the resizing proxy: the attachment itself, its signature kept
+        u.hostname = "cdn.discordapp.com";
+        for (const k of ["width", "height", "format", "quality"]) u.searchParams.delete(k);
+      } else if (host === "upload.wikimedia.org" && u.pathname.includes("/thumb/")) {
+        // .../thumb/a/ab/Name.jpg/220px-Name.jpg -> .../a/ab/Name.jpg
+        u.pathname = u.pathname.replace("/thumb/", "/").replace(/\/[^/]+$/, "");
+      } else if (host === "cdn.bsky.app") {
+        u.pathname = u.pathname.replace("/img/feed_thumbnail/", "/img/feed_fullsize/").replace("/img/avatar_thumbnail/", "/img/avatar/");
       }
       return u.href;
     } catch {
       return null;
     }
+  }
+
+  // Runs in the page (it is injected, so it stands alone): what a person
+  // would call the page's pictures, each as { image, link }. `image` is
+  // the largest address the page gives for it (its srcset, or the
+  // attributes a lazy page keeps it in until it is scrolled to); `link` is
+  // the page a thumbnail leads to, when it leads to a page and not to the
+  // file itself (then that file is the image). Icons and avatars (under
+  // 200 px, or under 60 px for a thumbnail) are left out.
+  function collectPage() {
+    const items = [];
+    const seen = new Set();
+    const abs = (u) => {
+      try {
+        const url = new URL(u, document.baseURI);
+        return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+      } catch {
+        return null;
+      }
+    };
+    const file = /\.(png|jpe?g|gif|webp|avif|bmp|jxl|webm|mp4|mov)(\?|#|$)/i;
+    const largest = (set) => {
+      let best = null;
+      let width = 0;
+      for (const part of (set || "").split(",")) {
+        const [u, d] = part.trim().split(/\s+/);
+        const w = d ? parseFloat(d) * (d.endsWith("x") ? 1000 : 1) : 1;
+        if (u && w > width) {
+          width = w;
+          best = u;
+        }
+      }
+      return best;
+    };
+    const LAZY = ["data-full", "data-fullsrc", "data-full-src", "data-large", "data-large-file", "data-orig-file", "data-original", "data-hi-res", "data-zoom-src", "data-src", "data-lazy-src", "data-lazy", "data-srcset", "data-lazy-srcset"];
+    const here = location.href.split("#")[0];
+    const add = (image, link) => {
+      const key = link || image;
+      if (!image || seen.has(key)) return;
+      seen.add(key);
+      items.push(link ? { image, link } : { image });
+    };
+    for (const img of document.querySelectorAll("img")) {
+      let lazy = null;
+      for (const a of LAZY) {
+        const v = img.getAttribute(a);
+        if (v) {
+          lazy = a.endsWith("srcset") ? largest(v) : v;
+          if (lazy) break;
+        }
+      }
+      const fromSet = largest(img.getAttribute("srcset")) || largest(img.closest("picture")?.querySelector("source[srcset]")?.getAttribute("srcset"));
+      const image = abs(lazy || fromSet || img.currentSrc || img.src);
+      if (!image || image.startsWith("data:")) continue;
+      // how big it is (or will be, when not loaded yet)
+      const w = img.naturalWidth || parseInt(img.getAttribute("width") || "0", 10) || img.clientWidth;
+      const h = img.naturalHeight || parseInt(img.getAttribute("height") || "0", 10) || img.clientHeight;
+      const unknown = !img.complete || (!w && !h);
+      const a = img.closest("a[href]");
+      const href = a ? abs(a.getAttribute("href")) : null;
+      if (href && file.test(href)) {
+        add(href);
+        continue;
+      }
+      const thumbnail = href && href.split("#")[0] !== here && !href.startsWith("javascript:");
+      const least = thumbnail ? 60 : 200;
+      if (!unknown && (w < least || h < least)) continue;
+      if (unknown && !lazy && !thumbnail) continue;
+      add(image, thumbnail ? href : null);
+    }
+    for (const v of document.querySelectorAll("video")) {
+      const src = abs(v.currentSrc || v.src || v.querySelector("source[src]")?.getAttribute("src") || "");
+      if (src && !src.startsWith("blob:")) add(src);
+    }
+    return items.slice(0, 500);
+  }
+
+  // Runs in the page: for each of `links` (pages on this site a thumbnail
+  // leads to), fetch the page as the browser would (its login, its
+  // container) and find its largest picture: a link to an image file, the
+  // largest image (by its srcset or its size), or the page's own preview
+  // (og:image). One page at a time, `gap` ms apart. Gives image or null
+  // for each, in order.
+  async function followPosts(links, gap) {
+    const file = /\.(png|jpe?g|gif|webp|avif|bmp|jxl|webm|mp4|mov)(\?|#|$)/i;
+    const out = [];
+    for (let i = 0; i < links.length; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, gap));
+      try {
+        const link = links[i];
+        if (new URL(link).origin !== location.origin) {
+          out.push(null);
+          continue;
+        }
+        const res = await fetch(link, { credentials: "include" });
+        if (!res.ok || !(res.headers.get("content-type") || "").includes("html")) {
+          out.push(null);
+          continue;
+        }
+        const doc = new DOMParser().parseFromString(await res.text(), "text/html");
+        const abs = (u) => {
+          try {
+            return new URL(u, link).href;
+          } catch {
+            return null;
+          }
+        };
+        let best = null;
+        let size = 0;
+        const offer = (u, s) => {
+          const url = u && abs(u);
+          if (url && /^https?:/.test(url) && s > size) {
+            best = url;
+            size = s;
+          }
+        };
+        // a link straight to an image file: the full-size one, most often
+        for (const a of doc.querySelectorAll("a[href]")) {
+          const href = a.getAttribute("href");
+          if (href && file.test(href)) offer(href, a.querySelector("img") ? 4e6 : 3e6);
+        }
+        for (const img of doc.querySelectorAll("img")) {
+          const set = img.getAttribute("srcset") || img.getAttribute("data-srcset") || "";
+          let su = null;
+          let sw = 0;
+          for (const part of set.split(",")) {
+            const [u, d] = part.trim().split(/\s+/);
+            const wv = d && d.endsWith("w") ? parseInt(d, 10) : 0;
+            if (u && wv > sw) {
+              sw = wv;
+              su = u;
+            }
+          }
+          const w = parseInt(img.getAttribute("width") || "0", 10);
+          const h = parseInt(img.getAttribute("height") || "0", 10);
+          const area = sw ? sw * sw : w && h ? w * h : 0;
+          const src = su || img.getAttribute("data-src") || img.getAttribute("data-original") || img.getAttribute("src");
+          if (area >= 200 * 200) offer(src, Math.min(area, 2.9e6));
+        }
+        const og = doc.querySelector('meta[property="og:image"], meta[name="twitter:image"]')?.getAttribute("content");
+        if (og) offer(og, 1);
+        out.push(best);
+      } catch {
+        out.push(null);
+      }
+    }
+    return out;
+  }
+
+  // Runs in the page: a file fetched as the page would (its login, its
+  // referer), as base64, for one the server was refused. Null if the page
+  // may not read it (another site that does not allow it).
+  async function fetchInPage(url) {
+    try {
+      const res = await fetch(url, { credentials: "include" });
+      if (!res.ok) return null;
+      const buf = new Uint8Array(await res.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      return btoa(bin);
+    } catch {
+      return null;
+    }
+  }
+
+  // Which of `urls` Hyrust reads itself (`gallery`, `post`, `file`, or null).
+  async function plan(cfg, urls) {
+    const kinds = [];
+    for (let i = 0; i < urls.length; i += 500) {
+      const r = await call(cfg, "/import/web/plan", { method: "POST", body: JSON.stringify({ urls: urls.slice(i, i + 500) }) });
+      kinds.push(...r.kinds);
+    }
+    return kinds;
+  }
+
+  // A file the browser downloaded, into Hyrust, keeping where it came from.
+  async function upload(cfg, bytes, url, page, tags) {
+    const q = new URLSearchParams();
+    for (const t of tags || []) q.append("tags", t);
+    if (url) q.set("url", url);
+    if (page) q.set("page", page);
+    const base = serverBase(cfg.server);
+    const res = await fetch(`${base}/api/v1/import/upload?${q}`, { method: "POST", headers: { "Hyrust-Access-Key": cfg.key }, body: bytes });
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.json();
+  }
+
+  // A job's items, all of them (up to 500).
+  async function items(cfg, id) {
+    const r = await call(cfg, `/jobs/${id}/items?limit=500`);
+    return r.items || r;
   }
 
   // Runs in the page (it is injected, so it stands alone): the pictures
@@ -262,5 +507,5 @@
     if (cfg.every_hours > 0) chrome.alarms.create("hyrust-send", { periodInMinutes: cfg.every_hours * 60 });
   }
 
-  root.Hyrust = { DEFAULTS, settings, domainList, siteOf, serverOrigin, neededOrigins, validate, collect, test, send, schedule, tagList, bestImage, collectImages, sendWeb, job, firstItem, serverBase };
+  root.Hyrust = { DEFAULTS, settings, domainList, siteOf, serverOrigin, neededOrigins, validate, collect, test, send, schedule, tagList, bestImage, collectImages, collectPage, followPosts, fetchInPage, plan, upload, items, sendWeb, job, firstItem, serverBase };
 })(globalThis);

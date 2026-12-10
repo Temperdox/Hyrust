@@ -294,6 +294,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/files/{id}/relationships", get(handlers::file_relationships))
         .route("/import/paths", post(handlers::import_paths))
         .route("/import/web", post(handlers::import_web))
+        .route("/import/web/plan", post(handlers::import_web_plan))
         .route(
             "/import/upload",
             post(handlers::import_upload)

@@ -710,6 +710,11 @@ impl Client {
         if opts.allow_deleted {
             query.push(("allow_deleted", "true".into()));
         }
+        for (k, v) in [("url", &opts.url), ("page", &opts.page)] {
+            if let Some(v) = v {
+                query.push((k, v.clone()));
+            }
+        }
         let res = self
             .auth(
                 self.http

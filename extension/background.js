@@ -99,9 +99,58 @@ async function finished(cfg, id, secs) {
   return null;
 }
 
+// How long between two post pages the extension opens itself, and how
+// many it opens for one send: as slow as Hyrust's own downloaders.
+const FOLLOW_GAP_MS = 1500;
+const FOLLOW_MOST = 120;
+// How many files the browser downloads itself for one send, when the
+// server was refused them.
+const RESCUE_MOST = 60;
+
+// The files of a finished job that the server was refused (401, 403: a
+// login, or a site that keeps its files to its own pages): downloaded by
+// the browser instead and uploaded, keeping their address and page.
+// First as the extension (any site it may read), then from inside the
+// page (its login, its container, its referer). Gives how many it saved.
+async function rescue(cfg, jobId, ctx) {
+  if (!ctx) return 0;
+  const list = await H.items(cfg, jobId).catch(() => []);
+  const refused = list.filter((i) => String(i.status) === "failed" && /^http (401|403)\b/i.test(String(i.note || ""))).slice(0, RESCUE_MOST);
+  let saved = 0;
+  for (const item of refused) {
+    const url = item.source;
+    let bytes = null;
+    try {
+      const res = await fetch(url, { credentials: "include" });
+      const type = res.headers.get("content-type") || "";
+      if (res.ok && /^(image|video)\//.test(type)) bytes = await res.arrayBuffer();
+    } catch {
+      // not allowed from here: try the page
+    }
+    if (!bytes && ctx.tabId != null) {
+      try {
+        const got = await chrome.scripting.executeScript({ target: { tabId: ctx.tabId }, func: H.fetchInPage, args: [url] });
+        const b64 = got?.[0]?.result;
+        if (b64) bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      } catch {
+        // the page has gone, or may not read it either
+      }
+    }
+    if (!bytes) continue;
+    try {
+      const up = await H.upload(cfg, bytes, url, ctx.page, ctx.tags);
+      if (up?.result) saved++;
+    } catch {
+      // Hyrust would not take it (not a picture after all)
+    }
+  }
+  return saved;
+}
+
 // Tell what became of a send: at once when Hyrust already knows the
-// answer, otherwise when its download is done.
-async function report(cfg, r) {
+// answer, otherwise when its download is done. `ctx` (the tab, page and
+// tags) lets files the server was refused be downloaded by the browser.
+async function report(cfg, r, ctx) {
   const id = "hyrust-job-" + r.job.id;
   if (r.mode === "gallery") return tell(true, "Sent the page: Hyrust's downloader goes through it.", id);
   if (r.mode === "images" && r.known >= r.count) {
@@ -129,17 +178,20 @@ async function report(cfg, r) {
       if (shown) return tell(true, "Added to Hyrust as shown here: the site would not give Hyrust the post itself, so it has no post tags." + unfound, id);
       return tell(true, (r.mode === "post" ? "Added to Hyrust, with the post's tags." : why ? "Added to Hyrust as shown here." : "Added to Hyrust.") + unfound, id);
     }
+    if (j.failed >= 1 && (await rescue(cfg, r.job.id, ctx)) >= 1) return tell(true, "Added to Hyrust: the server was refused it, so the browser downloaded it.", id);
     if (j.failed >= 1 || String(j.state).toLowerCase() === "failed") return tell(false, "Hyrust could not download it" + (note && !shown ? `: ${note}` : "."), id);
     if (shown || note.startsWith("already in db")) return tell(true, "Already in Hyrust: skipped.", id);
     return tell(true, "Skipped" + (note ? `: ${note}` : "."), id);
   }
   await tell(true, `Sent ${r.count} files to Hyrust` + (r.known ? ` (${r.known} already there).` : "."), id);
-  const j = await finished(cfg, r.job.id, 240).catch(() => null);
+  const j = await finished(cfg, r.job.id, 600).catch(() => null);
   if (!j) return;
-  const parts = [plural(j.files, "new file", "new files")];
+  const saved = j.failed ? await rescue(cfg, r.job.id, ctx) : 0;
+  const parts = [plural(j.files + saved, "new file", "new files")];
+  if (saved) parts.push(`${saved} of them downloaded by the browser`);
   if (j.skipped) parts.push(`${j.skipped} already in Hyrust: skipped`);
-  if (j.failed) parts.push(`${j.failed} failed`);
-  return tell(j.failed === 0, parts.join(", ") + ".", id);
+  if (j.failed - saved > 0) parts.push(`${j.failed - saved} failed`);
+  return tell(j.failed - saved <= 0, parts.join(", ") + ".", id);
 }
 
 // Ask, in the page, which tags the image is to get: a list, or null when
@@ -163,9 +215,59 @@ async function askTags(tab) {
   return tags;
 }
 
+// A page: what Hyrust reads itself goes to it whole; otherwise its
+// pictures, each thumbnail's post page either left to Hyrust's
+// downloaders (when it reads them, keeping their tags) or opened here,
+// slowly, for its largest picture.
+async function pageImages(cfg, tab, page) {
+  let items = [];
+  try {
+    const got = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: H.collectPage });
+    items = got?.[0]?.result || [];
+  } catch {
+    // a page the browser keeps extensions out of
+    return [];
+  }
+  const links = [...new Set(items.filter((i) => i.link).map((i) => i.link))];
+  // a server older than this answers nothing: every link counts as unknown
+  const kinds = links.length ? await H.plan(cfg, links).catch(() => []) : [];
+  const known = new Map(links.map((l, i) => [l, kinds[i]]));
+  // the post pages Hyrust does not read, on this site: opened here
+  const origin = new URL(page).origin;
+  const follow = links.filter((l) => !known.get(l) && new URL(l).origin === origin).slice(0, FOLLOW_MOST);
+  const found = new Map();
+  if (follow.length) {
+    await tell(true, `Opening ${plural(follow.length, "post", "posts")} on this page for their full-size pictures: about ${Math.ceil((follow.length * FOLLOW_GAP_MS) / 60000)} min.`, "hyrust-follow");
+    // a few at a time, so the browser does not put this to sleep midway
+    for (let i = 0; i < follow.length; i += 8) {
+      const part = follow.slice(i, i + 8);
+      try {
+        const got = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: H.followPosts, args: [part, FOLLOW_GAP_MS] });
+        (got?.[0]?.result || []).forEach((img, k) => img && found.set(part[k], img));
+      } catch {
+        break; // the tab went away
+      }
+      await sleep(FOLLOW_GAP_MS);
+    }
+  }
+  const out = [];
+  for (const it of items) {
+    if (!it.link) out.push(it.image);
+    else if (known.get(it.link) === "post" || known.get(it.link) === "file") out.push(it.link);
+    else out.push(found.get(it.link) || it.image);
+  }
+  return [...new Set(out)];
+}
+
 async function clicked(info, tab) {
+  // the right to read any site, asked now while this is a click (a later
+  // ask is refused): for files the browser downloads when the server
+  // could not
+  const reading = info.menuItemId === "hyrust-page" ? chrome.permissions.request({ origins: ["<all_urls>"] }).catch(() => false) : Promise.resolve(false);
   try {
     const cfg = await H.settings();
+    await reading;
+    const ctx = { tabId: tab?.id, page: info.pageUrl || tab?.url || null, tags: H.tagList(cfg.send_tags) };
     let body;
     const extra = {};
     if (info.menuItemId === "hyrust-image-search") {
@@ -186,18 +288,16 @@ async function clicked(info, tab) {
     } else if (info.menuItemId === "hyrust-link") {
       body = { page: info.linkUrl, images: [info.linkUrl], whole_page: true };
     } else if (info.menuItemId === "hyrust-page") {
-      let images = [];
-      try {
-        const got = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: H.collectImages });
-        images = got?.[0]?.result || [];
-      } catch {
-        // a page the browser keeps extensions out of: Hyrust may still know it
-      }
-      body = { page: info.pageUrl || tab?.url || null, images, whole_page: true, title: tab?.title || null };
+      const page = info.pageUrl || tab?.url || null;
+      // a page Hyrust reads itself (a gallery or a post it has a downloader for)
+      const [kind] = page ? await H.plan(cfg, [page]).catch(() => [null]) : [null];
+      const images = kind === "gallery" || kind === "post" || !page ? [] : await pageImages(cfg, tab, page);
+      body = { page, images, whole_page: true, title: tab?.title || null };
     } else {
       return;
     }
-    await report(cfg, await H.sendWeb(cfg, body, extra));
+    if (extra.tags) ctx.tags = [...new Set([...ctx.tags, ...extra.tags])];
+    await report(cfg, await H.sendWeb(cfg, body, extra), ctx);
   } catch (e) {
     await tell(false, message(e));
   }

@@ -63,6 +63,8 @@ pub const SLIDESHOW: Icon = line(&[Path("M7 4h11a3 3 0 0 1 3 3v9"), Box(3.0, 8.0
 pub const VIDEO: Icon = Icon { view: 24.0, size: 12.0, stroke: Some(2.2), parts: &[Box(3.0, 6.0, 12.0, 12.0, 2.0), Path("M15 10l6-3v10l-6-3")] };
 /// A speaker giving out sound (the web booru's badge).
 pub const SOUND: Icon = Icon { view: 24.0, size: 12.0, stroke: Some(2.2), parts: &[Path("M4 9h4l5-4v14l-5-4H4z"), Path("M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12")] };
+/// A padlock: an experiment that is locked (not built yet).
+pub const LOCK: Icon = Icon { view: 24.0, size: 14.0, stroke: Some(2.2), parts: &[Box(5.0, 11.0, 14.0, 10.0, 2.0), Path("M8 11V7a4 4 0 0 1 8 0v4")] };
 pub const BELL: Icon = line(&[Path("M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0")]);
 pub const GEAR: Icon = line(&[Circle(12.0, 12.0, 3.0), Path("M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1")]);
 pub const CHEVRON: Icon = Icon { view: 24.0, size: 14.0, stroke: Some(2.4), parts: &[Path("M9 5l7 7-7 7")] };

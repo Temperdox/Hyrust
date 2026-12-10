@@ -22,6 +22,17 @@ use crate::kit::{self, Button, Field, Tokens, tokens};
 /// Experiments that change something elsewhere rather than open a page.
 const PAGELESS: [&str; 1] = ["ambient"];
 
+/// Experiments this app knows of but that are not built yet: listed with
+/// a padlock, their switch refusing (the red error animation and a toast).
+/// Id, name, what it is.
+pub const LOCKED: [(&str, &str, &str); 1] = [(
+    "fanbox",
+    "FANBOX downloads",
+    "Subscriptions to the pixiv FANBOX creators you support, downloaded with your browser's login (sent by the companion extension). On hold: FANBOX changed how it hands out posts in December 2026.",
+)];
+/// How long the toast for a locked switch stays up.
+const LOCKED_TOAST: Duration = Duration::from_secs(5);
+
 /// How often what others are doing is asked for again.
 const EVERY: Duration = Duration::from_secs(10);
 const CHOICES: [(PresenceChoice, &str); 4] = [(PresenceChoice::Auto, "auto"), (PresenceChoice::Away, "away"), (PresenceChoice::Busy, "busy"), (PresenceChoice::Invisible, "invisible")];
@@ -57,13 +68,15 @@ pub struct ExperimentsPage {
     /// The lightwave running over an experiment's row since it was
     /// switched on: when it started and where its switch is (from the
     /// row's top left).
-    waves: std::collections::HashMap<String, (Instant, Rect)>,
+    waves: std::collections::HashMap<String, (Instant, Rect, kit::effects::Effect)>,
+    /// A locked experiment's switch was pressed: its name, and when.
+    refused: Option<(String, Instant)>,
 }
 
 impl Default for ExperimentsPage {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { tx, rx, asked: None, access: None, feature: None, people: None, conversations: Vec::new(), open: None, thread: Vec::new(), draft: String::new(), note: String::new(), note_set: String::new(), error: None, waves: std::collections::HashMap::new() }
+        Self { tx, rx, asked: None, access: None, feature: None, people: None, conversations: Vec::new(), open: None, thread: Vec::new(), draft: String::new(), note: String::new(), note_set: String::new(), error: None, waves: std::collections::HashMap::new(), refused: None }
     }
 }
 
@@ -227,6 +240,29 @@ impl ExperimentsPage {
                 ui.add_space(48.0);
             });
         });
+        self.refused_toast(&ctx, space);
+    }
+
+    /// The toast for a locked switch, at the foot of the page on the
+    /// right, as the app's other toasts sit; pressed, it goes.
+    fn refused_toast(&mut self, ctx: &Context, space: Rect) {
+        let Some((name, at)) = self.refused.clone() else { return };
+        if at.elapsed() >= LOCKED_TOAST {
+            self.refused = None;
+            return;
+        }
+        let w = 320.0f32.min(space.width() - 32.0);
+        let out = egui::Area::new(egui::Id::unique("experiment-locked-toast"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(space.right() - w - 16.0, space.bottom() - 96.0))
+            .show(ctx, |ui| {
+                ui.set_width(w);
+                kit::toast(ui, &format!("{name} is not built yet"), "This experiment is locked: it can't be switched on until it is finished.", false, None)
+            });
+        if out.inner.interact(Sense::click()).clicked() {
+            self.refused = None;
+        }
+        ctx.request_repaint_after(LOCKED_TOAST.saturating_sub(at.elapsed()));
     }
 
     fn head(&self, ui: &mut Ui, t: &Tokens) {
@@ -293,7 +329,7 @@ impl ExperimentsPage {
                                 switched = Some((at, on));
                                 // switched on: its own animation from the switch across its row
                                 if on {
-                                    self.waves.insert(f.id.clone(), (Instant::now(), r.rect.translate(-row_min.to_vec2())));
+                                    self.waves.insert(f.id.clone(), (Instant::now(), r.rect.translate(-row_min.to_vec2()), kit::effects::Effect::of(&f.id)));
                                 } else {
                                     self.waves.remove(&f.id);
                                 }
@@ -304,18 +340,44 @@ impl ExperimentsPage {
                     });
                     row_min
                 });
-                if let Some((since, key)) = self.waves.get(&f.id).copied() {
-                    let elapsed = since.elapsed().as_secs_f32();
-                    let effect = kit::effects::Effect::of(&f.id);
-                    if elapsed >= effect.run() {
-                        self.waves.remove(&f.id);
-                    } else {
-                        // the row as a card of its own, across the list's width
-                        let area = Rect::from_x_y_ranges(ui.max_rect().x_range(), (row.response.rect.top() - 8.0)..=(row.response.rect.bottom() + 8.0)).expand2(vec2(8.0, 0.0));
-                        effect.paint(ui.painter(), area, 14.0, key.translate(row.inner.to_vec2()), elapsed, ui.visuals().dark_mode);
-                        ui.ctx().request_repaint();
-                    }
+                self.play(ui, &f.id, row.response.rect, row.inner);
+            }
+            // the ones not built yet, after the server's: a padlock, and a
+            // switch that refuses
+            for (id, name, about) in LOCKED {
+                if info.rules.features.iter().any(|f| f.id == id) {
+                    continue;
                 }
+                ui.add_space(6.0);
+                let y = ui.cursor().top();
+                ui.painter().hline(ui.max_rect().x_range(), y, egui::Stroke::new(1.0, t.line));
+                ui.add_space(8.0);
+                let row = ui.horizontal(|ui| {
+                    let row_min = ui.max_rect().min;
+                    ui.set_min_height(44.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width((ui.available_width() - 190.0).max(160.0));
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            kit::say(ui, name, 14.0, BOLD, t.muted);
+                            let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                            kit::icon::paint(ui.painter(), &kit::icon::LOCK, r.center(), t.muted);
+                        });
+                        note(ui, t, about);
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let mut on = false;
+                        let r = kit::booru::switch(ui, &mut on);
+                        kit::tooltip(ui, &r, "locked: not built yet");
+                        if r.clicked() {
+                            self.waves.insert(id.to_string(), (Instant::now(), r.rect.translate(-row_min.to_vec2()), kit::effects::Effect::Denied));
+                            self.refused = Some((name.to_string(), Instant::now()));
+                        }
+                    });
+                    row_min
+                });
+                self.play(ui, id, row.response.rect, row.inner);
             }
         });
         if let Some((at, on)) = switched {
@@ -330,6 +392,20 @@ impl ExperimentsPage {
                 wake.request_repaint();
             });
         }
+    }
+
+    /// An experiment's row animation, while it plays: over the row (`rect`,
+    /// its top left at `min`) as a card of its own across the list's width.
+    fn play(&mut self, ui: &mut Ui, id: &str, rect: Rect, min: egui::Pos2) {
+        let Some((since, key, effect)) = self.waves.get(id).copied() else { return };
+        let elapsed = since.elapsed().as_secs_f32();
+        if elapsed >= effect.run() {
+            self.waves.remove(id);
+            return;
+        }
+        let area = Rect::from_x_y_ranges(ui.max_rect().x_range(), (rect.top() - 8.0)..=(rect.bottom() + 8.0)).expand2(vec2(8.0, 0.0));
+        effect.paint(ui.painter(), area, 14.0, key.translate(min.to_vec2()), elapsed, ui.visuals().dark_mode);
+        ui.ctx().request_repaint();
     }
 
     fn presence(&mut self, ui: &mut Ui, t: &Tokens, booru: &Booru) {

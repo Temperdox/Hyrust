@@ -19,6 +19,14 @@
 //!   nearly the whole row, its front racing ahead and its back leaving
 //!   late, then shrinks away at the far end as the back catches up (the
 //!   owner: "it needs to STRETCH a shit ton");
+//! - a locked experiment, pressed: Chladni figures, in reds (the owner,
+//!   2026-12-10: the error animation for locked features, "various
+//!   shades/hues of red"). Sand on a plate bowed into a note gathers on
+//!   the lines that stay still: for a square plate where two modes meet,
+//!   cos(n pi u) cos(m pi v) - cos(m pi u) cos(n pi v) = 0. The plate is
+//!   the row from the switch outwards, its pitch sliding up so the
+//!   figure keeps breaking and re-forming, and it buzzes (a fast tremble
+//!   that dies away), as a refused press does;
 //! - any other: phyllotaxis, the sunflower's spiral. Seed n sits at
 //!   radius c * sqrt(n), turned n golden angles (137.5 degrees), so no
 //!   two line up; they come out from the switch in order.
@@ -61,10 +69,13 @@ pub enum Effect {
     Pings,
     Waves,
     Bloom,
+    /// A locked experiment's switch, pressed: the error.
+    Denied,
 }
 
 impl Effect {
-    /// Each experiment its own.
+    /// Each experiment its own (a locked one plays [`Effect::Denied`]
+    /// instead, whatever it is).
     pub fn of(feature: &str) -> Self {
         match feature {
             "ambient" => Effect::Lightwave,
@@ -81,6 +92,7 @@ impl Effect {
             Effect::Pings => PINGS_RUN,
             Effect::Waves => WAVES_RUN,
             Effect::Bloom => BLOOM_RUN,
+            Effect::Denied => DENIED_RUN,
         }
     }
 
@@ -97,6 +109,7 @@ impl Effect {
         match self {
             Effect::Pings => pings(&mut grid, key.center(), t),
             Effect::Waves => waves(&mut grid, key.center(), t),
+            Effect::Denied => denied(&mut grid, key.center(), t),
             _ => bloom(&mut grid, key.center(), t),
         }
         let mesh = grid.mesh(area, radius, dark);
@@ -114,13 +127,17 @@ struct Grid {
     rows: usize,
     light: Vec<f32>,
     hue: Vec<f32>,
+    /// The ring of hues it is coloured from: the lightwave's, or another.
+    palette: &'static [[u8; 3]; 7],
+    /// How much whiter the brightest squares go.
+    whiten: f32,
 }
 
 impl Grid {
     fn new(area: Rect) -> Self {
         let cols = (area.width() / PITCH).ceil().max(1.0) as usize;
         let rows = (area.height() / PITCH).ceil().max(1.0) as usize;
-        Self { origin: area.min, cols, rows, light: vec![0.0; cols * rows], hue: vec![0.0; cols * rows] }
+        Self { origin: area.min, cols, rows, light: vec![0.0; cols * rows], hue: vec![0.0; cols * rows], palette: &HUES, whiten: 0.4 }
     }
 
     fn centre(&self, c: usize, r: usize) -> Pos2 {
@@ -160,7 +177,7 @@ impl Grid {
     /// dot where it nearly does, a soft halo; colour from the ring of
     /// hues, a little whiter where brightest, cut to a few levels.
     fn mesh(&self, area: Rect, radius: f32, dark: bool) -> Mesh {
-        let hues: [Lab; 7] = HUES.map(to_lab);
+        let hues: [Lab; 7] = self.palette.map(to_lab);
         let white: Lab = [0.98, 0.0, 0.0];
         let mut mesh = Mesh::default();
         for r in 0..self.rows {
@@ -184,7 +201,7 @@ impl Grid {
                 let mut lab = ring_at(&hues, self.hue[i]);
                 lab[1] *= 1.25;
                 lab[2] *= 1.25;
-                lab = mix3(lab, white, 0.4 * total.powi(3));
+                lab = mix3(lab, white, self.whiten * total.powi(3));
                 if dark {
                     lab[0] = 0.22 + 0.57 * lab[0];
                 }
@@ -376,6 +393,63 @@ fn waves(grid: &mut Grid, from: Pos2, t: f32) {
     }
 }
 
+// ------------------------------------------------------------ locked
+
+const DENIED_RUN: f32 = 3.0;
+/// The reds it is drawn in, a ring as the lightwave's hues are: blood,
+/// crimson, scarlet, ember, rose, wine, vermilion.
+static REDS: [[u8; 3]; 7] = [[150, 12, 28], [220, 22, 60], [255, 40, 18], [255, 96, 64], [238, 66, 96], [118, 8, 24], [255, 70, 36]];
+/// The plate's lower mode as it starts, how far its pitch slides up, and
+/// how far above it the other mode stays (never 0: two equal modes cancel
+/// everywhere and the whole plate would light).
+const MODE: f32 = 1.6;
+const SLIDE: f32 = 2.2;
+const STEP: f32 = 1.5;
+/// How thick the lines of sand are (in the figure's own units).
+const SAND: f32 = 0.17;
+/// The buzz: how far the plate trembles, in plate widths, how fast, and
+/// how soon it dies away.
+const BUZZ: f32 = 0.035;
+const BUZZ_HZ: f32 = 14.0;
+const BUZZ_FADE: f32 = 2.2;
+
+fn denied(grid: &mut Grid, from: Pos2, t: f32) {
+    (grid.palette, grid.whiten) = (&REDS, 0.18);
+    let h = grid.rows as f32 * PITCH;
+    let top = grid.origin.y;
+    let part = clamp01(t / DENIED_RUN);
+    // the wave's rule: the plate spreads from the switch over most of the
+    // row, then draws back into it
+    let grows = swell(part);
+    let reach = (from.x - grid.origin.x) * (0.12 + 0.88 * grows) + PITCH;
+    // the pitch slides up, so the figure breaks and forms anew
+    let n = MODE + SLIDE * smooth(part);
+    let m = n + STEP;
+    let buzz = BUZZ * (-t * BUZZ_FADE).exp();
+    for r in 0..grid.rows {
+        for c in 0..grid.cols {
+            let p = grid.centre(c, r);
+            // the plate's square is the row's height each way, so its
+            // figure comes out square and repeats along the row; `along`
+            // is how far across the plate's reach a square is
+            let v = (p.y - top) / h;
+            let u = (from.x - p.x) / h + buzz * (TAU * BUZZ_HZ * t + v * 9.0).sin() * (from.x - grid.origin.x) / h;
+            let along = (from.x - p.x) / reach;
+            let edge = ramp(-0.12, 0.0, along) * (1.0 - ramp(0.72, 1.0, along));
+            if edge <= 0.001 {
+                continue;
+            }
+            let pi = std::f32::consts::PI;
+            let f = (n * pi * u).cos() * (m * pi * v).cos() - (m * pi * u).cos() * (n * pi * v).cos();
+            // sand on the still lines, a faint glow where the plate moves
+            let sand = (-(f / SAND).powi(2)).exp();
+            let glow = 0.12 * (1.0 - f.abs().min(1.0));
+            let light = (sand * 0.95 + glow) * edge * grows.powf(0.4);
+            grid.add(r * grid.cols + c, light, along * 0.55 + f * 0.12 + t * 0.08);
+        }
+    }
+}
+
 // ------------------------------------------------------------ the others
 
 const BLOOM_RUN: f32 = 3.4;
@@ -411,6 +485,18 @@ mod tests {
     use super::*;
     use eframe::egui::pos2;
 
+    /// The locked one is all reds: every hue of its ring is red, well
+    /// ahead of green and blue.
+    #[test]
+    fn the_locked_one_is_red() {
+        for [r, g, b] in REDS {
+            assert!(r >= 110 && u16::from(r) > 2 * u16::from(g.max(b)) - 30, "{r} {g} {b}");
+        }
+        let mut grid = Grid::new(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 60.0)));
+        denied(&mut grid, pos2(380.0, 30.0), 1.0);
+        assert!(std::ptr::eq(grid.palette, &REDS));
+    }
+
     #[test]
     fn each_experiment_has_its_own() {
         let all = ["ambient", "presence", "messages", "anything new"].map(Effect::of);
@@ -433,11 +519,12 @@ mod tests {
     fn each_lights_the_row_midway_and_nothing_after() {
         let area = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 70.0));
         let key = Rect::from_center_size(pos2(860.0, 35.0), vec2(40.0, 22.0));
-        for e in [Effect::Pings, Effect::Waves, Effect::Bloom] {
+        for e in [Effect::Pings, Effect::Waves, Effect::Bloom, Effect::Denied] {
             let mut grid = Grid::new(area);
             match e {
                 Effect::Pings => pings(&mut grid, key.center(), e.run() * 0.4),
                 Effect::Waves => waves(&mut grid, key.center(), e.run() * 0.4),
+                Effect::Denied => denied(&mut grid, key.center(), e.run() * 0.4),
                 _ => bloom(&mut grid, key.center(), e.run() * 0.4),
             }
             assert!(!grid.mesh(area, 14.0, true).is_empty(), "{e:?} lit nothing");
@@ -445,6 +532,7 @@ mod tests {
             match e {
                 Effect::Pings => pings(&mut late, key.center(), e.run() - 0.001),
                 Effect::Waves => waves(&mut late, key.center(), e.run() - 0.001),
+                Effect::Denied => denied(&mut late, key.center(), e.run() - 0.001),
                 _ => bloom(&mut late, key.center(), e.run() - 0.001),
             }
             assert!(late.light.iter().all(|l| *l < 0.05), "{e:?} still lit at its end");
@@ -466,7 +554,7 @@ mod frames {
         let (w, h) = (900u32, 76u32);
         let area = Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32));
         let key = Rect::from_center_size(pos2(860.0, 38.0), vec2(40.0, 22.0));
-        for e in [Effect::Lightwave, Effect::Pings, Effect::Waves, Effect::Bloom] {
+        for e in [Effect::Lightwave, Effect::Pings, Effect::Waves, Effect::Bloom, Effect::Denied] {
             // six moments down one picture
             let mut img = image::RgbaImage::from_pixel(w, h * 6, image::Rgba([24, 25, 32, 255]));
             for k in 0..6 {
@@ -478,6 +566,7 @@ mod frames {
                     match e {
                         Effect::Pings => pings(&mut g, key.center(), t),
                         Effect::Waves => waves(&mut g, key.center(), t),
+                        Effect::Denied => denied(&mut g, key.center(), t),
                         _ => bloom(&mut g, key.center(), t),
                     }
                     g.mesh(area, 14.0, true)

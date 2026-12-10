@@ -3323,3 +3323,38 @@ async fn hidden_files_cannot_be_edited_and_deleted_users_lose_keys() {
     let (_, detail, _) = call(&fx, "GET", "/api/v1/files/2", Some(&first), None).await;
     assert!(!tags_of_2(&detail).contains(&"kept:tag".to_string()), "cleared, it starts clean: {detail}");
 }
+
+/// The companion extension's page send: it asks which addresses Hyrust
+/// reads itself, and a file the browser had to download keeps its address
+/// and its page, so it is known by them afterwards.
+#[tokio::test]
+async fn the_companion_asks_first_and_uploads_keep_their_address() {
+    let fx = fixture(true);
+    let (status, json, _) = call(
+        &fx,
+        "POST",
+        "/api/v1/import/web/plan",
+        None,
+        Some(serde_json::json!({"urls": ["https://e621.net/posts/4117611", "https://example.org/gallery/12"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["kinds"], serde_json::json!(["post", null]));
+
+    let url = "https://images.example.org/full/a.png";
+    let page = "https://example.org/gallery/12";
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/import/upload?url={}&page={}", urlencoding(url), urlencoding(page)))
+        .body(Body::from(png(64, 48, 23)))
+        .unwrap();
+    let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let lib = Arc::clone(&fx.state.library);
+    assert_eq!(lib.files_with_url(url).unwrap().len(), 1);
+    assert_eq!(lib.files_with_url(page).unwrap().len(), 1);
+}
+
+fn urlencoding(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}

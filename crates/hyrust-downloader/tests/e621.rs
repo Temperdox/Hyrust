@@ -281,3 +281,13 @@ fn hex(s: &str) -> Vec<u8> {
         .map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap())
         .collect()
 }
+
+/// What the companion extension is told about addresses before it follows
+/// a page's thumbnails itself: the ones Hyrust reads are left to it.
+#[test]
+fn kinds_for_the_companion() {
+    let set = builtin();
+    assert_eq!(set.kind_of("https://e621.net/posts/4117611"), Some("post"));
+    assert_eq!(set.kind_of("https://e621.net/posts?tags=fox"), Some("gallery"));
+    assert_eq!(set.kind_of("https://example.org/gallery/12"), None);
+}

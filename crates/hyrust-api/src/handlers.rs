@@ -926,6 +926,22 @@ pub async fn import_web(
     Ok(Json(hyrust_api_types::WebSendResponse { count: rec.total, job: job_info(&rec), mode: mode.to_string(), known }))
 }
 
+/// Which of some addresses Hyrust has a downloader for, so the companion
+/// extension follows only the others itself. At most 500.
+pub async fn import_web_plan(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<hyrust_api_types::WebPlanBody>,
+) -> ApiResult<Json<hyrust_api_types::WebPlanResponse>> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    if body.urls.len() > 500 {
+        return Err(ApiError::bad_request("at most 500 addresses at a time"));
+    }
+    let set = state.jobs.downloaders().read().unwrap_or_else(|p| p.into_inner());
+    let kinds = body.urls.iter().map(|u| set.kind_of(u).map(str::to_string)).collect();
+    Ok(Json(hyrust_api_types::WebPlanResponse { kinds }))
+}
+
 /// Import files from paths the daemon can see. Directories are recursed.
 pub async fn import_paths(
     State(state): State<SharedState>,
@@ -990,6 +1006,11 @@ pub async fn import_upload(
             q.allow_deleted,
         )?;
         let result = lib.import_bytes(bytes, None, &opts)?;
+        // where the browser got it, so it is known by its address
+        let urls: Vec<String> = [&q.url, &q.page].into_iter().flatten().map(|u| u.trim().to_string()).filter(|u| u.starts_with("http://") || u.starts_with("https://")).collect();
+        if !urls.is_empty() {
+            lib.add_file_urls(FileId::new(result.id), &urls)?;
+        }
         let file = lib.summary(FileId::new(result.id))?;
         Ok(UploadResponse { result, file })
     })

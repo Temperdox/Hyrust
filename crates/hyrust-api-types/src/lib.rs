@@ -432,6 +432,14 @@ pub struct UploadQuery {
     pub archived: bool,
     #[serde(default)]
     pub allow_deleted: bool,
+    /// Where the file was downloaded from (the companion extension, when
+    /// the browser fetched it because the server could not): kept as the
+    /// file's url, so it is known and not fetched again.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// The page it was on, kept as a url of the file too.
+    #[serde(default)]
+    pub page: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2330,6 +2338,24 @@ pub struct WebSendBody {
     /// for it. Otherwise what was sent is taken, tagged `source:<site>`.
     #[serde(default)]
     pub find_original: bool,
+}
+
+/// Which of some addresses Hyrust has a downloader for
+/// (`POST /import/web/plan`): the companion extension asks before it
+/// follows a page's thumbnails itself.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct WebPlanBody {
+    pub urls: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct WebPlanResponse {
+    /// For each address, in order: `gallery` (a listing a downloader
+    /// reads), `post` (a post page it parses), `file` (a file it downloads
+    /// as it is) or null (nothing it knows).
+    pub kinds: Vec<Option<String>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

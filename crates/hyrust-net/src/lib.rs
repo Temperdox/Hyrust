@@ -122,8 +122,9 @@ pub enum NetError {
 /// wins, so a site's file host comes before the site.
 ///
 /// e621 and e926 allow two requests a second at most and ask for no more
-/// than one sustained; pages go every 1.5 s and files every 3 s, under the
-/// general caps (100 requests in five minutes, 500 an hour, 2,500 a day).
+/// than one sustained, and set no count: pages go every 1.5 s and files
+/// every 3 s, with no request caps (a subscription query has its own
+/// allowance of files instead, see `hyrust-jobs`' `query_allowance`).
 /// pixiv and fanbox publish no numbers and ban readily, so they get a
 /// slower pace and smaller caps.
 pub fn builtin_limits() -> Vec<DomainLimit> {
@@ -141,9 +142,10 @@ pub fn builtin_limits() -> Vec<DomainLimit> {
         slow("pximg.net", 4000, careful),
         slow("pixiv.net", 3000, careful),
         slow("fanbox.cc", 4500, careful),
-        slow("static1.e621.net", 3000, None),
-        slow("e621.net", 1500, None),
-        slow("e926.net", 1500, None),
+        // no caps: (0, 0, 0) turns the general ones off for the site
+        slow("static1.e621.net", 3000, Some((0, 0, 0))),
+        slow("e621.net", 1500, Some((0, 0, 0))),
+        slow("e926.net", 1500, Some((0, 0, 0))),
         // A free SauceNAO account allows 4 searches in 30 s and 100 a day.
         slow("saucenao.com", 8000, Some((20, 60, 90))),
         slow("fuzzysearch.net", 5000, Some((30, 200, 1000))),
@@ -1685,6 +1687,8 @@ mod tests {
         let caps = |host: &str| f.rules_for(&format!("domain:{host}")).iter().filter_map(|r| r.max_requests).collect::<Vec<_>>();
         assert_eq!(caps("api.fanbox.cc"), vec![60, 300, 1500]);
         assert_eq!(caps("example.org"), vec![2, 500, 2500]);
+        // e621 sets a pace, not a count: no request caps there
+        assert!(caps("e621.net").is_empty() && caps("static1.e621.net").is_empty());
     }
 
     #[tokio::test]

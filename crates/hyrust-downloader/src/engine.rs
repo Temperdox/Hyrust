@@ -218,6 +218,17 @@ impl DownloaderSet {
             .and_then(|k| self.parser_by_key(k))
     }
 
+    /// What a URL is to these downloaders, in a word: `gallery` (a
+    /// listing it reads), `post` (a page it parses), `file` (downloaded as
+    /// it is), or `None` for an address none of them knows.
+    pub fn kind_of(&self, url: &str) -> Option<&'static str> {
+        match self.plan(url) {
+            Ok(Plan::Parse { class, .. }) => Some(if class.is_gallery() { "gallery" } else { "post" }),
+            Ok(Plan::File { .. }) => Some("file"),
+            _ => None,
+        }
+    }
+
     /// Decide how to handle a URL: direct download, or fetch (maybe via the
     /// API form) and parse.
     pub fn plan(&self, url: &str) -> Result<Plan<'_>> {

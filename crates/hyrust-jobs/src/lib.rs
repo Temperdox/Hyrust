@@ -5,6 +5,18 @@
 //! writing every outcome back so a restart resumes where it stopped. Pause
 //! and cancel are flags checked between items.
 //!
+//! Downloads take turns, one job at a time: a job (one subscription query,
+//! one gallery, one send from the browser) downloads all it may before the
+//! next starts, so one query's files arrive together and never interlaced
+//! with another's. What was sent by hand (the companion extension, the
+//! app) goes before subscription checks: a check that is downloading steps
+//! aside at its next item, back in the queue, and carries on where it
+//! stopped once the send is done. Every request still keeps the site's pace.
+//! A job that runs out of a site's allowance steps aside (a subscription
+//! leaves the rest for its next check; another job waits, queued, until the
+//! allowance is back) so the next one, maybe for another site, can go.
+//! Imports from disk do not download and run beside them.
+//!
 //! URL items go through the downloader definitions: a direct file is
 //! downloaded as is, a post page is fetched (via its API form when the url
 //! class has one) and parsed for the file url, tags, hashes, source urls and
@@ -71,7 +83,14 @@ pub struct Runner {
     workers: usize,
     wake: Notify,
     controls: Mutex<HashMap<u64, Arc<AtomicU8>>>,
-    running: Mutex<HashMap<u64, tokio::task::JoinHandle<()>>>,
+    /// Running jobs, and whether each one downloads.
+    running: Mutex<HashMap<u64, (tokio::task::JoinHandle<()>, bool)>>,
+    /// Queued jobs that stepped aside for want of a site's allowance, and
+    /// when they may go again.
+    resting: std::sync::Mutex<HashMap<u64, Instant>>,
+    /// A download sent by hand waits: a subscription check that is
+    /// downloading steps aside at its next item.
+    urgent: AtomicBool,
     /// Set by `shutdown`: nothing new is started.
     stopping: AtomicBool,
 }
@@ -152,6 +171,25 @@ fn bandwidth_wait(e: &Boxed) -> Option<(String, u64)> {
     }
 }
 
+/// A site's allowance per subscription query, in place of the site's
+/// request caps and the subscription's daily budget: files on a query's
+/// first check, then files a day for each query. e621 and e926 publish a
+/// pace (at most one request a second, sustained) and no count; Hyrust
+/// keeps the pace, and takes 300 files on a first check and 100 a day per
+/// query after that (the owner's choice, 2026-12-10).
+pub fn query_allowance(host: &str) -> Option<(u32, u32)> {
+    ["e621.net", "e926.net"].iter().any(|d| hyrust_net::domain_matches(d, host)).then_some((300, 100))
+}
+
+/// A day, in milliseconds: the window a query's daily allowance counts.
+const DAY_MS: u64 = 86_400_000;
+
+/// Whether a job of this kind downloads (and so takes its turn with the
+/// other downloads) or only reads files from disk.
+fn downloads(kind: JobKind) -> bool {
+    !matches!(kind, JobKind::ImportPaths)
+}
+
 impl Runner {
     pub fn new(lib: Arc<Library>, fetcher: Arc<Fetcher>, workers: usize) -> Arc<Self> {
         Self::with_downloaders(lib, fetcher, workers, hyrust_downloader::builtin())
@@ -171,6 +209,8 @@ impl Runner {
             wake: Notify::new(),
             controls: Mutex::new(HashMap::new()),
             running: Mutex::new(HashMap::new()),
+            resting: std::sync::Mutex::new(HashMap::new()),
+            urgent: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
         })
     }
@@ -189,7 +229,7 @@ impl Runner {
             // a pause or cancel already asked for stands
             let _ = c.compare_exchange(CTL_RUN, CTL_STOP, Ordering::SeqCst, Ordering::SeqCst);
         }
-        let handles: Vec<_> = self.running.lock().await.drain().map(|(_, h)| h).collect();
+        let handles: Vec<_> = self.running.lock().await.drain().map(|(_, (h, _))| h).collect();
         let deadline = Instant::now() + grace;
         let mut dropped = 0;
         for mut h in handles {
@@ -298,24 +338,38 @@ impl Runner {
         }
         {
             let mut running = self.running.lock().await;
-            running.retain(|_, h| !h.is_finished());
+            running.retain(|_, (h, _)| !h.is_finished());
             if running.len() >= self.workers {
                 return Ok(());
             }
         }
+        let now = Instant::now();
+        let resting: HashMap<u64, Instant> = {
+            let mut r = self.resting.lock().expect("resting lock poisoned");
+            r.retain(|_, until| *until > now);
+            r.clone()
+        };
         let lib = Arc::clone(&self.lib);
         let mut queued: Vec<JobRecord> = blocking(move || lib.jobs())
             .await?
             .into_iter()
-            .filter(|j| j.state == JobState::Queued)
+            .filter(|j| j.state == JobState::Queued && !resting.contains_key(&j.id))
             .collect();
-        queued.sort_by_key(|j| j.id);
+        // what was asked for by hand first, then subscription checks; each
+        // in the order queued
+        queued.sort_by_key(|j| (j.kind == JobKind::Subscription, j.id));
+        self.urgent.store(queued.iter().any(|j| downloads(j.kind) && j.kind != JobKind::Subscription), Ordering::SeqCst);
         for job in queued {
             let mut running = self.running.lock().await;
             if running.len() >= self.workers {
                 break;
             }
             if running.contains_key(&job.id) {
+                continue;
+            }
+            // one download at a time: its files together, not interlaced
+            let downloads = downloads(job.kind);
+            if downloads && running.values().any(|(_, d)| *d) {
                 continue;
             }
             let ctl = Arc::new(AtomicU8::new(CTL_RUN));
@@ -347,7 +401,7 @@ impl Runner {
             let this = Arc::clone(self);
             running.insert(
                 id,
-                tokio::spawn(async move {
+                (tokio::spawn(async move {
                     struct Cleanup {
                         runner: Arc<Runner>,
                         id: u64,
@@ -407,7 +461,8 @@ impl Runner {
                     guard.done = true;
                     this.wake.notify_one();
                 }),
-            );
+                downloads,
+            ));
         }
         Ok(())
     }
@@ -434,6 +489,16 @@ impl Runner {
             })
             .collect();
         let now = now_ms();
+        // files each query took over the last day, and when the oldest of
+        // those checks ended (when room frees up again)
+        let mut today: HashMap<(u64, u32), (u32, u64)> = HashMap::new();
+        for j in jobs.iter().filter(|j| j.kind == JobKind::Subscription && j.files > 0 && j.updated_ms + DAY_MS > now) {
+            let Ok(p) = serde_json::from_str::<ImportJobParams>(&j.params) else { continue };
+            let (Some(sid), Some(qi)) = (p.subscription, p.query_index) else { continue };
+            let e = today.entry((sid, qi)).or_insert((0, u64::MAX));
+            e.0 += j.files;
+            e.1 = e.1.min(j.updated_ms);
+        }
         for sub in subs.into_iter().filter(|s| !s.paused) {
             for (i, q) in sub.queries.iter().enumerate() {
                 if !q.enabled || q.paused || q.dead || active.contains(&(sub.id, i as u32)) {
@@ -442,7 +507,23 @@ impl Runner {
                 if q.next_check_ms.is_some_and(|t| t > now) {
                     continue;
                 }
-                if let Err(e) = self.queue_subscription_check(&sub, i as u32).await {
+                let used = today.get(&(sub.id, i as u32)).copied();
+                let allowance = self.allowance_of(&sub, i as u32);
+                if let (Some((_, per_day)), Some((files, oldest)), Some(_)) = (allowance, used, q.last_check_ms)
+                    && files >= per_day
+                {
+                    // the day's files are taken: try again when the oldest
+                    // check of the day leaves the window
+                    let (lib, sid, qi) = (Arc::clone(&self.lib), sub.id, i as u32);
+                    let at = oldest.saturating_add(DAY_MS).max(now + 60_000);
+                    blocking(move || lib.subscription_query_later(sid, qi, at)).await?;
+                    continue;
+                }
+                let left = match (allowance, used) {
+                    (Some((_, per_day)), Some((files, _))) => Some(per_day.saturating_sub(files)),
+                    _ => None,
+                };
+                if let Err(e) = self.queue_subscription_check(&sub, i as u32, left).await {
                     tracing::warn!(subscription = sub.id, query = i, error = %e, "could not queue subscription check");
                     // Say so where the person looks: on the query, and once
                     // as a notice. It is tried again in an hour.
@@ -474,10 +555,22 @@ impl Runner {
         Ok(())
     }
 
+    /// The site allowance (`query_allowance`) for a query, by the host its
+    /// gallery search goes to.
+    fn allowance_of(&self, sub: &SubscriptionInfo, query_index: u32) -> Option<(u32, u32)> {
+        let q = sub.queries.get(query_index as usize)?;
+        let set = self.downloaders.read().expect("downloader lock poisoned");
+        let url = set.gug_by_name(&sub.gug)?.generate(&q.text).ok()?;
+        query_allowance(&hyrust_net::host_of(&url)?)
+    }
+
+    /// `left_today`: what the query's daily allowance has left, when its
+    /// site has one and it has taken files today.
     async fn queue_subscription_check(
         &self,
         sub: &SubscriptionInfo,
         query_index: u32,
+        left_today: Option<u32>,
     ) -> Result<JobRecord> {
         let query = sub
             .queries
@@ -490,14 +583,19 @@ impl Runner {
                 tags.push(t.clone());
             }
         }
+        // the lower of the subscription's own limit (0 = none) and the
+        // site's allowance for one query
+        let lower = |own: u32, site: u32| if own == 0 { site } else { own.min(site) };
+        let own = if first_time { sub.initial_file_limit } else { sub.periodic_file_limit };
+        let file_limit = match self.allowance_of(sub, query_index) {
+            Some((first, _)) if first_time => lower(own, first),
+            Some((_, per_day)) => lower(own, left_today.unwrap_or(per_day)),
+            None => own,
+        };
         let params = ImportJobParams {
             gug: Some(sub.gug.clone()),
             query: Some(query.text.clone()),
-            file_limit: if first_time {
-                sub.initial_file_limit
-            } else {
-                sub.periodic_file_limit
-            },
+            file_limit,
             subscription: Some(sub.id),
             query_index: Some(query_index),
             tags,
@@ -819,6 +917,21 @@ impl Runner {
 
         let mut index: u32 = 0;
         let mut gallery = GalleryProgress::default();
+        // carrying on after stepping aside (or a restart): the posts queued
+        // already count toward the file limit, and the pages read
+        if matches!(job.kind, JobKind::Gallery | JobKind::Subscription) && job.total > 1 {
+            let lib = Arc::clone(&self.lib);
+            let total = job.total;
+            let (posts, pages) = blocking(move || {
+                let mut n = (0usize, 0u32);
+                for i in 0..total {
+                    if lib.job_item_payload(id, i)?.is_some() { n.0 += 1 } else { n.1 += 1 }
+                }
+                Ok(n)
+            })
+            .await?;
+            gallery = GalleryProgress { pages, queued: posts };
+        }
         loop {
             let lib = Arc::clone(&self.lib);
             let current = blocking(move || lib.job(id)).await?;
@@ -851,6 +964,21 @@ impl Runner {
                     return Ok(());
                 }
                 _ => {}
+            }
+            // something sent by hand is waiting: a subscription check
+            // steps aside and carries on after it
+            if job.kind == JobKind::Subscription && self.urgent.load(Ordering::SeqCst) {
+                let lib = Arc::clone(&self.lib);
+                blocking(move || {
+                    lib.update_job(id, |r| {
+                        if r.state == JobState::Running {
+                            r.state = JobState::Queued;
+                        }
+                    })
+                })
+                .await?;
+                self.log(id, LogLevel::Info, "stepping aside for a download sent by hand; it carries on after it".into()).await;
+                return Ok(());
             }
             let lib = Arc::clone(&self.lib);
             let i = index;
@@ -1038,22 +1166,26 @@ impl Runner {
                         id,
                         LogLevel::Warn,
                         format!(
-                            "pausing about {} to stay within the pace set for {}; it carries on by itself",
+                            "waiting about {} to stay within the pace set for {}; the next download goes meanwhile, and this one carries on by itself",
                             hyrust_net::human_wait(wait_secs),
                             context.strip_prefix("domain:").unwrap_or(&context)
                         ),
                     )
                     .await;
-                    // Sit it out in short naps so pause and cancel still work.
-                    let until = Instant::now() + Duration::from_secs(wait_secs.max(1));
-                    while Instant::now() < until {
-                        if ctl.load(Ordering::SeqCst) != CTL_RUN {
-                            break;
-                        }
-                        // a second at a time, so a stop is not kept waiting
-                        tokio::time::sleep(Duration::from_secs(1).min(until.saturating_duration_since(Instant::now()))).await;
-                    }
-                    continue;
+                    // Step aside: back in the queue, not started again
+                    // until the allowance is back, so the next download
+                    // (maybe for another site) need not wait for this one.
+                    self.resting.lock().expect("resting lock poisoned").insert(id, Instant::now() + Duration::from_secs(wait_secs.max(1)));
+                    let lib = Arc::clone(&self.lib);
+                    blocking(move || {
+                        lib.update_job(id, |r| {
+                            if r.state == JobState::Running {
+                                r.state = JobState::Queued;
+                            }
+                        })
+                    })
+                    .await?;
+                    return Ok(());
                 }
                 Err(e) => {
                     item.status = JobItemStatus::Failed;
@@ -1194,6 +1326,12 @@ impl Runner {
     async fn context(&self, params: &ImportJobParams) -> Result<Arc<JobContext>> {
         let lib = Arc::clone(&self.lib);
         let p = params.clone();
+        // a subscription check on a site that allows each query its own files
+        let per_query = {
+            let set = self.downloaders.read().expect("downloader lock poisoned");
+            p.subscription.is_some()
+                && p.gug.as_deref().and_then(|g| set.gug_by_name(g)).and_then(|g| g.generate(p.query.as_deref().unwrap_or_default()).ok()).and_then(|u| hyrust_net::host_of(&u)).is_some_and(|h| query_allowance(&h).is_some())
+        };
         Ok(Arc::new(
                 blocking(move || {
                     let opts = lib.import_options_from(
@@ -1227,7 +1365,12 @@ impl Runner {
                         opts,
                         parsed_tag_service,
                         file_limit: p.file_limit,
-                        contexts: p.subscription.map(|s| vec![format!("subscription:{s}")]).unwrap_or_default(),
+                        // a site with a per-query allowance has no
+                        // subscription-wide budget besides
+                        contexts: match p.subscription {
+                            Some(s) if !per_query => vec![format!("subscription:{s}")],
+                            _ => Vec::new(),
+                        },
                         subscription: p.subscription,
                         route: p.route.clone().filter(|r| !r.trim().is_empty()),
                         seen,
@@ -2532,6 +2675,143 @@ mod tests {
         let detail = lib.detail(file).unwrap().unwrap();
         assert_eq!(detail.urls, vec![format!("{base}/a.png")]);
         assert_eq!(detail.tags[0].tags, vec!["creator:test".to_string()]);
+    }
+
+    /// Two downloads queued together take turns, whole: every file of the
+    /// first before any of the second, though two jobs may run at once (an
+    /// import from disk still runs beside them).
+    #[tokio::test]
+    async fn downloads_take_turns_and_are_not_interlaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let order: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let seen = Arc::clone(&order);
+        let base = serve(Router::new().route(
+            "/{q}/{n}",
+            get(move |axum::extract::Path((q, n)): axum::extract::Path<(String, u8)>| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.lock().unwrap().push(format!("{q}{n}"));
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    ([("content-type", "image/png")], png(if q == "a" { n } else { 100 + n }))
+                }
+            }),
+        ))
+        .await;
+        let runner = Runner::new(Arc::clone(&lib), fetcher(), 2);
+        let urls = |q: &str| (1..=4).map(|n| format!("{base}/{q}/{n}")).collect::<Vec<_>>();
+        let a = runner.create(JobKind::ImportUrls, "a", &ImportJobParams::default(), urls("a")).await.unwrap();
+        let b = runner.create(JobKind::ImportUrls, "b", &ImportJobParams::default(), urls("b")).await.unwrap();
+        let _loop = runner.start();
+        assert_eq!(wait_final(&lib, a.id).await.files, 4);
+        assert_eq!(wait_final(&lib, b.id).await.files, 4);
+        assert_eq!(*order.lock().unwrap(), ["a1", "a2", "a3", "a4", "b1", "b2", "b3", "b4"]);
+    }
+
+    /// An e621 query takes 300 files on its first check, then 100 a day:
+    /// counted per query, not per subscription.
+    #[tokio::test]
+    async fn an_e621_query_takes_300_first_then_100_a_day() {
+        use hyrust_api_types::SubscriptionBody;
+        assert_eq!(query_allowance("e621.net"), Some((300, 100)));
+        assert_eq!(query_allowance("static1.e621.net"), Some((300, 100)));
+        assert_eq!(query_allowance("example.org"), None);
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let base = fake_booru().await;
+        let host = base.trim_start_matches("http://").to_string();
+        // not started: the scheduler's passes are made by hand
+        let runner = Runner::with_downloaders(Arc::clone(&lib), fetcher(), 1, local_set_for("e621.net", &host));
+        let query = |t: &str| hyrust_api_types::QueryBody { text: t.into(), ..Default::default() };
+        let sub = lib
+            .create_subscription(&SubscriptionBody {
+                name: "artists".into(),
+                gug: "e621.net tag search".into(),
+                queries: vec![query("painter"), query("sculptor")],
+                check_period_secs: 3600,
+                initial_file_limit: 0,
+                periodic_file_limit: 0,
+                paused: false,
+                params: ImportJobParams::default(),
+            })
+            .unwrap();
+        let limit_of = |j: &JobRecord| serde_json::from_str::<ImportJobParams>(&j.params).unwrap().file_limit;
+        let check = |qi: u32| {
+            let lib = Arc::clone(&lib);
+            move || {
+                let info = lib.subscription(sub.id).unwrap();
+                let jid = info.queries[qi as usize].last_job_id.unwrap();
+                lib.job(jid).unwrap()
+            }
+        };
+        runner.check_subscriptions().await.unwrap();
+        let (first, other) = (check(0)(), check(1)());
+        assert_eq!((limit_of(&first), limit_of(&other)), (300, 300), "a first check takes 300");
+        // the first query took its 100 today; the second only 40
+        lib.update_job(first.id, |r| { r.state = JobState::Done; r.files = 100; }).unwrap();
+        lib.update_job(other.id, |r| { r.state = JobState::Done; r.files = 40; }).unwrap();
+        for qi in 0..2 {
+            lib.subscription_query_later(sub.id, qi, now_ms() - 1).unwrap();
+        }
+        runner.check_subscriptions().await.unwrap();
+        let info = lib.subscription(sub.id).unwrap();
+        assert_eq!(info.queries[0].last_job_id, Some(first.id), "no check while its day's files are taken");
+        assert!(info.queries[0].next_check_ms.unwrap() > now_ms() + 23 * 3600 * 1000, "tried again when the day is over");
+        let next = check(1)();
+        assert_ne!(next.id, other.id);
+        assert_eq!(limit_of(&next), 60, "the second query has 60 left today");
+    }
+
+    /// A send made by hand goes before a subscription check that is
+    /// downloading: the check steps aside, then carries on to the end.
+    #[tokio::test]
+    async fn a_send_goes_first_and_the_check_carries_on() {
+        use hyrust_api_types::SubscriptionBody;
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let base = fake_booru().await;
+        let host = base.trim_start_matches("http://").to_string();
+        // a pace, so the check is still going when the send arrives
+        let slow = Arc::new(Fetcher::new(NetConfig { per_domain_min_delay_ms: 250, retries: 0, ..Default::default() }).unwrap());
+        let runner = Runner::with_downloaders(Arc::clone(&lib), slow, 2, local_set(&host));
+        let sub = lib
+            .create_subscription(&SubscriptionBody {
+                name: "painter".into(),
+                gug: "local tag search".into(),
+                queries: vec![hyrust_api_types::QueryBody { text: "painter".into(), ..Default::default() }],
+                check_period_secs: 3600,
+                initial_file_limit: 0,
+                periodic_file_limit: 0,
+                paused: false,
+                params: ImportJobParams::default(),
+            })
+            .unwrap();
+        let _loop = runner.start();
+        let mut check = None;
+        for _ in 0..200 {
+            if let Some(j) = lib.subscription(sub.id).unwrap().queries[0].last_job_id
+                && lib.job(j).unwrap().done >= 2
+            {
+                check = Some(j);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let check = check.unwrap_or_else(|| {
+            let info = lib.subscription(sub.id).unwrap();
+            let j = info.queries[0].last_job_id.map(|j| lib.job(j).unwrap());
+            let log = j.as_ref().map(|j| lib.job_log(j.id, 0, 50).unwrap().into_iter().map(|(_, l)| l.text).collect::<Vec<_>>());
+            panic!("the check did not get going: {:?} {j:?} {log:?}", info.queries[0])
+        });
+        let other = serve(Router::new().route("/sent.png", get(|| async { ([("content-type", "image/png")], png(77)) }))).await;
+        let send = runner.create(JobKind::ImportUrls, "sent", &ImportJobParams::default(), vec![format!("{other}/sent.png")]).await.unwrap();
+        let sent = wait_final(&lib, send.id).await;
+        assert_eq!(sent.files, 1);
+        assert!(!lib.job(check).unwrap().state.is_final(), "the send did not wait for the whole check");
+        let done = wait_final(&lib, check).await;
+        assert_eq!((done.state, done.files), (JobState::Done, 3), "{done:?}");
+        let log: Vec<String> = lib.job_log(check, 0, 200).unwrap().into_iter().map(|(_, l)| l.text).collect();
+        assert!(log.iter().any(|l| l.contains("stepping aside")), "{log:?}");
     }
 
     #[tokio::test]
