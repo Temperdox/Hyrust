@@ -291,7 +291,7 @@ impl ExperimentsPage {
                             kit::tooltip(ui, &r, if on { "on for everyone: press to turn it off" } else { "off for everyone: press to turn it on" });
                             if r.changed() {
                                 switched = Some((at, on));
-                                // switched on: a lightwave from the switch across its row
+                                // switched on: its own animation from the switch across its row
                                 if on {
                                     self.waves.insert(f.id.clone(), (Instant::now(), r.rect.translate(-row_min.to_vec2())));
                                 } else {
@@ -306,12 +306,13 @@ impl ExperimentsPage {
                 });
                 if let Some((since, key)) = self.waves.get(&f.id).copied() {
                     let elapsed = since.elapsed().as_secs_f32();
-                    if elapsed >= kit::lightwave::RUN {
+                    let effect = kit::effects::Effect::of(&f.id);
+                    if elapsed >= effect.run() {
                         self.waves.remove(&f.id);
                     } else {
                         // the row as a card of its own, across the list's width
                         let area = Rect::from_x_y_ranges(ui.max_rect().x_range(), (row.response.rect.top() - 8.0)..=(row.response.rect.bottom() + 8.0)).expand2(vec2(8.0, 0.0));
-                        kit::lightwave::paint(ui.painter(), area, 14.0, key.translate(row.inner.to_vec2()), elapsed, ui.visuals().dark_mode);
+                        effect.paint(ui.painter(), area, 14.0, key.translate(row.inner.to_vec2()), elapsed, ui.visuals().dark_mode);
                         ui.ctx().request_repaint();
                     }
                 }

@@ -1851,11 +1851,14 @@ impl SearchPage {
                 }
             });
             // a press between the thumbnails (not on one, not with Ctrl or
-            // Shift) lets the choice go
+            // Shift) lets the choice go; only one on the grid itself, not on
+            // a menu or a dialog drawn over it (a press on the right-click
+            // menu's "manage tags" or "delete permanently" once let the
+            // choice go too, so they acted on nothing)
             if pressed.is_none()
                 && !on_cell
                 && ui.input(|i| i.pointer.primary_clicked() && !i.modifiers.command && !i.modifiers.shift)
-                && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| ui.clip_rect().contains(p))
+                && ui.rect_contains_pointer(ui.clip_rect())
             {
                 self.selected.clear();
             }

@@ -35,6 +35,7 @@ pub mod booru;
 pub mod chrome;
 pub mod connect;
 pub mod icon;
+pub mod effects;
 pub mod lightwave;
 pub mod menu;
 pub mod page;

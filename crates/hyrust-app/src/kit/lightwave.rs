@@ -41,8 +41,8 @@ use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, pos2, vec2};
 use std::f32::consts::{PI, TAU};
 
 /// The grid's pitch and a lit square's side, in points.
-const PITCH: f32 = 3.0;
-const CELL: f32 = 2.0;
+pub(crate) const PITCH: f32 = 3.0;
+pub(crate) const CELL: f32 = 2.0;
 /// The charge before the wave leaves, and how long it then travels, in
 /// seconds (the export: 0.5 and 2.3).
 const CHARGE: f32 = 0.5;
@@ -101,38 +101,38 @@ const LINE_WHITE: f32 = 0.95;
 const LUMPS: usize = 7;
 const LUMP_FLOOR: f32 = 0.08;
 /// The pixels' look.
-const GHOST: f32 = 0.16;
-const GHOST_SIZE: f32 = 1.0;
-const LEVELS: f32 = 5.0;
-const HALO: f32 = 0.22;
-const LIFT: (f32, f32) = (0.65, 1.15);
-const CUT: (f32, f32) = (0.92, 0.03);
+pub(crate) const GHOST: f32 = 0.16;
+pub(crate) const GHOST_SIZE: f32 = 1.0;
+pub(crate) const LEVELS: f32 = 5.0;
+pub(crate) const HALO: f32 = 0.22;
+pub(crate) const LIFT: (f32, f32) = (0.65, 1.15);
+pub(crate) const CUT: (f32, f32) = (0.92, 0.03);
 const PIXEL_EDGE: f32 = 0.39;
-const LEAST: f32 = 0.06;
+pub(crate) const LEAST: f32 = 0.06;
 /// The sparks.
 const SPARKS: usize = 60;
 const SPARK_LIFE: f32 = 2.2 * SLOWER;
 
 /// The classic palette: the ring of hues, the fringes.
-const HUES: [[u8; 3]; 7] = [[128, 216, 238], [234, 102, 160], [255, 200, 24], [156, 160, 255], [255, 176, 124], [178, 44, 228], [126, 194, 255]];
+pub(crate) const HUES: [[u8; 3]; 7] = [[128, 216, 238], [234, 102, 160], [255, 200, 24], [156, 160, 255], [255, 176, 124], [178, 44, 228], [126, 194, 255]];
 const LEADING: [u8; 3] = [255, 178, 92];
 const TRAILING: [u8; 3] = [150, 112, 255];
 const CORE_LAB: [f32; 3] = [0.98, 0.0, 0.0];
 
-type Lab = [f32; 3];
+pub(crate) type Lab = [f32; 3];
 
-fn clamp01(x: f32) -> f32 {
+pub(crate) fn clamp01(x: f32) -> f32 {
     x.clamp(0.0, 1.0)
 }
 
 /// Smoothstep of 0..1.
-fn smooth(x: f32) -> f32 {
+pub(crate) fn smooth(x: f32) -> f32 {
     let t = clamp01(x);
     t * t * (3.0 - 2.0 * t)
 }
 
 /// Smoothstep from `a` to `b`.
-fn ramp(a: f32, b: f32, x: f32) -> f32 {
+pub(crate) fn ramp(a: f32, b: f32, x: f32) -> f32 {
     smooth((x - a) / (b - a))
 }
 
@@ -143,23 +143,23 @@ fn noise(seed: f32) -> f32 {
 }
 
 /// A grid square's own random number in 0..1.
-fn chance(x: i32, y: i32) -> f32 {
+pub(crate) fn chance(x: i32, y: i32) -> f32 {
     let v = ((x as f32) * 12.9898 + (y as f32) * 78.233).sin() * 43758.547;
     v - v.floor()
 }
 
 /// A grid square's place in the 4 by 4 ordered dither, 0 to 1.
-fn place(x: i32, y: i32) -> f32 {
+pub(crate) fn place(x: i32, y: i32) -> f32 {
     const M: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
     f32::from(M[((x & 3) + 4 * (y & 3)) as usize]) / 16.0
 }
 
-fn mix3(a: Lab, b: Lab, t: f32) -> Lab {
+pub(crate) fn mix3(a: Lab, b: Lab, t: f32) -> Lab {
     [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
 }
 
 /// A screen colour to OKLab.
-fn to_lab(rgb: [u8; 3]) -> Lab {
+pub(crate) fn to_lab(rgb: [u8; 3]) -> Lab {
     let lin = rgb.map(|c| {
         let c = f32::from(c) / 255.0;
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
@@ -175,7 +175,7 @@ fn to_lab(rgb: [u8; 3]) -> Lab {
 }
 
 /// OKLab to the screen's colour, 0 to 1 a channel.
-fn from_lab(lab: Lab) -> [f32; 3] {
+pub(crate) fn from_lab(lab: Lab) -> [f32; 3] {
     let l = (lab[0] + 0.396_337_78 * lab[1] + 0.215_803_76 * lab[2]).powi(3);
     let m = (lab[0] - 0.105_561_346 * lab[1] - 0.063_854_17 * lab[2]).powi(3);
     let s = (lab[0] - 0.089_484_18 * lab[1] - 1.291_485_5 * lab[2]).powi(3);
@@ -192,7 +192,7 @@ fn from_lab(lab: Lab) -> [f32; 3] {
 
 /// The ring of hues at a place on it: each hue's share falls smoothly to
 /// nothing one hue away.
-fn ring_at(hues: &[Lab; 7], x: f32) -> Lab {
+pub(crate) fn ring_at(hues: &[Lab; 7], x: f32) -> Lab {
     let at = x.rem_euclid(1.0) * hues.len() as f32;
     let first = (at.floor() as usize).min(hues.len() - 1);
     let t = at - at.floor();
@@ -200,7 +200,7 @@ fn ring_at(hues: &[Lab; 7], x: f32) -> Lab {
 }
 
 /// How far inside a rounded rectangle a point is (negative: outside).
-fn inside(area: Rect, radius: f32, p: Pos2) -> f32 {
+pub(crate) fn inside(area: Rect, radius: f32, p: Pos2) -> f32 {
     let c = area.center();
     let half = area.size() / 2.0 - vec2(radius, radius);
     let q = vec2((p.x - c.x).abs() - half.x, (p.y - c.y).abs() - half.y);
@@ -320,6 +320,12 @@ pub fn paint(painter: &Painter, area: Rect, radius: f32, key: Rect, t: f32, dark
     if !mesh.is_empty() {
         painter.with_clip_rect(area.intersect(painter.clip_rect())).add(Shape::mesh(mesh));
     }
+}
+
+/// The mesh, for the effects' frame pictures.
+#[cfg(test)]
+pub(crate) fn mesh_for_test(area: Rect, radius: f32, key: Rect, t: f32) -> Mesh {
+    mesh(area, radius, key, t, true)
 }
 
 /// The wave's pixels at a moment, as a mesh.

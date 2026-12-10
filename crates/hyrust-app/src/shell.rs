@@ -2837,7 +2837,19 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
             // .tabs stretch: a tab is as tall as the title's box. They take
             // what room the counts at the right leave, and scroll sideways
             // when there are more than fit.
-            let room = (ui.available_width() - 300.0).max(140.0);
+            // (the boxes at the right are measured each frame and the tabs
+            // leave that much room, so the bell never sits over the new-page
+            // button on a narrower window; a fixed 300 once let them overlap)
+            // The count boxes go first when the tabs would be left under
+            // TABS_LEAST (they are measured apart, so hiding them cannot make
+            // them come back the next frame and flicker).
+            const TABS_LEAST: f32 = 260.0;
+            let right_id = Id::unique("top-right-width");
+            let pills_id = Id::unique("top-pills-width");
+            let right_w = ui.data(|d| d.get_temp::<f32>(right_id)).unwrap_or(300.0);
+            let pills_w = ui.data(|d| d.get_temp::<f32>(pills_id)).unwrap_or(0.0);
+            let show_pills = top.width() >= 900.0 && ui.available_width() - right_w - pills_w - 12.0 >= TABS_LEAST;
+            let room = (ui.available_width() - right_w - if show_pills { pills_w } else { 0.0 } - 12.0).max(140.0);
             ui.allocate_ui_with_layout(vec2(room, title_h), Layout::left_to_right(Align::Center), |ui| {
                 egui::ScrollArea::horizontal().id_salt("tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -2902,15 +2914,28 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
                     pressed.account = press.card;
                     pressed.cog = press.cog;
                 }
-                if top.width() >= 900.0 {
+                let before_pills = ui.min_rect().width();
+                if show_pills {
                     for (label, value, state) in &bars.pills {
                         kit::stat_box(ui, label, value, title_h, state.map(|s| s.color(&t)));
                     }
+                    let w = ui.min_rect().width() - before_pills;
+                    if ui.data(|d| d.get_temp::<f32>(pills_id)).is_none_or(|old| (old - w).abs() > 0.5) {
+                        ui.data_mut(|d| d.insert_temp(pills_id, w));
+                        ui.ctx().request_repaint();
+                    }
                 }
+                let pills_drawn = ui.min_rect().width() - before_pills;
                 // `<NotificationBell />`, before the counts
                 if let Some((unread, open)) = bars.bell {
                     let bell = crate::notices::bell(ui, unread, open, title_h);
                     pressed.bell = Some((bell.rect, bell.clicked()));
+                }
+                // how wide the boxes came out (but the counts), for the tabs next frame
+                let used = ui.min_rect().width() - pills_drawn;
+                if ui.data(|d| d.get_temp::<f32>(right_id)).is_none_or(|w| (w - used).abs() > 0.5) {
+                    ui.data_mut(|d| d.insert_temp(right_id, used));
+                    ui.ctx().request_repaint();
                 }
             });
         });
