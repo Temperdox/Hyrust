@@ -76,6 +76,8 @@ pub struct Client {
     http: Http,
     /// Sent as `Hyrust-Client`, so the daemon knows an agent from a person.
     agent: Option<String>,
+    /// How long each request may take, if less than the usual ten minutes.
+    within: Option<Duration>,
 }
 
 /// Certificates trusted by their fingerprint, by the server they are for
@@ -147,6 +149,7 @@ impl Client {
             key: key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
             http,
             agent: None,
+            within: None,
         })
     }
 
@@ -187,7 +190,19 @@ impl Client {
         format!("{}{}", self.base, path)
     }
 
+    /// The same client, its requests given up after `d`: for a press the
+    /// person waits on, which should fail and say so rather than hang
+    /// (a connection a server restart left dead once kept a delete
+    /// waiting, unseen, for the full ten minutes).
+    pub fn within(&self, d: Duration) -> Self {
+        Self { within: Some(d), ..self.clone() }
+    }
+
     fn auth(&self, rb: RequestBuilder) -> RequestBuilder {
+        let rb = match self.within {
+            Some(d) => rb.timeout(d),
+            None => rb,
+        };
         let rb = match &self.agent {
             Some(a) => rb.header("hyrust-client", a.as_str()),
             None => rb,
@@ -786,6 +801,17 @@ impl Client {
         self.put_json(&format!("/access-keys/{prefix}/permissions"), &hyrust_api_types::SetPermissionsBody { permissions: permissions.to_vec() })
     }
 
+    /// The server's recent log (admins and the owner; verbose lines for
+    /// the owner alone), and the level it writes at.
+    pub fn server_log(&self, limit: usize) -> Result<ServerLog> {
+        self.get_json("/server/log", &[("limit", limit.to_string())])
+    }
+
+    /// Write the server's log at another of `LOG_LEVELS`.
+    pub fn set_log_level(&self, level: &str) -> Result<ServerLog> {
+        self.put_json("/server/log/level", &LogLevelBody { level: level.to_string() })
+    }
+
     /// A key from before keys were bots, still standing as staff, becomes
     /// a bot like any other.
     pub fn make_key_bot(&self, prefix: &str) -> Result<Vec<AccessKeyInfo>> {
@@ -809,6 +835,16 @@ impl Client {
     /// Give an account a role made here, or take it away.
     pub fn set_custom_role(&self, user: u32, role: Option<u32>) -> Result<UserInfo> {
         self.put_json(&format!("/users/{user}/custom-role"), &hyrust_api_types::SetCustomRoleBody { role })
+    }
+
+    /// The roles an account holds, set anew (highest decides).
+    pub fn set_roles(&self, user: u32, roles: &[u32]) -> Result<UserInfo> {
+        self.put_json(&format!("/users/{user}/roles"), &hyrust_api_types::SetRolesBody { roles: roles.to_vec() })
+    }
+
+    /// Every role in a new order, highest first.
+    pub fn order_roles(&self, order: &[u32]) -> Result<Vec<CustomRole>> {
+        self.put_json("/roles/order", &hyrust_api_types::RoleOrderBody { order: order.to_vec() })
     }
 
     /// Say who holds a key: which content rules apply to it. (Older: see

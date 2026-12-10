@@ -1026,6 +1026,32 @@ pub struct SetSeesBody {
     pub sees: Sees,
 }
 
+/// How much the server writes to its log, least to most. Verbose and
+/// everything are the owner's alone, to set and to read: they show the
+/// workings an attacker would look for.
+pub const LOG_LEVELS: [&str; 5] = ["errors", "warnings", "info", "verbose", "everything"];
+
+/// The first of [`LOG_LEVELS`] that only the owner sets or reads.
+pub const OWNER_LOG_LEVEL: usize = 3;
+
+/// The server's recent log, from its memory (the newest last), and the
+/// level it writes at.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ServerLog {
+    pub level: String,
+    pub lines: Vec<String>,
+    /// The caller may read and set verbose and everything (the owner).
+    pub owner: bool,
+}
+
+/// The level the server writes its log at, one of [`LOG_LEVELS`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct LogLevelBody {
+    pub level: String,
+}
+
 /// What a key may do, set anew.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -1513,9 +1539,27 @@ pub struct UserInfo {
     pub last_login_ms: Option<u64>,
     pub invite: Option<String>,
     pub has_password: bool,
-    /// The role of the library's own making the account has, if one.
+    /// The highest role of the library's own making the account holds,
+    /// if any: the one that decides (kept for older apps).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_role: Option<u32>,
+    /// Every role of the library's own the account holds, highest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_roles: Vec<u32>,
+}
+
+/// The roles an account holds, set anew.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SetRolesBody {
+    pub roles: Vec<u32>,
+}
+
+/// Every role, in its new order, highest first.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct RoleOrderBody {
+    pub order: Vec<u32>,
 }
 
 /// Keeping someone out: a kick (meant to be short) or a ban. Both end the

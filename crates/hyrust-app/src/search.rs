@@ -601,6 +601,16 @@ impl SearchPage {
                 Msg::Hits { prefix, hits } if prefix == self.asked => self.hits = hits.into_iter().filter(|h| !crate::stream::hidden_tag(&h.0)).collect(),
                 Msg::Acted { act, ids, result } => match result {
                     Ok(()) => {
+                        let n = ids.len();
+                        let did = match act {
+                            Act::Archive => "archived",
+                            Act::Inbox => "sent to the inbox",
+                            Act::Trash => "sent to the trash",
+                            Act::Restore => "undeleted",
+                            Act::Purge => "deleted permanently",
+                            Act::Discard => "removed",
+                        };
+                        self.notice = Some(format!("{} file{} {did}", commas(n as u64), if n == 1 { "" } else { "s" }));
                         // the files shown are put right here: asking again
                         // would lose the place in the grid
                         let ids: HashSet<u32> = ids.into_iter().collect();
@@ -686,8 +696,19 @@ impl SearchPage {
         if ids.is_empty() {
             return;
         }
-        self.notice = None;
-        let (client, tx, ctx) = (self.client.clone(), self.tx.clone(), ctx.clone());
+        // said while it runs, so a press is never met with nothing; and
+        // given up after a minute, said too, rather than waiting unseen
+        let n = ids.len();
+        let doing = match act {
+            Act::Archive => "archiving",
+            Act::Inbox => "sending to the inbox",
+            Act::Trash => "sending to the trash",
+            Act::Restore => "undeleting",
+            Act::Purge => "deleting permanently",
+            Act::Discard => "removing",
+        };
+        self.notice = Some(format!("{doing} {} file{}\u{2026}", commas(n as u64), if n == 1 { "" } else { "s" }));
+        let (client, tx, ctx) = (self.client.within(std::time::Duration::from_secs(60)), self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let done = match act {
                 Act::Archive => client.archive(&ids).map(|_| ()),

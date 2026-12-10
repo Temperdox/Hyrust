@@ -12,9 +12,23 @@
 //! (whose content rules apply, kept in the key's record where a role used
 //! to be) and tags of its own to hide (kept here).
 //!
-//! Kept as settings, as JSON: `custom_roles` (the roles), `account_roles`
-//! (account id to role id), `key_hides` (a key's first 16 hex characters
-//! to its hidden tags).
+//! Roles are ranked, as on Discord: the list's order is the ranking, the
+//! first the highest. An account may hold several; the highest it holds
+//! decides what it may do, what it sees, its pages and its colour, and
+//! its stored role is that role's rank. A role never stands above one of
+//! a higher rank (a role at a user's rank below every moderator's, and
+//! those below every admin's); within a rank they go in any order.
+//!
+//! The owner stands above every role, always: claiming the library makes
+//! the account the owner, which nothing in the apps takes away or passes
+//! on (only the command line on the server's own machine can, to recover
+//! a lost account). Roles the owner wears are labels: their names and the
+//! highest one's colour show, and nothing else changes.
+//!
+//! Kept as settings, as JSON: `custom_roles` (the roles, in their order),
+//! `account_roles` (account id to the ids of its roles; before roles were
+//! ranked, to one id), `key_hides` (a key's first 16 hex characters to its
+//! hidden tags).
 
 use std::collections::BTreeMap;
 
@@ -37,11 +51,44 @@ pub fn tidy_tags(tags: &[String]) -> Vec<String> {
     out
 }
 
+/// An account's roles as kept: one id from before roles were ranked, or
+/// a list.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Held {
+    One(u32),
+    Many(Vec<u32>),
+}
+
+impl Held {
+    fn ids(self) -> Vec<u32> {
+        match self {
+            Held::One(id) => vec![id],
+            Held::Many(ids) => ids,
+        }
+    }
+}
+
+/// The rule of the ranking: higher ranks first, the order kept within a
+/// rank.
+fn ranked(roles: &mut [CustomRole]) {
+    roles.sort_by_key(|r| std::cmp::Reverse(r.base.rank()));
+}
+
 fn tidy_sees(s: &Sees) -> Sees {
     Sees { level: s.level, hide: tidy_tags(&s.hide) }
 }
 
 impl Library {
+    /// The level the server's log is written at, as last chosen.
+    pub fn server_log_level(&self) -> Result<Option<String>> {
+        self.json_setting("server_log_level")
+    }
+
+    pub fn set_server_log_level(&self, level: &str) -> Result<()> {
+        self.put_json_setting("server_log_level", &Some(level))
+    }
+
     fn json_setting<T: serde::de::DeserializeOwned + Default>(&self, key: &str) -> Result<T> {
         match self.store.read()?.setting(key)? {
             Some(json) => serde_json::from_str(&json).map_err(|e| LibraryError::Invalid(format!("the setting {key} is unreadable: {e}"))),
@@ -59,18 +106,79 @@ impl Library {
 
     // ------------------------------------------------------------- roles
 
+    /// The roles, highest first.
     pub fn custom_roles(&self) -> Result<Vec<CustomRole>> {
-        self.json_setting(ROLES)
+        let mut roles: Vec<CustomRole> = self.json_setting(ROLES)?;
+        ranked(&mut roles);
+        Ok(roles)
     }
 
-    fn assigned(&self) -> Result<BTreeMap<u32, u32>> {
-        self.json_setting(ASSIGNED)
+    /// Each account's roles, as kept (an old single id read as a list).
+    fn assigned(&self) -> Result<BTreeMap<u32, Vec<u32>>> {
+        let kept: BTreeMap<u32, Held> = self.json_setting(ASSIGNED)?;
+        Ok(kept.into_iter().map(|(u, h)| (u, h.ids())).filter(|(_, ids)| !ids.is_empty()).collect())
     }
 
-    /// The role of the library's own making an account has, if one.
+    /// The roles an account holds, highest first.
+    pub fn custom_roles_of(&self, user_id: u32) -> Result<Vec<CustomRole>> {
+        let held = self.assigned()?.remove(&user_id).unwrap_or_default();
+        Ok(self.custom_roles()?.into_iter().filter(|r| held.contains(&r.id)).collect())
+    }
+
+    /// The highest role an account holds: the one that decides.
     pub fn custom_role_of(&self, user_id: u32) -> Result<Option<CustomRole>> {
-        let Some(role) = self.assigned()?.get(&user_id).copied() else { return Ok(None) };
-        Ok(self.custom_roles()?.into_iter().find(|r| r.id == role))
+        Ok(self.custom_roles_of(user_id)?.into_iter().next())
+    }
+
+    /// The accounts (not the owner, not another service's) whose stored
+    /// rank is not their highest role's, set right: after a role changed
+    /// rank or was removed. Written by the caller, in its own write.
+    fn unsettled(&self, roles: &[CustomRole], assigned: &BTreeMap<u32, Vec<u32>>) -> Result<Vec<(u32, UserRecord)>> {
+        let r = self.store.read()?;
+        let mut out = Vec::new();
+        for (id, held) in assigned {
+            let Some(top) = roles.iter().find(|x| held.contains(&x.id)) else { continue };
+            if let Some(u) = r.user(*id)?
+                && u.role != Role::Owner
+                && u.role != top.base
+                && matches!(u.source, UserSource::Local)
+            {
+                out.push((*id, UserRecord { role: top.base, ..u }));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Put the roles in a new order (every role, highest first). A role
+    /// never goes above one of a higher rank; an admin moves only the
+    /// roles below the admins' (the owner moves any).
+    pub fn reorder_custom_roles(&self, actor: &Actor, order: &[u32]) -> Result<Vec<CustomRole>> {
+        if !actor.role.at_least(Role::Admin) {
+            return Err(LibraryError::Forbidden("only admins and the owner put roles in order".into()));
+        }
+        let roles = self.custom_roles()?;
+        let mut sorted_ids = order.to_vec();
+        sorted_ids.sort_unstable();
+        let mut known: Vec<u32> = roles.iter().map(|r| r.id).collect();
+        known.sort_unstable();
+        if sorted_ids != known {
+            return Err(LibraryError::Invalid("the order names every role once".into()));
+        }
+        let new: Vec<CustomRole> = order.iter().filter_map(|id| roles.iter().find(|r| r.id == *id).cloned()).collect();
+        if let Some(w) = new.windows(2).find(|w| w[0].base.rank() < w[1].base.rank()) {
+            return Err(LibraryError::Invalid(format!("{} stands at a {}'s rank and cannot go above {}, at a {}'s", w[0].name, w[0].base.name(), w[1].name, w[1].base.name())));
+        }
+        if actor.role != Role::Owner && new.iter().zip(&roles).any(|(a, b)| (a.base == Role::Admin || b.base == Role::Admin) && a.id != b.id) {
+            return Err(LibraryError::Forbidden("only the owner moves a role at an admin's rank".into()));
+        }
+        let json = serde_json::to_string(&new).map_err(|e| LibraryError::Invalid(e.to_string()))?;
+        let mut w = self.store.write()?;
+        w.put_setting(ROLES, &json)?;
+        crate::reports::log(&mut w, actor, "accounts", "put the roles in a new order".into(), None)?;
+        w.commit()?;
+        self.emit(Change::AccountsChanged);
+        self.emit(Change::ContentRulesChanged);
+        Ok(new)
     }
 
     /// Make a role (id 0) or change one. Admins and the owner; a role at
@@ -121,23 +229,20 @@ impl Library {
             pages,
             sees: role.sees.as_ref().map(tidy_sees),
         };
-        match roles.iter_mut().find(|r| r.id == saved.id) {
-            Some(r) => *r = saved.clone(),
+        // a new role, or one moved to another rank, goes to the foot of
+        // its rank's roles
+        match roles.iter().position(|r| r.id == saved.id) {
+            Some(at) if roles[at].base == saved.base => roles[at] = saved.clone(),
+            Some(at) => {
+                roles.remove(at);
+                roles.push(saved.clone());
+            }
             None => roles.push(saved.clone()),
         }
-        let moved: Vec<u32> = if was.as_ref().is_some_and(|w| w.base != saved.base) { self.assigned()?.into_iter().filter(|(_, r)| *r == saved.id).map(|(u, _)| u).collect() } else { Vec::new() };
+        ranked(&mut roles);
         let json = serde_json::to_string(&roles).map_err(|e| LibraryError::Invalid(e.to_string()))?;
-        let mut movers = Vec::new();
-        {
-            let r = self.store.read()?;
-            for id in moved {
-                if let Some(u) = r.user(id)?
-                    && u.role != Role::Owner
-                {
-                    movers.push((id, UserRecord { role: saved.base, ..u }));
-                }
-            }
-        }
+        // who holds it as their highest now stands at its rank
+        let movers = self.unsettled(&roles, &self.assigned()?)?;
         let mut w = self.store.write()?;
         w.put_setting(ROLES, &json)?;
         for (id, u) in &movers {
@@ -164,12 +269,21 @@ impl Library {
         }
         let gone = roles.remove(at);
         let mut assigned = self.assigned()?;
-        assigned.retain(|_, r| *r != id);
+        for held in assigned.values_mut() {
+            held.retain(|r| *r != id);
+        }
+        assigned.retain(|_, held| !held.is_empty());
+        // those with other roles stand at their highest's rank; those with
+        // none keep the rank they had
+        let movers = self.unsettled(&roles, &assigned)?;
         let roles_json = serde_json::to_string(&roles).map_err(|e| LibraryError::Invalid(e.to_string()))?;
         let assigned_json = serde_json::to_string(&assigned).map_err(|e| LibraryError::Invalid(e.to_string()))?;
         let mut w = self.store.write()?;
         w.put_setting(ROLES, &roles_json)?;
         w.put_setting(ASSIGNED, &assigned_json)?;
+        for (uid, u) in &movers {
+            w.put_user(*uid, u)?;
+        }
         crate::reports::log(&mut w, actor, "accounts", format!("removed the role {}", gone.name), None)?;
         w.commit()?;
         self.emit(Change::AccountsChanged);
@@ -177,47 +291,57 @@ impl Library {
         Ok(true)
     }
 
-    /// Give an account a role made here, or take it away (`None`: the
-    /// account keeps the role's rank as its built-in role). Who may is who
-    /// may give the role's rank (`set_user_role`).
+    /// Give an account a role made here, or take its roles away
+    /// (`None`): the one-role form, kept for older apps.
     pub fn set_custom_role(&self, actor: &Actor, user_id: u32, role: Option<u32>) -> Result<UserInfo> {
+        self.set_custom_roles(actor, user_id, &role.into_iter().collect::<Vec<_>>())
+    }
+
+    /// The roles an account holds, set anew. Its rank becomes its highest
+    /// role's (with none, it keeps the rank it has). Who may is who may
+    /// give that rank (`set_user_role`): an admin gives and takes the
+    /// roles below the admins', the owner any.
+    ///
+    /// The owner wears roles as labels: their names and colour show, and
+    /// nothing else changes. They stay the owner, with every permission
+    /// and every page, seeing everything (`session_for` never applies a
+    /// role to the owner). Only the owner puts one on themselves.
+    pub fn set_custom_roles(&self, actor: &Actor, user_id: u32, ids: &[u32]) -> Result<UserInfo> {
         let target = self.store.read()?.user(user_id)?.ok_or_else(|| LibraryError::Invalid(format!("no account {user_id}")))?;
-        let info = match role {
-            // The owner may wear a role, as on Discord: its name and colour
-            // show on their account, and nothing else changes. They stay
-            // the owner, with every permission and every page, seeing
-            // everything (`session_for` never applies a role to the owner).
-            // Only the owner puts one on themselves.
-            _ if target.role == Role::Owner => {
-                if actor.role != Role::Owner || actor.user_id != Some(user_id) {
-                    return Err(LibraryError::Forbidden("only the owner gives themselves a role".into()));
-                }
-                if let Some(id) = role
-                    && !self.custom_roles()?.iter().any(|r| r.id == id)
-                {
-                    return Err(LibraryError::Invalid(format!("no role {id}")));
-                }
-                crate::accounts::user_info(user_id, &target)
+        let roles = self.custom_roles()?;
+        if let Some(id) = ids.iter().find(|id| !roles.iter().any(|r| r.id == **id)) {
+            return Err(LibraryError::Invalid(format!("no role {id}")));
+        }
+        // kept highest first
+        let held: Vec<u32> = roles.iter().map(|r| r.id).filter(|id| ids.contains(id)).collect();
+        let mut info = if target.role == Role::Owner {
+            if actor.role != Role::Owner || actor.user_id != Some(user_id) {
+                return Err(LibraryError::Forbidden("only the owner gives themselves a role".into()));
             }
-            Some(id) => {
-                let r = self.custom_roles()?.into_iter().find(|r| r.id == id).ok_or_else(|| LibraryError::Invalid(format!("no role {id}")))?;
-                // (this also clears a role the account had)
-                self.set_user_role(actor, user_id, r.base)?
+            crate::accounts::user_info(user_id, &target)
+        } else {
+            let had = self.assigned()?.remove(&user_id).unwrap_or_default();
+            // an admin never takes away a role at an admin's rank either
+            if actor.role != Role::Owner
+                && roles.iter().any(|r| r.base == Role::Admin && had.contains(&r.id) != held.contains(&r.id))
+            {
+                return Err(LibraryError::Forbidden("only the owner gives or takes a role at an admin's rank".into()));
             }
-            None => {
-                let u = self.store.read()?.user(user_id)?.ok_or_else(|| LibraryError::Invalid(format!("no account {user_id}")))?;
-                self.set_user_role(actor, user_id, u.role)?
-            }
+            let rank = held.first().and_then(|top| roles.iter().find(|r| r.id == *top)).map_or(target.role, |r| r.base);
+            self.change_rank(actor, user_id, rank)?
         };
         let mut assigned = self.assigned()?;
-        match role {
-            Some(id) => assigned.insert(user_id, id),
-            None => assigned.remove(&user_id),
-        };
+        if held.is_empty() {
+            assigned.remove(&user_id);
+        } else {
+            assigned.insert(user_id, held.clone());
+        }
         self.put_json_setting(ASSIGNED, &assigned)?;
         self.emit(Change::AccountsChanged);
         self.emit(Change::ContentRulesChanged);
-        Ok(UserInfo { custom_role: role, ..info })
+        info.custom_role = held.first().copied();
+        info.custom_roles = held;
+        Ok(info)
     }
 
     /// An account's built-in role was set: it no longer has a role made
@@ -230,10 +354,10 @@ impl Library {
         Ok(())
     }
 
-    /// The accounts' roles made here, for listing them.
-    pub(crate) fn custom_role_ids(&self) -> Result<BTreeMap<u32, u32>> {
-        let known: Vec<u32> = self.custom_roles()?.iter().map(|r| r.id).collect();
-        Ok(self.assigned()?.into_iter().filter(|(_, r)| known.contains(r)).collect())
+    /// The accounts' roles made here, highest first, for listing them.
+    pub(crate) fn custom_role_ids(&self) -> Result<BTreeMap<u32, Vec<u32>>> {
+        let order: Vec<u32> = self.custom_roles()?.iter().map(|r| r.id).collect();
+        Ok(self.assigned()?.into_iter().map(|(u, held)| (u, order.iter().copied().filter(|id| held.contains(id)).collect::<Vec<_>>())).filter(|(_, held)| !held.is_empty()).collect())
     }
 
     /// An account as a caller: its role, what it may do, and what its
@@ -351,6 +475,71 @@ mod tests {
         assert!(lib.delete_custom_role(&owner, tagger.id).unwrap());
         let after = lib.user_info(ann.id).unwrap().unwrap();
         assert_eq!((after.role, after.custom_role), (Role::Moderator, None));
+    }
+
+    /// Roles are ranked: the highest an account holds decides, and a
+    /// role never stands above one of a higher rank.
+    #[test]
+    fn the_highest_role_held_decides_and_the_ranking_holds() {
+        let (_d, lib, owner) = lib();
+        let viewer = lib.save_custom_role(&owner, CustomRole { permissions: vec![Permission::SearchForAndFetchFiles], ..role("viewer", Role::User) }).unwrap();
+        let tagger = lib.save_custom_role(&owner, role("tagger", Role::User)).unwrap();
+        let curator = lib.save_custom_role(&owner, CustomRole { permissions: Permission::ALL.to_vec(), ..role("curator", Role::Admin) }).unwrap();
+        let mods = lib.save_custom_role(&owner, role("mods", Role::Moderator)).unwrap();
+        // made in any order, they stand by rank, in the order made within one
+        let names = |lib: &Library| lib.custom_roles().unwrap().iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&lib), ["curator", "mods", "viewer", "tagger"]);
+
+        // two roles: the higher one (tagger, once moved up) decides
+        let ann = lib.create_user(&owner, "ann", "demo-password-1", Role::User).unwrap();
+        let info = lib.set_custom_roles(&owner, ann.id, &[viewer.id, tagger.id]).unwrap();
+        assert_eq!((info.custom_role, info.custom_roles.clone()), (Some(viewer.id), vec![viewer.id, tagger.id]));
+        let session = |lib: &Library| {
+            let rec = lib.store.read().unwrap().user(ann.id).unwrap().unwrap();
+            lib.session_for(ann.id, &rec).unwrap()
+        };
+        assert_eq!(session(&lib).permissions, vec![Permission::SearchForAndFetchFiles]);
+        lib.reorder_custom_roles(&owner, &[curator.id, mods.id, tagger.id, viewer.id]).unwrap();
+        assert_eq!(session(&lib).permissions, vec![Permission::EditFileTags, Permission::SearchForAndFetchFiles]);
+        assert_eq!(lib.user_info(ann.id).unwrap().unwrap().custom_roles, vec![tagger.id, viewer.id]);
+
+        // a user's role never above a moderator's, nor every role named once
+        assert!(lib.reorder_custom_roles(&owner, &[curator.id, tagger.id, mods.id, viewer.id]).is_err());
+        assert!(lib.reorder_custom_roles(&owner, &[curator.id, mods.id, tagger.id]).is_err());
+
+        // a higher role held lifts the rank; taking it off leaves the next one's
+        lib.set_custom_roles(&owner, ann.id, &[tagger.id, mods.id]).unwrap();
+        assert_eq!(lib.user_info(ann.id).unwrap().unwrap().role, Role::Moderator);
+        lib.set_custom_roles(&owner, ann.id, &[tagger.id]).unwrap();
+        assert_eq!(lib.user_info(ann.id).unwrap().unwrap().role, Role::User);
+
+        // an admin: no admin's role to give, take or move
+        let bob = lib.create_user(&owner, "bob", "demo-password-1", Role::Admin).unwrap();
+        let admin = Actor { role: Role::Admin, name: "bob".into(), user_id: Some(bob.id) };
+        assert!(lib.set_custom_roles(&admin, ann.id, &[curator.id]).is_err());
+        assert!(lib.reorder_custom_roles(&admin, &[mods.id, curator.id, tagger.id, viewer.id]).is_err());
+        lib.reorder_custom_roles(&admin, &[curator.id, mods.id, viewer.id, tagger.id]).unwrap();
+        lib.set_custom_roles(&admin, ann.id, &[tagger.id, viewer.id]).unwrap();
+
+        // a role moved to another rank goes to the foot of it, and its holders with it
+        lib.save_custom_role(&owner, CustomRole { base: Role::Moderator, ..viewer.clone() }).unwrap();
+        assert_eq!(names(&lib), ["curator", "mods", "viewer", "tagger"]);
+        assert_eq!(lib.user_info(ann.id).unwrap().unwrap().role, Role::Moderator);
+        // removed: the next one decides
+        lib.delete_custom_role(&owner, viewer.id).unwrap();
+        let after = lib.user_info(ann.id).unwrap().unwrap();
+        assert_eq!((after.role, after.custom_roles), (Role::User, vec![tagger.id]));
+    }
+
+    /// Before roles were ranked an account held one role, kept as one id.
+    #[test]
+    fn a_role_kept_the_old_way_is_read() {
+        let (_d, lib, owner) = lib();
+        let tagger = lib.save_custom_role(&owner, role("tagger", Role::User)).unwrap();
+        let ann = lib.create_user(&owner, "ann", "demo-password-1", Role::User).unwrap();
+        lib.put_json_setting(ASSIGNED, &BTreeMap::from([(ann.id, tagger.id)])).unwrap();
+        assert_eq!(lib.user_info(ann.id).unwrap().unwrap().custom_roles, vec![tagger.id]);
+        assert_eq!(lib.custom_role_of(ann.id).unwrap().map(|r| r.id), Some(tagger.id));
     }
 
     /// The owner wears a role as a label: it shows, and takes nothing away.

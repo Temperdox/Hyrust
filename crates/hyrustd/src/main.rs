@@ -9,6 +9,8 @@ use clap::Parser;
 use hyrust_api::{ApiConfig, AppState};
 use hyrust_library::Library;
 
+mod logging;
+
 #[derive(Parser)]
 #[command(name = "hyrustd", version = hyrust_core::VERSION, about = "Hyrust headless server")]
 struct Args {
@@ -349,13 +351,7 @@ impl DaemonConfig {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,tower_http=info".into()),
-        )
-        .init();
+    let logger = logging::start();
     let args = Args::parse();
     if args.no_auth && !args.bind.ip().is_loopback() {
         bail!("--no-auth is only allowed when binding to a loopback address");
@@ -429,6 +425,8 @@ async fn main() -> Result<()> {
         _ => {}
     }
     let library = Arc::new(library);
+    logger.restore(library.server_log_level().unwrap_or_default());
+    hyrust_api::server_log::install(logger);
     let net = DaemonConfig::load(&args.root)?.network;
     tracing::info!(
         user_agent = %net.user_agent,

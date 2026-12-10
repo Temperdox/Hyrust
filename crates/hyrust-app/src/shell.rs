@@ -1690,6 +1690,7 @@ impl Shell {
                 kit::labelled_field(ui, "Library folder", Field::new(&mut host.library).enabled(!host.starting));
                 let mut changed = kit::checkbox(ui, &mut self.config.host.others, "Let other devices connect (with a key or an account)").changed();
                 changed |= kit::checkbox(ui, &mut self.config.host.on_start, "Start it when the app opens").changed();
+                changed |= crate::startup::controls(ui, &mut self.config.host.on_start, &self.data);
                 if changed && let Err(e) = self.config.save(&self.data) {
                     eprintln!("{e:#}");
                 }
@@ -1823,7 +1824,7 @@ impl Shell {
             RailItem { icon: &icon::BAR_CHART, hint: "statistics", active: tab.kind == "stats", badge: None },
             RailItem { icon: &icon::ROUND_KEY, hint: "agents & access keys", active: tab.kind == "keys", badge: None },
             RailItem { icon: &icon::USERS, hint: "accounts: who signs in, sign-up, invites, kicks and bans", active: tab.kind == "accounts", badge: None },
-            RailItem { icon: &icon::AUDIT, hint: "audit log: what was done, by whom, with undo", active: tab.kind == "audit", badge: None },
+            RailItem { icon: &icon::AUDIT, hint: "logs: what was done, by whom, with undo; and the server's own log", active: tab.kind == "audit", badge: None },
             RailItem { icon: &icon::COG, hint: "settings: network routes, limits, cookies, tag rules", active: tab.kind == "settings", badge: None },
             RailItem { icon: &icon::REFRESH, hint: "refresh statistics", active: false, badge: None },
         ];
@@ -2908,7 +2909,7 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
                 }
                 // `<NotificationBell />`, before the counts
                 if let Some((unread, open)) = bars.bell {
-                    let bell = crate::notices::bell(ui, unread, open);
+                    let bell = crate::notices::bell(ui, unread, open, title_h);
                     pressed.bell = Some((bell.rect, bell.clicked()));
                 }
             });

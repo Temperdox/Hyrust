@@ -143,6 +143,25 @@ fn colour_dot(ui: &mut Ui, colour: Option<egui::Color32>, t: &Tokens) {
     ui.painter().circle_filled(rect.center(), 6.0, colour.unwrap_or(t.muted));
 }
 
+/// A role held, as a pill of its colour; with a cross when it may be
+/// taken off. Gives whether it was pressed to take it off.
+fn role_pill(ui: &mut Ui, r: &CustomRole, removable: bool, t: &Tokens) -> bool {
+    let colour = role_colour(r).unwrap_or(t.muted);
+    let words = if removable { format!("{}  \u{d7}", r.name) } else { r.name.clone() };
+    let g = text::line(ui.ctx(), &words, 11.5, SEMIBOLD, colour, 1.3);
+    let size = vec2(g.size().x + 16.0, g.size().y + 6.0);
+    let (rect, response) = ui.allocate_exact_size(size, if removable { Sense::click() } else { Sense::hover() });
+    let fill = colour.gamma_multiply(if response.hovered() { 0.28 } else { 0.16 });
+    ui.painter().rect(rect, corner(999.0), fill, Stroke::new(1.0, colour.gamma_multiply(0.55)), egui::StrokeKind::Inside);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, colour);
+    if removable {
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        kit::tooltip(ui, &response, &format!("take {} off", r.name));
+        return response.clicked();
+    }
+    false
+}
+
 /// The ranks a role of the library's own making may stand at.
 const BASES: [(Role, &str); 3] = [(Role::User, "a user's"), (Role::Moderator, "a moderator's"), (Role::Admin, "an admin's")];
 /// What such a role may see: as its rank does, or a level of its own.
@@ -230,7 +249,6 @@ struct BlockForm {
 #[derive(Clone, Copy, PartialEq)]
 enum Confirm {
     Remove,
-    Owner,
 }
 
 pub struct AccountsPage {
@@ -731,19 +749,24 @@ impl AccountsPage {
                     }
                 });
             });
-            note(ui, "The built-in roles are user, moderator, admin and owner. A role made here stands at one of their ranks (which says whom it may manage) and says for itself what it may do, which booru pages it may open and what it may see. Give it to an account in the account's row.", t);
+            note(ui, "Roles are ranked, highest first: an account may hold several, and the highest one it holds decides what it may do, which booru pages it may open, what it sees and its colour. Each stands at a built-in rank (user, moderator or admin), which says whom it may manage, and never goes above a role of a higher rank. The owner stands above them all. Give roles in the account's row.", t);
             if info.roles.is_empty() && self.role_form.is_none() {
                 kit::say(ui, "no roles of your own yet", 12.5, REGULAR, t.muted);
             }
-            for r in &info.roles {
+            let order: Vec<u32> = info.roles.iter().map(|x| x.id).collect();
+            for (at, r) in info.roles.iter().enumerate() {
                 if self.role_form.as_ref().is_some_and(|f| f.id == r.id) {
                     continue;
                 }
                 let may = info.may_edit && (owner || r.base != Role::Admin);
-                let holders = l.users.iter().filter(|u| u.custom_role == Some(r.id)).count();
+                let holders = l.users.iter().filter(|u| u.custom_roles.contains(&r.id) || u.custom_role == Some(r.id)).count();
+                // moved within its rank only: the server holds to it too
+                let up = at > 0 && info.roles[at - 1].base == r.base;
+                let down = info.roles.get(at + 1).is_some_and(|n| n.base == r.base);
                 row_box(ui, t, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
+                        kit::say(ui, &format!("{}", at + 1), 12.0, SEMIBOLD, t.muted);
                         colour_dot(ui, role_colour(r), t);
                         kit::say(ui, &r.name, 13.0, BOLD, role_colour(r).unwrap_or(t.text));
                         let rank = BASES.iter().find(|b| b.0 == r.base).map_or("a user's", |b| b.1);
@@ -768,6 +791,14 @@ impl AccountsPage {
                                 }
                                 if ui.add(Button::new("change").small()).clicked() {
                                     self.role_form = Some(RoleForm::of(r));
+                                }
+                                for (word, go, to) in [("move down", down, at + 1), ("move up", up, at.wrapping_sub(1))] {
+                                    if go && ui.add(Button::new(word).small().enabled(!self.busy)).clicked() {
+                                        let mut new = order.clone();
+                                        new.swap(at, to);
+                                        let said = format!("moved {} {}", r.name, if to < at { "up" } else { "down" });
+                                        self.act(&ctx, said, move |c| c.order_roles(&new).map(|_| ()));
+                                    }
                                 }
                             }
                         });
@@ -1025,8 +1056,10 @@ impl AccountsPage {
         let roles = assignable(my_role, u.role);
         // roles made here that stand at a rank this one may give
         let own: Vec<&CustomRole> = custom.iter().filter(|r| may_give && roles.contains(&r.base)).collect();
-        // the colour of the role of the library's own it holds
-        let held = u.custom_role.and_then(|c| custom.iter().find(|r| r.id == c));
+        // the roles of the library's own it holds, highest first; the
+        // highest decides, and gives its colour
+        let holding: Vec<&CustomRole> = custom.iter().filter(|r| u.custom_roles.contains(&r.id) || u.custom_role == Some(r.id)).collect();
+        let held = holding.first().copied();
         let source = serde_json::to_value(&u.source).unwrap_or_default();
         let local = source.as_str() == Some("local");
         let manage = !roles.is_empty();
@@ -1046,6 +1079,17 @@ impl AccountsPage {
                 if mine {
                     chip(ui, "you", Chip::Plain, false, t);
                 }
+                // the owner takes their own labels off; others, whoever gives the role
+                let owner_self = mine && u.role == Role::Owner;
+                let ids: Vec<u32> = holding.iter().map(|r| r.id).collect();
+                for r in &holding {
+                    let removable = local && (owner_self || own.iter().any(|o| o.id == r.id));
+                    if role_pill(ui, r, removable, t) {
+                        let rest: Vec<u32> = ids.iter().copied().filter(|x| *x != r.id).collect();
+                        let said = format!("took {} off {}", r.name, if owner_self { "you".to_string() } else { name.clone() });
+                        self.act(&ctx, said, move |c| c.set_roles(id, &rest).map(|_| ()));
+                    }
+                }
                 let invite = u.invite.as_ref().map_or(String::new(), |i| format!(" \u{b7} invite {i}"));
                 kit::say(ui, &format!("{} \u{b7} last sign-in {}{invite}", source_label(&source), when(u.last_login_ms)), 12.0, REGULAR, t.muted);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1060,40 +1104,42 @@ impl AccountsPage {
                     if disabled {
                         chip(ui, "disabled", Chip::Muted, false, t);
                     }
+                    // a role to add: those this one may give, not held yet
+                    let addable: Vec<&CustomRole> = if owner_self { custom.iter().collect() } else if manage && local { own.clone() } else { Vec::new() };
+                    let addable: Vec<&CustomRole> = addable.into_iter().filter(|r| !ids.contains(&r.id)).collect();
+                    if !addable.is_empty() {
+                        let names: Vec<&str> = std::iter::once("add a role").chain(addable.iter().map(|r| r.name.as_str())).collect();
+                        let mut chosen = 0;
+                        if kit::select(ui, &format!("accounts-add-role-{id}"), &mut chosen, &names, 150.0)
+                            && let Some(r) = chosen.checked_sub(1).and_then(|at| addable.get(at))
+                        {
+                            let mut with = ids.clone();
+                            with.push(r.id);
+                            let said = if owner_self { format!("you wear {} (still the owner)", r.name) } else { format!("{name} has the role {}", r.name) };
+                            self.act(&ctx, said, move |c| c.set_roles(id, &with).map(|_| ()));
+                        }
+                    }
                     if manage && local {
-                        // the built-in roles, then the library's own
-                        let mut names: Vec<&str> = roles.iter().map(|r| r.name()).chain(own.iter().map(|r| r.name.as_str())).collect();
-                        let has = u.custom_role.and_then(|c| own.iter().position(|r| r.id == c)).map(|at| roles.len() + at);
-                        let mut chosen = has.or_else(|| roles.iter().position(|r| *r == u.role)).unwrap_or_else(|| {
+                        // the built-in rank; with roles held, the highest one's
+                        let names: Vec<&str> = roles.iter().map(|r| r.name()).collect();
+                        let mut names = names;
+                        let mut chosen = roles.iter().position(|r| *r == u.role).unwrap_or_else(|| {
                             names.push(u.role.name());
                             names.len() - 1
                         });
-                        if kit::select(ui, &format!("accounts-role-{id}"), &mut chosen, &names, 160.0) {
-                            if chosen < roles.len() {
-                                let role = roles[chosen];
-                                self.act(&ctx, format!("{name} is now {}", role.name()), move |c| c.update_user(id, &serde_json::json!({ "role": role })));
-                            } else if let Some(r) = own.get(chosen - roles.len()) {
-                                let (rid, rname) = (r.id, r.name.clone());
-                                self.act(&ctx, format!("{name} is now {rname}"), move |c| c.set_custom_role(id, Some(rid)).map(|_| ()));
-                            }
+                        let picked = kit::select(ui, &format!("accounts-role-{id}"), &mut chosen, &names, 140.0);
+                        if picked && chosen < roles.len() {
+                            let role = roles[chosen];
+                            let said = if holding.is_empty() { format!("{name} is now {}", role.name()) } else { format!("{name} is now {} (their roles taken off)", role.name()) };
+                            self.act(&ctx, said, move |c| c.update_user(id, &serde_json::json!({ "role": role })));
                         }
                     } else {
                         let response = chip(ui, u.role.name(), if u.role == Role::Owner { Chip::Warn } else { Chip::Plain }, false, t);
                         if !local {
                             kit::tooltip(ui, &response, "this role comes from another service");
                         }
-                        // the owner wears a role of the library's own, as a label:
-                        // its name and colour show, and they stay the owner
-                        if mine && u.role == Role::Owner && !custom.is_empty() {
-                            let names: Vec<&str> = std::iter::once("no role").chain(custom.iter().map(|r| r.name.as_str())).collect();
-                            let mut chosen = held.and_then(|h| custom.iter().position(|r| r.id == h.id)).map_or(0, |at| at + 1);
-                            let picked = kit::select(ui, &format!("accounts-own-role-{id}"), &mut chosen, &names, 160.0);
-                            kit::tooltip(ui, &response, "You are the owner whatever role you wear: a role shows its name and colour on your account and takes nothing away.");
-                            if picked {
-                                let rid = chosen.checked_sub(1).and_then(|at| custom.get(at)).map(|r| r.id);
-                                let said = rid.and_then(|r| custom.iter().find(|c| c.id == r)).map_or("you wear no role now".to_string(), |r| format!("you wear the role {} (still the owner)", r.name));
-                                self.act(&ctx, said, move |c| c.set_custom_role(id, rid).map(|_| ()));
-                            }
+                        if u.role == Role::Owner {
+                            kit::tooltip(ui, &response, "The owner stands above every role, for good: roles worn show their names and colour and take nothing away.");
                         }
                     }
                 });
@@ -1147,19 +1193,6 @@ impl AccountsPage {
                     }
                 }
                 let asking = self.confirm.filter(|c| c.0 == id).map(|c| c.1);
-                if my_role == Some(Role::Owner) && is_active(u) {
-                    let sure = asking == Some(Confirm::Owner);
-                    let button = Button::new(if sure { "make owner (you become admin)" } else { "make owner" }).small();
-                    if ui.add(if sure { button.danger() } else { button }).clicked() {
-                        if sure {
-                            self.confirm = None;
-                            let name = name.clone();
-                            self.act(&ctx, format!("{name} is now the owner"), move |c| c.transfer_ownership(id));
-                        } else {
-                            self.confirm = Some((id, Confirm::Owner));
-                        }
-                    }
-                }
                 let sure = asking == Some(Confirm::Remove);
                 let button = Button::new(if sure { "remove for good" } else { "remove" }).small();
                 if ui.add(if sure { button.danger() } else { button }).clicked() {

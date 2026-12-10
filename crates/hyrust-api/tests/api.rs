@@ -3202,3 +3202,47 @@ async fn a_key_that_belongs_to_someone_acts_as_them() {
     let accounts: Vec<_> = keys.as_array().unwrap().iter().map(|k| k["account"].clone()).collect();
     assert!(accounts.contains(&json!("boss")) && accounts.contains(&json!("ann")), "{keys}");
 }
+
+/// The server's log: admins read and set errors to info; verbose and its
+/// lines are the owner's alone. A refused request is logged, with why.
+#[tokio::test]
+async fn the_verbose_log_is_the_owners_alone() {
+    use serde_json::json;
+    use std::sync::Mutex;
+    struct Fake(Mutex<String>, Mutex<Vec<String>>);
+    impl hyrust_api::server_log::LogControl for Fake {
+        fn level(&self) -> String {
+            self.0.lock().unwrap().clone()
+        }
+        fn set_level(&self, level: &str) -> Result<(), String> {
+            *self.0.lock().unwrap() = level.into();
+            Ok(())
+        }
+        fn lines(&self) -> Vec<String> {
+            self.1.lock().unwrap().clone()
+        }
+    }
+    let lines = vec!["2026-12-09T23:12:52Z  INFO hyrustd: open".to_string(), "2026-12-09T23:12:53Z DEBUG hyrust_api::requests: GET /x 200".to_string()];
+    hyrust_api::server_log::install(std::sync::Arc::new(Fake(Mutex::new("info".into()), Mutex::new(lines))));
+    let fx = fixture(false);
+    let first = fx.key.clone();
+    call(&fx, "POST", "/api/v1/auth/claim-owner", Some(&first), Some(json!({"name": "boss", "password": "correct horse"}))).await;
+    call(&fx, "POST", "/api/v1/users", Some(&first), Some(json!({"name": "ann", "password": "correct horse", "role": "admin"}))).await;
+    let (_, session, _) = call(&fx, "POST", "/api/v1/auth/login", None, Some(json!({"name": "ann", "password": "correct horse"}))).await;
+    let ann = session["token"].as_str().unwrap().to_string();
+    // the admin: no verbose, and no verbose lines
+    assert_eq!(call(&fx, "PUT", "/api/v1/server/log/level", Some(&ann), Some(json!({"level": "verbose"}))).await.0, StatusCode::FORBIDDEN);
+    let (s, v, _) = call(&fx, "PUT", "/api/v1/server/log/level", Some(&ann), Some(json!({"level": "warnings"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v, _) = call(&fx, "GET", "/api/v1/server/log", Some(&ann), None).await;
+    assert_eq!((v["lines"].as_array().unwrap().len(), v["owner"].clone()), (1, json!(false)), "{v}");
+    // the owner: all of it
+    let (s, v, _) = call(&fx, "PUT", "/api/v1/server/log/level", Some(&first), Some(json!({"level": "verbose"}))).await;
+    assert_eq!((s, v["level"].clone(), v["lines"].as_array().unwrap().len()), (StatusCode::OK, json!("verbose"), 2), "{v}");
+    assert_eq!(fx.state.library.server_log_level().unwrap().as_deref(), Some("verbose"));
+    // while the owner has it at verbose, an admin is told info
+    assert_eq!(call(&fx, "GET", "/api/v1/server/log", Some(&ann), None).await.1["level"], json!("info"));
+    // a bot never reads it
+    let bot = fx.state.library.create_access_key("bot", &Permission::ALL, hyrust_core::Role::Admin).unwrap();
+    assert_eq!(call(&fx, "GET", "/api/v1/server/log", Some(&bot), None).await.0, StatusCode::FORBIDDEN);
+}

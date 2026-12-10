@@ -20,6 +20,7 @@ pub mod hydrus;
 pub mod metrics;
 pub mod presence;
 pub mod access;
+pub mod server_log;
 pub mod setup;
 pub mod social;
 pub mod tls;
@@ -141,11 +142,10 @@ impl From<LibraryError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = Json(ErrorResponse {
-            error: self.message,
-            status: self.status.as_u16(),
-        });
-        (self.status, body).into_response()
+        let mut res = (self.status, Json(ErrorResponse { error: self.message.clone(), status: self.status.as_u16() })).into_response();
+        // for the log of refused and failed requests
+        res.extensions_mut().insert(server_log::Refusal(self.message));
+        res
     }
 }
 
@@ -370,6 +370,9 @@ pub fn router(state: SharedState) -> Router {
         .merge(setup::router())
         .merge(backup::router())
         .merge(identity::router())
+        .merge(server_log::router())
+        // inside the sign-in check, so it knows who asked
+        .layer(middleware::from_fn(server_log::log_requests))
         .layer(middleware::from_fn_with_state(Arc::clone(&state), metrics::count_native))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),

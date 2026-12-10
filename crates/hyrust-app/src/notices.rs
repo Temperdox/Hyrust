@@ -787,21 +787,26 @@ pub fn rich(ctx: &Context, text: &str, size: f32, weight: f32, colour: Color32, 
 
 /// `.bell`: a round button with the bell and the unread count; a press
 /// opens the panel under it (and marks everything read).
-pub fn bell(ui: &mut Ui, unread: usize, open: bool) -> egui::Response {
+pub fn bell(ui: &mut Ui, unread: usize, open: bool, height: f32) -> egui::Response {
     let t = kit::tokens(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
+    // a card like the files and inbox counts beside it: their height, their
+    // corners and shadow; the count sits inside it, never over its edge
+    let words = (unread > 0).then(|| if unread > 99 { "99+".to_string() } else { unread.to_string() });
+    let g = words.as_ref().map(|w| text::line(ui.ctx(), w, 11.0, 800.0, Color32::WHITE, 1.0));
+    let badge_w = g.as_ref().map_or(0.0, |g| (g.size().x + 12.0).max(20.0) + 8.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(height + badge_w, height), Sense::click());
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || open, 0.12);
     let fill = tokens::mix(t.card_hover, hover, t.card);
-    ui.painter().circle(rect.center(), 19.0, fill, Stroke::new(1.0, t.line_strong));
-    icon::paint(ui.painter(), &icon::BELL, rect.center(), t.text);
-    if unread > 0 {
-        let words = if unread > 99 { "99+".to_string() } else { unread.to_string() };
-        let g = text::line(ui.ctx(), &words, 10.0, 800.0, Color32::WHITE, 1.0);
-        let w = (g.size().x + 10.0).max(18.0);
-        let badge = Rect::from_min_size(pos2(rect.right() + 5.0 - w, rect.top() - 5.0), vec2(w, g.size().y + 6.0));
-        ui.painter().rect(badge.expand(2.0), corner(999.0), t.canvas, Stroke::NONE, StrokeKind::Inside);
-        ui.painter().rect_filled(badge, corner(999.0), t.danger);
-        ui.painter().galley(badge.center() - g.size() / 2.0, g, Color32::WHITE);
+    let painter = ui.painter();
+    kit::paint::shadow(painter, rect, 12.0, t.shadow[1]);
+    kit::paint::shadow(painter, rect, 12.0, t.shadow[0]);
+    painter.rect(rect, corner(12.0), fill, Stroke::new(1.0, if open { t.line_strong } else { t.line }), StrokeKind::Inside);
+    icon::paint(painter, &icon::BELL, pos2(rect.left() + height / 2.0, rect.center().y), t.text);
+    if let Some(g) = g {
+        let w = badge_w - 8.0;
+        let badge = Rect::from_center_size(pos2(rect.right() - 8.0 - w / 2.0, rect.center().y), vec2(w, g.size().y + 6.0));
+        painter.rect_filled(badge, corner(999.0), t.danger);
+        painter.galley(badge.center() - g.size() / 2.0, g, Color32::WHITE);
     }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if !open {

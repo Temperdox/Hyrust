@@ -311,6 +311,7 @@ impl ServerPage {
             ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
             head(ui, t, "When the app opens and closes", None);
             *changed |= kit::checkbox(ui, &mut host.on_start, "Start the server when the app opens").changed();
+            *changed |= crate::startup::controls(ui, &mut host.on_start, f.data);
             if crate::tray::HAS_TRAY {
                 *changed |= kit::checkbox(ui, &mut host.stop_on_close, "Stop the server when the window closes").changed();
                 note(

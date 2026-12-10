@@ -48,6 +48,8 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/roles", get(roles_list).post(roles_save))
         .route("/roles/{id}", axum::routing::delete(roles_delete))
         .route("/users/{id}/custom-role", axum::routing::put(users_custom_role))
+        .route("/users/{id}/roles", axum::routing::put(users_roles))
+        .route("/roles/order", axum::routing::put(roles_order))
         .route("/invites/{code}", axum::routing::delete(invites_revoke))
         .route("/blocks", get(blocks_list).post(blocks_create))
         .route("/blocks/{id}", axum::routing::delete(blocks_lift))
@@ -445,6 +447,31 @@ async fn users_custom_role(
     Ok(Json(blocking(move || lib.set_custom_role(&a, id, body.role)).await?))
 }
 
+/// `PUT /users/{id}/roles`: the roles an account holds, set anew.
+async fn users_roles(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<u32>,
+    Json(body): Json<hyrust_api_types::SetRolesBody>,
+) -> ApiResult<Json<UserInfo>> {
+    need(&caller, Role::Admin)?;
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.set_custom_roles(&a, id, &body.roles)).await?))
+}
+
+/// `PUT /roles/order`: every role in a new order, highest first.
+async fn roles_order(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<hyrust_api_types::RoleOrderBody>,
+) -> ApiResult<Json<Vec<hyrust_api_types::CustomRole>>> {
+    need(&caller, Role::Admin)?;
+    let a = actor(&caller);
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.reorder_custom_roles(&a, &body.order)).await?))
+}
+
 async fn claim_owner(
     State(state): State<SharedState>,
     Extension(caller): Extension<Caller>,
@@ -553,10 +580,12 @@ async fn users_reject(State(state): State<SharedState>, Extension(caller): Exten
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn users_transfer(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u32>) -> ApiResult<Json<UserInfo>> {
-    let a = actor(&caller);
-    let lib = Arc::clone(&state.library);
-    Ok(Json(blocking(move || lib.transfer_ownership(&a, id)).await?))
+/// Ownership is not passed on from the apps (the owner, 2026-12-09: the
+/// owner's role is "permanent, non transferable, non removable"). The
+/// command line on the server's own machine still can, to recover a lost
+/// owner's account.
+async fn users_transfer(Path(_id): Path<u32>) -> ApiResult<Json<UserInfo>> {
+    Err(ApiError::forbidden("ownership stays with the account that claimed the library; only the command line on the server's machine passes it on"))
 }
 
 async fn invites_list(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<Vec<InviteInfo>>> {

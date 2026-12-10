@@ -64,6 +64,7 @@ mod stream;
 mod subs;
 mod suggest;
 mod server;
+mod startup;
 mod tray;
 mod ambient;
 mod vault;

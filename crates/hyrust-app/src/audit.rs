@@ -1,12 +1,17 @@
 //! The management view's audit log (`AuditCard.tsx`, shown whole as the
 //! web's audit page): what was done to reports, accounts and requests,
 //! by whom, newest first. A line that can be put back has an undo.
+//!
+//! Beside it, the server's own log, and at the top of the page the level
+//! the server writes it at: errors, warnings, info for admins; verbose
+//! and everything for the owner alone (the server keeps those lines from
+//! anyone else too).
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Color32, Context, Layout, Margin, Rect, Sense, Ui, UiBuilder, pos2, vec2};
-use hyrust_api_types::AuditEntry;
+use hyrust_api_types::{AuditEntry, LOG_LEVELS, OWNER_LOG_LEVEL, ServerLog};
 use hyrust_client::Client;
 
 use crate::kit::paint::corner;
@@ -17,6 +22,18 @@ use crate::stats::{Date, date};
 enum Msg {
     Log(Result<Vec<AuditEntry>, String>),
     Undone(Result<(), String>),
+    Server(Result<ServerLog, String>),
+}
+
+/// How a server log line's level stands among `LOG_LEVELS`.
+fn line_rank(line: &str) -> usize {
+    match line.split_whitespace().nth(1) {
+        Some("ERROR") => 0,
+        Some("WARN") => 1,
+        Some("DEBUG") => 3,
+        Some("TRACE") => 4,
+        _ => 2,
+    }
 }
 
 pub struct AuditPage {
@@ -29,6 +46,10 @@ pub struct AuditPage {
     busy: bool,
     error: Option<String>,
     said: Option<&'static str>,
+    /// The server's log is shown, not the audit log.
+    server: bool,
+    server_log: Option<Result<ServerLog, String>>,
+    server_asked: Option<Instant>,
 }
 
 /// "Dec 8, 2026, 14:05": the moment of a line, in UTC.
@@ -40,7 +61,7 @@ fn moment(ms: u64) -> String {
 impl AuditPage {
     pub fn new(client: Client, ctx: &Context) -> Self {
         let (tx, rx) = mpsc::channel();
-        let page = Self { client, tx, rx, log: None, asked: Instant::now(), busy: false, error: None, said: None };
+        let page = Self { client, tx, rx, log: None, asked: Instant::now(), busy: false, error: None, said: None, server: false, server_log: None, server_asked: None };
         page.run(ctx, |c| Msg::Log(c.audit().map_err(|e| e.to_string())));
         page
     }
@@ -54,6 +75,12 @@ impl AuditPage {
     }
 
     pub fn status(&self) -> String {
+        if self.server {
+            return match &self.server_log {
+                Some(Ok(l)) => format!("server log: written at {}, {} lines kept", l.level, l.lines.len()),
+                _ => "server log".to_string(),
+            };
+        }
         match (&self.said, &self.log) {
             (Some(said), _) => (*said).to_string(),
             (None, Some(Ok(log))) => format!("audit log: {} lines", log.len()),
@@ -80,7 +107,24 @@ impl AuditPage {
                     self.asked = Instant::now();
                     self.run(&ctx, |c| Msg::Log(c.audit().map_err(|e| e.to_string())));
                 }
+                Msg::Server(got) => {
+                    self.busy = false;
+                    match got {
+                        Ok(l) => (self.server_log, self.error) = (Some(Ok(l)), None),
+                        // a refused level leaves the log there and says why
+                        Err(e) if matches!(self.server_log, Some(Ok(_))) => self.error = Some(e),
+                        Err(e) => self.server_log = Some(Err(e)),
+                    }
+                }
             }
+        }
+        // the server's log moves quickly: read again every few seconds while shown
+        if self.server && self.server_asked.is_none_or(|at| at.elapsed() >= Duration::from_secs(3)) {
+            self.server_asked = Some(Instant::now());
+            self.run(&ctx, |c| Msg::Server(c.server_log(1000).map_err(|e| e.to_string())));
+        }
+        if self.server {
+            ctx.request_repaint_after(Duration::from_secs(3));
         }
         // others act too: the log is read again every half minute
         if self.asked.elapsed() >= Duration::from_secs(30) {
@@ -96,6 +140,40 @@ impl AuditPage {
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
             kit::scroll::page(ui, "audit", |ui| {
                 ui.add_space(12.0);
+                // the top of the page: which log, and the server's level
+                let mut level_to = None;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let mut which = usize::from(self.server);
+                    if kit::segmented(ui, "audit-which", &mut which, &["audit log", "server log"]) {
+                        self.server = which == 1;
+                        self.error = None;
+                        self.server_asked = None;
+                    }
+                    if self.server
+                        && let Some(Ok(l)) = &self.server_log
+                    {
+                        let n = if l.owner { LOG_LEVELS.len() } else { OWNER_LOG_LEVEL };
+                        let mut at = LOG_LEVELS.iter().position(|x| *x == l.level).unwrap_or(2).min(n - 1);
+                        kit::say(ui, "level", 12.5, REGULAR, t.muted);
+                        if kit::select(ui, "server-log-level", &mut at, &LOG_LEVELS[..n], 150.0) && !self.busy {
+                            level_to = Some(LOG_LEVELS[at]);
+                        }
+                        if !l.owner {
+                            kit::say(ui, "verbose and everything are the owner's", 12.0, REGULAR, t.muted);
+                        }
+                    }
+                });
+                if let Some(level) = level_to {
+                    self.busy = true;
+                    self.run(&ctx, move |c| Msg::Server(c.set_log_level(level).map_err(|e| e.to_string())));
+                }
+                ui.add_space(10.0);
+                if self.server {
+                    self.server_card(ui, &t);
+                    ui.add_space(48.0);
+                    return;
+                }
                 kit::card(ui, 16.0, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.horizontal(|ui| {
@@ -171,6 +249,45 @@ impl AuditPage {
             self.said = None;
             self.run(&ctx, move |c| Msg::Undone(c.undo_audit(id).map_err(|e| e.to_string())));
         }
+    }
+}
+
+impl AuditPage {
+    /// The server's log, newest first, coloured by level.
+    fn server_card(&self, ui: &mut Ui, t: &kit::Tokens) {
+        kit::card(ui, 16.0, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let log = match &self.server_log {
+                None => return drop(kit::say(ui, "loading", 12.5, REGULAR, t.muted)),
+                Some(Err(e)) => return drop(kit::say(ui, &format!("the server's log is for admins and the owner ({e})"), 12.5, REGULAR, t.muted)),
+                Some(Ok(l)) => l,
+            };
+            let shown = LOG_LEVELS.iter().position(|x| *x == log.level).unwrap_or(2);
+            let lines: Vec<&String> = log.lines.iter().rev().filter(|l| line_rank(l) <= shown.max(2)).collect();
+            ui.horizontal(|ui| {
+                kit::say(ui, "server log, newest first", 14.0, BOLD, t.text);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| kit::say(ui, &lines.len().to_string(), 13.0, REGULAR, t.muted));
+            });
+            ui.add_space(6.0);
+            if let Some(e) = &self.error {
+                kit::say(ui, e, 12.5, REGULAR, t.danger);
+                ui.add_space(4.0);
+            }
+            if lines.is_empty() {
+                kit::say(ui, "nothing logged yet", 12.5, REGULAR, t.muted);
+            }
+            for l in lines {
+                let colour = match line_rank(l) {
+                    0 => t.danger,
+                    1 => kit::tokens::STATE_PAUSED,
+                    2 => t.text,
+                    _ => t.muted,
+                };
+                let g = text::wrapped_mono(ui.ctx(), l, 12.0, colour, ui.available_width());
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
+                ui.painter().galley(rect.min, g, colour);
+            }
+        });
     }
 }
 

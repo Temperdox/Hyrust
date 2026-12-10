@@ -176,7 +176,14 @@ pub(crate) fn user_info(id: u32, u: &UserRecord) -> UserInfo {
         invite: u.invite.clone(),
         has_password: u.password_hash.is_some(),
         custom_role: None,
+        custom_roles: Vec::new(),
     }
+}
+
+/// An account's summary with the roles it holds, highest first.
+fn with_roles(info: UserInfo, held: Option<&Vec<u32>>) -> UserInfo {
+    let held = held.cloned().unwrap_or_default();
+    UserInfo { custom_role: held.first().copied(), custom_roles: held, ..info }
 }
 
 fn invite_info(code: &str, i: &InviteRecord, now: u64) -> InviteInfo {
@@ -257,14 +264,14 @@ impl Library {
 
     pub fn users(&self) -> Result<Vec<UserInfo>> {
         let custom = self.custom_role_ids()?;
-        let mut v: Vec<UserInfo> = self.store.read()?.users()?.iter().map(|(id, u)| UserInfo { custom_role: custom.get(id).copied(), ..user_info(*id, u) }).collect();
+        let mut v: Vec<UserInfo> = self.store.read()?.users()?.iter().map(|(id, u)| with_roles(user_info(*id, u), custom.get(id))).collect();
         v.sort_by(|a, b| b.role.rank().cmp(&a.role.rank()).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
         Ok(v)
     }
 
     pub fn user_info(&self, id: u32) -> Result<Option<UserInfo>> {
-        let custom = self.custom_role_ids()?.get(&id).copied();
-        Ok(self.store.read()?.user(id)?.map(|u| UserInfo { custom_role: custom, ..user_info(id, &u) }))
+        let custom = self.custom_role_ids()?.remove(&id);
+        Ok(self.store.read()?.user(id)?.map(|u| with_roles(user_info(id, &u), custom.as_ref())))
     }
 
     pub fn owner(&self) -> Result<Option<UserInfo>> {
@@ -662,6 +669,16 @@ impl Library {
     /// moderator; the owner also makes and unmakes admins. Nobody becomes
     /// owner this way (see `transfer_ownership`).
     pub fn set_user_role(&self, actor: &Actor, id: u32, role: Role) -> Result<UserInfo> {
+        let info = self.change_rank(actor, id, role)?;
+        // a built-in role set by hand ends the roles of the library's own
+        self.forget_custom_role(id)?;
+        self.emit(Change::AccountsChanged);
+        Ok(info)
+    }
+
+    /// An account's rank, with the checks of `set_user_role`, and nothing
+    /// done to the roles of the library's own it holds.
+    pub(crate) fn change_rank(&self, actor: &Actor, id: u32, role: Role) -> Result<UserInfo> {
         let mut u = self.store.read()?.user(id)?.ok_or_else(|| invalid(format!("no account {id}")))?;
         if matches!(role, Role::Guest | Role::Owner) {
             return Err(invalid("an account is unverified, a user, a moderator or an admin; ownership is passed on separately"));
@@ -684,9 +701,6 @@ impl Library {
             crate::reports::log(&mut w, actor, "accounts", format!("made {} a {} (was a {})", u.name, role.name(), was.name()), Some(undo))?;
         }
         w.commit()?;
-        // a built-in role set by hand ends a role of the library's own making
-        self.forget_custom_role(id)?;
-        self.emit(Change::AccountsChanged);
         Ok(user_info(id, &u))
     }
 
