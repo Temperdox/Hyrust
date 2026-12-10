@@ -37,6 +37,19 @@
   .code{margin:0;padding:12px;border-radius:8px;text-align:center;font-size:16px;letter-spacing:.08em;color:var(--g1);
     background:color-mix(in srgb,var(--g1) 12%,var(--bg2));user-select:all}
   .hidden{display:none!important}
+  /* plum: the desktop app's sign-in look (its palette, sans font, the accent gradient, the square grid behind) */
+  html[data-theme=plum]{--mono:"Plus Jakarta Sans","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;--grad:linear-gradient(135deg,#7b6391,#975c74)}
+  html[data-theme=plum] body{background:#150e13;
+    background-image:radial-gradient(circle at center,rgba(229,139,176,.16) 0 2.2px,transparent 2.6px);background-size:22px 22px}
+  html[data-theme=plum] .box{border-radius:18px}
+  html[data-theme=plum] h1{letter-spacing:.06em;font-size:18px}
+  html[data-theme=plum] .tabs{border-radius:999px;padding:3px;background:var(--box-soft)}
+  html[data-theme=plum] .tabs button{border-radius:999px}
+  html[data-theme=plum] .tabs button.cur{background:var(--grad);color:#fff}
+  html[data-theme=plum] input{border-radius:999px;padding:11px 16px;background:var(--box-soft)}
+  html[data-theme=plum] .go{background:var(--grad);border-color:transparent;color:#fff;border-radius:999px}
+  html[data-theme=plum] .go:hover{filter:brightness(1.08);background:var(--grad)}
+  html[data-theme=plum] .alt{border-radius:999px}
 </style>
 <div class="box">
   <h1>booru<b>·</b></h1>
@@ -80,6 +93,7 @@
 const $=s=>document.querySelector(s);
 /* the theme chosen on the booru (kept in this browser) */
 const THEMES={
+  plum:['#150e13','#22171e','#47313d','#30212a','#f8eef3','#ab8f9c','#664859','#e58bb0','#2fa36b','#c7a0ea','#ff6b8a'],
   terminal:['#0a0e17','#0d1420','#26314a','#1a2334','#c6d2e2','#56637a','#313c52','#4de1c1','#57e389','#e8cf5b','#f0685a'],
   neon:['#0b0714','#120a1f','#34204a','#1c1230','#f0e9ff','#7a6a9a','#3a2a52','#33e6ff','#33e6ff','#c04dff','#ff3d9a'],
   mocha:['#1e1e2e','#181825','#45475a','#313244','#cdd6f4','#7f849c','#313244','#cba6f7','#a6e3a1','#f9e2af','#f38ba8'],
@@ -90,7 +104,9 @@ const THEMES={
   amber:['#0a0700','#120c02','#3a2a08','#221806','#ffb642','#8a5f1a','#3a2a08','#ffcf6b','#cc7a1a','#ffb642','#ffe08a'],
   matrix:['#000600','#001200','#0a3a0a','#052605','#7dffa0','#2a8a45','#0a3a0a','#5cff8f','#1f9a3f','#45e070','#b6ffcf'],
 };
-try{const t=THEMES[localStorage.getItem('booru.theme')];
+/* plum (the desktop app's look) unless a theme was chosen since it became the default, as the booru decides */
+try{const n=localStorage.getItem('booru.theme.plum')?(localStorage.getItem('booru.theme')||'plum'):'plum';const t=THEMES[n];
+  document.documentElement.dataset.theme=n;
   if(t)['--bg','--bg2','--box','--box-soft','--fg','--dim','--faint','--accent','--g1','--g2','--g3'].forEach((v,i)=>document.documentElement.style.setProperty(v,t[i]));}catch(e){}
 
 const back=(()=>{const r=new URLSearchParams(location.search).get('return')||'/';return r.startsWith('/')&&!r.startsWith('//')?r:'/';})();

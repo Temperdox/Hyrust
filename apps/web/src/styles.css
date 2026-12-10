@@ -46,6 +46,11 @@
   --accent-2: #ff8a5c;
   --accent-soft: color-mix(in srgb, var(--accent) 14%, var(--card));
   --accent-ring: color-mix(in srgb, var(--accent) 30%, transparent);
+  /* what is chosen (files, rows): pastel light blue, apart from the accent,
+     as the desktop app marks it */
+  --select: #5fb0f2;
+  --select-soft: color-mix(in srgb, var(--select) 16%, var(--card));
+  --select-ring: color-mix(in srgb, var(--select) 30%, transparent);
   /* Gradient for surfaces carrying white text: the accent pair darkened so
      the text stays readable in every theme. */
   --accent-grad: linear-gradient(
@@ -67,6 +72,7 @@
 
 :root[data-mode="dark"] {
   color-scheme: dark;
+  --select: #8fd0ff;
   --tag-l: 74%;
   --canvas: #0f1016;
   --card: #1b1c26;
@@ -337,7 +343,7 @@ body,
 }
 
 .listbox li.selected {
-  background: var(--accent-soft);
+  background: var(--select-soft);
 }
 
 .listbox .tag {
@@ -384,9 +390,21 @@ body,
   height: 100%;
   display: grid;
   place-items: center;
+  position: relative;
+  overflow: hidden;
+}
+
+/* the desktop app's ground: squares shimmering in waves (ConnectGround) */
+.connect-ground {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 
 .connect form {
+  position: relative;
   width: min(440px, 90vw);
   display: grid;
   gap: 14px;
@@ -485,7 +503,7 @@ body,
 .topbar {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 8px;
   padding: 18px 24px 10px;
 }
 
@@ -495,9 +513,11 @@ body,
 /* It is drawn as a rounded box, like the cards under it. */
 .topbar h1 {
   margin: 0;
-  flex: none;
   box-sizing: border-box;
   width: 420px;
+  /* gives way on a narrow window, before the tabs do */
+  flex: 0 1 420px;
+  min-width: 170px;
   padding: 8px 18px 9px;
   background: var(--card);
   border: 1px solid var(--line);
@@ -515,6 +535,50 @@ body,
 .stat-pills {
   display: flex;
   gap: 8px;
+}
+
+/* the top bar's counts: boxes as tall as the tabs, a muted label and its
+   number in bold (the desktop app's stat boxes) */
+.stat-boxes {
+  align-self: stretch;
+  display: flex;
+  gap: 8px;
+}
+
+.stat-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 15px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.stat-box b {
+  color: var(--text);
+  font-weight: 700;
+}
+
+/* on a narrower window the counts step aside before the tabs are crowded
+   (their numbers stay: the files tab's count, the inbox's badge on the rail) */
+@media (max-width: 1250px) {
+  .stat-boxes {
+    display: none;
+  }
+}
+
+.tabs .new-page {
+  flex: none;
+  align-self: center;
+}
+
+.server-title.lost {
+  color: var(--danger);
 }
 
 .pill {
@@ -539,7 +603,7 @@ body,
   /* as tall as the title's box beside it, and so is every tab */
   align-self: stretch;
   align-items: stretch;
-  gap: 6px;
+  gap: 8px;
   overflow-x: auto;
   min-width: 0;
   /* room for the boxes' own edges inside the scrolling strip */
@@ -1028,8 +1092,8 @@ body,
 }
 
 .cell.selected {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-ring);
+  border-color: var(--select);
+  box-shadow: 0 0 0 3px var(--select-ring);
 }
 
 .cell .banner {
@@ -1531,8 +1595,8 @@ body,
 }
 
 .job-row.selected {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-ring);
+  border-color: var(--select);
+  box-shadow: 0 0 0 3px var(--select-ring);
 }
 
 .job-head {
@@ -3057,6 +3121,9 @@ button.chip:hover {
 /* Notices: the bell, its panel, and temporary toasts with a timer bar. */
 .bell {
   position: relative;
+  /* a box as tall as the tabs, as the desktop app's bell */
+  align-self: stretch;
+  display: flex;
 }
 
 .bell > button {
@@ -3064,26 +3131,37 @@ button.chip:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
-  height: 38px;
-  padding: 0;
-  border-radius: 999px;
+  gap: 8px;
+  min-width: 52px;
+  height: auto;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  transition: background 120ms ease, border-color 120ms ease;
 }
 
+.bell > button:hover:not(:disabled),
+.bell > button[aria-expanded="true"] {
+  background: var(--card-hover);
+}
+
+.bell > button[aria-expanded="true"] {
+  border-color: var(--line-strong);
+}
+
+/* the count sits inside the box, at its right */
 .bell .badge {
-  position: absolute;
-  top: -5px;
-  right: -5px;
-  min-width: 18px;
-  padding: 3px 5px;
+  min-width: 20px;
+  padding: 4px 6px;
   border-radius: 999px;
   background: var(--danger);
   color: #fff;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
   line-height: 1;
   text-align: center;
-  box-shadow: 0 0 0 2px var(--canvas);
 }
 
 .notice-panel {
@@ -5000,8 +5078,8 @@ button.better.recommended:hover {
   box-shadow: none;
 }
 .connect-modes button.active {
-  background: var(--accent-soft);
-  color: var(--text);
+  background: var(--accent-grad);
+  color: #fff;
   font-weight: 600;
 }
 
@@ -6628,5 +6706,317 @@ button.stream-profile-name {
   .act-neutral {
     flex-wrap: wrap;
     justify-content: center;
+  }
+}
+
+/* ---- the audit page's switch, and the server's own log ---- */
+.audit-switch {
+  display: flex;
+  margin: 8px 0 12px;
+}
+
+.server-log .section-head select,
+.server-log .section-head .select {
+  min-width: 150px;
+}
+
+.server-log-lines {
+  padding: 0 16px 8px;
+  font-family: var(--mono, ui-monospace, "Cascadia Mono", Consolas, monospace);
+  font-size: 12px;
+  line-height: 1.45;
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.log-line.rank-0 {
+  color: var(--danger);
+}
+
+.log-line.rank-1 {
+  color: #e8a33d;
+}
+
+.log-line.rank-2 {
+  color: var(--text);
+}
+
+.log-line.rank-3,
+.log-line.rank-4 {
+  color: var(--muted);
+}
+
+/* ---- roles of the library's own: ranked, with a colour each ---- */
+.role-dot {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.role-rank {
+  min-width: 14px;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.role-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--role) 55%, transparent);
+  background: color-mix(in srgb, var(--role) 16%, transparent);
+  color: var(--role);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+button.role-pill {
+  cursor: pointer;
+  font-family: inherit;
+}
+
+button.role-pill:hover {
+  background: color-mix(in srgb, var(--role) 28%, transparent);
+}
+
+.roles-note,
+.server-log > .small-note,
+.server-log > .error {
+  margin: 0 0 10px;
+  padding: 0 16px;
+}
+
+.role-form {
+  display: grid;
+  gap: 10px;
+  margin: 10px 8px 4px;
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--card-soft);
+  max-width: 640px;
+}
+
+.role-form h4 {
+  margin: 0;
+}
+
+.role-form .field-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-soft);
+}
+
+.role-swatches {
+  display: grid;
+  grid-template-columns: repeat(10, 26px);
+  gap: 6px;
+}
+
+.role-swatch {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.role-swatch.chosen {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.role-colour-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.role-colour {
+  width: 120px;
+}
+
+.role-perms {
+  display: grid;
+  gap: 4px;
+}
+
+.role-form-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.role-perms .perm .small-note {
+  display: block;
+}
+
+/* ---- who is here, and the Hyrust | Booru switch (the desktop app's top bar) ---- */
+.user-card {
+  align-self: stretch;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px 0 7px;
+  border-radius: 12px;
+  background:
+    linear-gradient(110deg, color-mix(in srgb, var(--accent-2) 34%, transparent), transparent 70%) padding-box,
+    linear-gradient(var(--card), var(--card)) padding-box,
+    var(--accent-grad) border-box;
+  border: 1.5px solid transparent;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+
+.user-pic {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  padding: 2.5px;
+  background: var(--accent-grad);
+}
+
+.user-letter {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--accent-grad);
+  box-shadow: 0 0 0 1.5px var(--card);
+  color: #fff;
+  font-weight: 800;
+  font-size: 15px;
+}
+
+.user-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--card);
+}
+
+.user-words {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.user-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  background: var(--accent-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: brightness(1.6) saturate(1.1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 140px;
+}
+
+.user-line {
+  display: flex;
+  white-space: nowrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.user-role {
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--role) 70%, transparent);
+  background: color-mix(in srgb, var(--role) 22%, transparent);
+  color: var(--role);
+  font-weight: 700;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.user-cog {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.user-cog:hover:not(:disabled) {
+  background: var(--card-hover);
+  color: var(--text);
+}
+
+.user-cog svg {
+  width: 17px;
+  height: 17px;
+}
+
+.view-switch {
+  align-self: stretch;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+
+.view-switch > * {
+  display: grid;
+  place-items: center;
+  padding: 0 14px;
+  border-radius: 9px;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.view-switch .on {
+  background: var(--accent-grad);
+  color: #fff;
+}
+
+.view-switch a:hover {
+  color: var(--text);
+  background: var(--card-hover);
+}
+
+.view-switch .off {
+  opacity: 0.45;
+}
+
+@media (max-width: 1300px) {
+  .user-line .muted {
+    display: none;
+  }
+}
+
+@media (max-width: 1100px) {
+  .user-words {
+    display: none;
   }
 }

@@ -1,5 +1,8 @@
 // Typed client for /api/v1. The types are generated from hyrust-api-types.
 import type { QualityStats } from "./bindings/QualityStats";
+import type { CustomRole } from "./bindings/CustomRole";
+import type { RolesInfo } from "./bindings/RolesInfo";
+import type { ServerLog } from "./bindings/ServerLog";
 import type { AuditEntry } from "./bindings/AuditEntry";
 import type { ReportUser } from "./bindings/ReportUser";
 import type { ReportedPost } from "./bindings/ReportedPost";
@@ -482,8 +485,33 @@ export class Client {
   rejectUser(id: number) {
     return this.request<void>("POST", `/users/${id}/reject`);
   }
-  transferOwnership(id: number) {
-    return this.request<UserInfo>("POST", `/users/${id}/transfer-ownership`);
+  /// The roles of the library's own making, highest first, and whether
+  /// the caller may change them.
+  roles() {
+    return this.request<RolesInfo>("GET", "/roles");
+  }
+  /// Make a role (id 0) or change one.
+  saveRole(role: CustomRole) {
+    return this.request<CustomRole>("POST", "/roles", role);
+  }
+  deleteRole(id: number) {
+    return this.request<void>("DELETE", `/roles/${id}`);
+  }
+  /// Every role, in its new order, highest first. A role never goes above
+  /// one of a higher rank; the server refuses that.
+  orderRoles(order: number[]) {
+    return this.request<CustomRole[]>("PUT", "/roles/order", { order });
+  }
+  /// The roles an account holds, set anew (the highest decides).
+  setRoles(id: number, roles: number[]) {
+    return this.request<UserInfo>("PUT", `/users/${id}/roles`, { roles });
+  }
+  /// The server's recent log (newest last) and the level it writes at.
+  serverLog(limit = 1000) {
+    return this.request<ServerLog>("GET", "/server/log", undefined, { limit: String(limit) });
+  }
+  setLogLevel(level: string) {
+    return this.request<ServerLog>("PUT", "/server/log/level", { level });
   }
   invites() {
     return this.request<InviteInfo[]>("GET", "/invites");

@@ -22,7 +22,7 @@ const ROLES: { id: Role; label: string; detail: string }[] = [
 /// Hydrus-compatible client holds one key, and the key's permissions bound
 /// what it may do. The key itself is shown once, at creation.
 
-const PERMISSIONS: { id: Permission; label: string; detail: string; mcp?: string }[] = [
+export const PERMISSIONS: { id: Permission; label: string; detail: string; mcp?: string }[] = [
   {
     id: "search_for_and_fetch_files",
     label: "search and view files",
@@ -85,7 +85,7 @@ export default function KeysPage({ active, onStatus }: { active: boolean; onStat
   }, [active, keys.data, onStatus]);
 
   const create = useMutation({
-    mutationFn: () => client.createKey({ name: name.trim() || "agent", permissions: [...perms], role }),
+    mutationFn: () => client.createKey({ name: name.trim() || "agent", permissions: [...perms], role, sees: null }),
     onSuccess: (r) => {
       setCreated({ name: name.trim() || "agent", key: r.access_key });
       setName("");

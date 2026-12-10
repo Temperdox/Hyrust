@@ -11,15 +11,18 @@ import type { UserSource } from "../api/bindings/UserSource";
 import { useClient } from "../api/context";
 import { BlockDialog, BlocksCard, timeLeft, useNow } from "./Blocks";
 import IdentityCard from "./IdentityCard";
+import RolesCard, { RolePill, roleColour } from "./RolesCard";
+import type { CustomRole } from "../api/bindings/CustomRole";
 import RequestsCard from "./RequestsCard";
 import ReportsCard from "./ReportsCard";
 
 /// Accounts: the people who sign in to the booru (and, staff, to this
 /// app). Guests are anyone not signed in. A moderator approves sign-ups;
 /// an admin makes users moderators, removes them and hands out invite
-/// codes; the owner does that to admins too and makes admins.
+/// codes; the owner does that to admins too and makes admins. The owner
+/// is permanent and stands above every role: it cannot be handed on.
 
-const RANK: Record<Role, number> = { guest: 0, unverified: 1, user: 2, moderator: 3, admin: 4, owner: 5 };
+const RANK: Record<Role, number> = { guest: 0, unverified: 1, user: 2, bot: 2, moderator: 3, admin: 4, owner: 5 };
 const at = (r: Role | undefined, min: Role) => r !== undefined && RANK[r] >= RANK[min];
 
 /// The roles `me` may give an account that has `target` now.
@@ -48,11 +51,13 @@ export default function AccountsPage({ onStatus }: { onStatus: (s: string) => vo
   const invites = useQuery({ queryKey: ["invites"], queryFn: () => client.invites(), enabled: at(role, "admin") });
   const settings = useQuery({ queryKey: ["account-settings"], queryFn: () => client.accountSettings(), enabled: at(role, "moderator") });
   const blocks = useQuery({ queryKey: ["blocks"], queryFn: () => client.blocks(), enabled: at(role, "moderator") });
+  // A server from before roles could be made answers 404: the card then says so.
+  const roles = useQuery({ queryKey: ["roles"], queryFn: () => client.roles(), enabled: at(role, "moderator"), retry: false });
   // The kick or ban being written: for an account, or (null) for addresses alone.
   const [blocking, setBlocking] = useState<{ user: { id: number; name: string } | null; kind: BlockKind } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const refresh = () => {
-    for (const k of ["users", "invites", "account-settings", "auth-config", "auth-me", "blocks", "audit"]) void qc.invalidateQueries({ queryKey: [k] });
+    for (const k of ["users", "invites", "account-settings", "auth-config", "auth-me", "blocks", "audit", "roles"]) void qc.invalidateQueries({ queryKey: [k] });
   };
   const act = useMutation({
     mutationFn: (f: () => Promise<unknown>) => f(),
@@ -139,6 +144,8 @@ export default function AccountsPage({ onStatus }: { onStatus: (s: string) => vo
                   u={u}
                   myRole={role}
                   myId={me.data?.user?.id ?? null}
+                  custom={roles.data?.roles ?? []}
+                  mayGive={!!roles.data?.may_edit}
                   run={run}
                   block={(blocks.data ?? []).find((b) => b.active && b.user === u.id) ?? null}
                   onBlock={(kind) => setBlocking({ user: { id: u.id, name: u.name }, kind })}
@@ -154,6 +161,19 @@ export default function AccountsPage({ onStatus }: { onStatus: (s: string) => vo
             onBlockAddress={() => setBlocking({ user: null, kind: "ban" })}
             onLift={(b) => run(() => client.liftBlock(b.id), `lifted the ${b.kind} on ${b.user_name ?? "that address"}`)}
           />
+        )}
+        {roles.data && <RolesCard info={roles.data} users={users.data ?? []} owner={role === "owner"} run={run} />}
+        {!roles.data && roles.isError && at(role, "admin") && (
+          <section className="card keys-list">
+            <div className="section-head">
+              <h3>roles</h3>
+            </div>
+            <p className="error">
+              {/404|not found/i.test((roles.error as Error).message)
+                ? "This server is from before roles could be made. Update the server (hyrustd) to make roles with a name, a colour and permissions of their own."
+                : `The server would not list the roles: ${(roles.error as Error).message}`}
+            </p>
+          </section>
         )}
         {at(role, "admin") && <InvitesCard invites={invites.data ?? []} run={run} />}
         {role === "owner" && <IdentityCard onStatus={onStatus} />}
@@ -178,6 +198,8 @@ function UserRow({
   u,
   myRole,
   myId,
+  custom,
+  mayGive,
   run,
   block,
   onBlock,
@@ -185,13 +207,17 @@ function UserRow({
   u: UserInfo;
   myRole: Role | undefined;
   myId: number | null;
+  /// The roles of the library's own, highest first.
+  custom: CustomRole[];
+  /// Whether the caller may give them.
+  mayGive: boolean;
   run: (f: () => Promise<unknown>, done?: string) => void;
   /// The kick or ban on this account now, if there is one.
   block: BlockInfo | null;
   onBlock: (kind: BlockKind) => void;
 }) {
   const client = useClient();
-  const [confirm, setConfirm] = useState<"remove" | "owner" | null>(null);
+  const [confirm, setConfirm] = useState<"remove" | null>(null);
   const [resetting, setResetting] = useState(false);
   const [pw, setPw] = useState("");
   const roles = assignable(myRole, u.role);
@@ -201,18 +227,59 @@ function UserRow({
   const kept = block && (block.until_ms === null || block.until_ms > now) ? block : null;
   // Moderators and above keep out anyone below their own role.
   const canBlock = at(myRole, "moderator") && u.id !== myId && RANK[myRole!] > RANK[u.role];
+  // roles of the library's own this one may give: at a rank it may give
+  const own = custom.filter((r) => mayGive && roles.includes(r.base));
+  // those it holds, highest first; the highest decides and gives its colour
+  const holding = custom.filter((r) => (u.custom_roles ?? []).includes(r.id) || u.custom_role === r.id);
+  const ids = holding.map((r) => r.id);
+  // the owner takes their own labels off and puts any on; others, whoever gives the role
+  const ownerSelf = u.id === myId && u.role === "owner";
+  const addable = (ownerSelf ? custom : manage && local ? own : []).filter((r) => !ids.includes(r.id));
   return (
     <li className={"key-row" + (u.status === "disabled" ? " disabled" : "")}>
       <div className="key-head">
-        <b>{u.name}</b>
+        {holding[0] && <span className="role-dot" style={{ background: roleColour(holding[0]) ?? "var(--muted)" }} />}
+        <b style={{ color: u.status === "disabled" ? undefined : roleColour(holding[0]) }}>{u.name}</b>
         {u.id === myId && <span className="chip">you</span>}
+        {holding.map((r) => (
+          <RolePill
+            key={r.id}
+            role={r}
+            onRemove={
+              local && (ownerSelf || own.some((o) => o.id === r.id))
+                ? () => run(() => client.setRoles(u.id, ids.filter((x) => x !== r.id)), `took ${r.name} off ${ownerSelf ? "you" : u.name}`)
+                : undefined
+            }
+          />
+        ))}
         <span className="muted small-note">
           {sourceLabel(u.source)} · last sign-in {when(u.last_login_ms)}
           {u.invite ? ` · invite ${u.invite}` : ""}
         </span>
         <span className="spacer" />
+        {addable.length > 0 && (
+          <Select
+            className="role-select"
+            value=""
+            onChange={(e) => {
+              const r = addable.find((x) => String(x.id) === e.target.value);
+              if (r) run(() => client.setRoles(u.id, [...ids, r.id]), ownerSelf ? `you wear ${r.name} (still the owner)` : `${u.name} has the role ${r.name}`);
+            }}
+          >
+            <option value="">add a role</option>
+            {addable.map((r) => (
+              <option key={r.id} value={String(r.id)}>
+                {r.name}
+              </option>
+            ))}
+          </Select>
+        )}
         {manage && local ? (
-          <Select className="role-select" value={u.role} onChange={(e) => run(() => client.updateUser(u.id, { role: e.target.value as Role }), `${u.name} is now ${e.target.value}`)}>
+          <Select
+            className="role-select"
+            value={u.role}
+            onChange={(e) => run(() => client.updateUser(u.id, { role: e.target.value as Role }), holding.length ? `${u.name} is now ${e.target.value} (their roles taken off)` : `${u.name} is now ${e.target.value}`)}
+          >
             {roles.map((r) => (
               <option key={r} value={r}>
                 {r}
@@ -220,7 +287,10 @@ function UserRow({
             ))}
           </Select>
         ) : (
-          <span className={"chip" + (u.role === "owner" ? " warn" : "")} title={local ? "" : "this role comes from another service"}>
+          <span
+            className={"chip" + (u.role === "owner" ? " warn" : "")}
+            title={u.role === "owner" ? "The owner stands above every role, for good: roles worn show their names and colour and take nothing away." : local ? "" : "this role comes from another service"}
+          >
             {u.role}
           </span>
         )}
@@ -280,11 +350,6 @@ function UserRow({
                 reset password
               </button>
             ))}
-          {myRole === "owner" && u.status === "active" && (
-            <button className={"small" + (confirm === "owner" ? " danger" : "")} onClick={() => (confirm === "owner" ? run(() => client.transferOwnership(u.id), `${u.name} is now the owner`) : setConfirm("owner"))}>
-              {confirm === "owner" ? "make owner (you become admin)" : "make owner"}
-            </button>
-          )}
           <button className={"small" + (confirm === "remove" ? " danger" : "")} onClick={() => (confirm === "remove" ? run(() => client.deleteUser(u.id), `removed ${u.name}`) : setConfirm("remove"))}>
             {confirm === "remove" ? "remove for good" : "remove"}
           </button>
@@ -536,7 +601,7 @@ function ClaimOwner({ onDone }: { onDone: () => void }) {
   return (
     <section className="card keys-form">
       <h3>claim ownership</h3>
-      <p className="muted small-note">This library has no owner yet. Make your own account as the owner: the one person who makes admins and passes ownership on.</p>
+      <p className="muted small-note">This library has no owner yet. Make your own account as the owner: the one person who makes admins. Ownership is for good: it cannot be handed to anyone else.</p>
       <label>
         name
         <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="username" />

@@ -11,4 +11,4 @@
  * Stored by variant position (postcard), so new roles go at the end;
  * order them with `rank`, never by declaration.
  */
-export type Role = "admin" | "moderator" | "user" | "guest" | "owner" | "unverified";
+export type Role = "admin" | "moderator" | "user" | "guest" | "owner" | "unverified" | "bot";

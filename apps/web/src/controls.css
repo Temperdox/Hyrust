@@ -40,15 +40,17 @@ button:disabled {
   cursor: default;
 }
 
+/* the accent gradient with white words, as the desktop app's primary
+   buttons (it once was flat --primary-bg) */
 button.primary,
 button.primary:hover:not(:disabled) {
-  background: var(--primary-bg);
-  border-color: var(--primary-bg);
-  color: var(--primary-fg);
+  background: var(--accent-grad);
+  border-color: transparent;
+  color: #fff;
 }
 
 button.primary:hover:not(:disabled) {
-  filter: brightness(1.15);
+  filter: brightness(1.08);
 }
 
 /* Small is smaller text, not a shorter button: every pill in a row of
@@ -111,7 +113,7 @@ button.on:hover:not(:disabled) {
   bottom: 3px;
   left: 0;
   border-radius: 999px;
-  background: var(--text);
+  background: var(--accent-grad);
   transition: transform 0.22s cubic-bezier(0.2, 0.7, 0.2, 1), width 0.22s cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
@@ -132,12 +134,12 @@ button.on:hover:not(:disabled) {
   color: var(--text);
 }
 
-/* the chosen option sits on the thumb, which is drawn in the text colour,
-   so its text is the card colour, hovered or not */
+/* the chosen option sits on the thumb, drawn in the accent gradient (as
+   the desktop app's), so its words are white, hovered or not */
 .seg button.on,
 .seg button.on:hover:not(:disabled) {
   background: transparent;
-  color: var(--card);
+  color: #fff;
   filter: none;
 }
 
@@ -396,8 +398,8 @@ input[type="checkbox"]:hover:not(:disabled) {
 }
 
 input[type="checkbox"]:checked {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-grad);
+  border-color: transparent;
 }
 
 input[type="checkbox"]:checked::before {

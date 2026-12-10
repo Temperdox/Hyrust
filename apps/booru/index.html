@@ -742,6 +742,17 @@
   .acctm,.ctx{background:color-mix(in srgb,var(--accent) 5%,var(--bg2a))}
   .cs-row{background:color-mix(in srgb,var(--s) 8%,var(--bg2a))}
   .post-side{background:linear-gradient(to left,color-mix(in srgb,var(--accent) 13%,var(--bg2a)),var(--bg2a) 58%,color-mix(in srgb,var(--bg2a) 55%,var(--inka)));border-right:0}
+  /* ---- plum: the desktop app's booru look (its palette, its sans font, the
+     accent gradient on what is chosen or primary, white words on it) ---- */
+  html[data-theme=plum]{--mono:"Plus Jakarta Sans","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;
+    --grad:linear-gradient(135deg,#7b6391,#975c74);--ink:#150e13}
+  html[data-theme=plum] body{font-size:13.5px}
+  html[data-theme=plum] .tb.pri,html[data-theme=plum] .seg button.cur,html[data-theme=plum] #top .nav a.cur{background:var(--grad);border-color:transparent;color:#fff}
+  html[data-theme=plum] .tb.pri:hover,html[data-theme=plum] #top .nav a.cur .n{color:#fff}
+  html[data-theme=plum] #top .nav a.cur .n{background:rgba(255,255,255,.22)}
+  html[data-theme=plum] .sw.on{background:var(--grad)} html[data-theme=plum] .sw.on::after{background:#fff}
+  html[data-theme=plum] .acct{background:var(--bg2);border-color:transparent;
+    background:linear-gradient(110deg,rgba(199,160,234,.18),transparent 70%) padding-box,linear-gradient(var(--bg2),var(--bg2)) padding-box,var(--grad) border-box;border:1.5px solid transparent}
 </style>
 
 <header id="top">
@@ -975,6 +986,8 @@ const state={q:"",page:0,total:0,posts:[],loading:false,done:false,idx:0,mode:"c
 
 /* ---------- themes ---------- */
 const THEMES={
+  /* the desktop app's booru palette (its "plum"): the default since 2026-12-10 */
+  plum:['#150e13','#22171e','#47313d','#30212a','#f8eef3','#ab8f9c','#664859','#e58bb0','#2fa36b','#c7a0ea','#ff6b8a'],
   terminal:['#0a0e17','#0d1420','#26314a','#1a2334','#c6d2e2','#738095','#313c52','#4de1c1','#57e389','#e8cf5b','#f0685a'],
   neon:['#0b0714','#120a1f','#34204a','#1c1230','#f0e9ff','#8575a3','#3a2a52','#33e6ff','#5dffa0','#c04dff','#ff3d9a'],
   mocha:['#1e1e2e','#181825','#45475a','#313244','#cdd6f4','#8287a0','#313244','#cba6f7','#a6e3a1','#f9e2af','#f38ba8'],
@@ -987,6 +1000,7 @@ const THEMES={
 };
 const VARS=['--bg','--bg2','--box','--box-soft','--fg','--dim','--faint','--accent','--g1','--g2','--g3'];
 function applyTheme(n){const t=THEMES[n];if(!t)return;const r=document.documentElement.style;VARS.forEach((v,i)=>r.setProperty(v,t[i]));
+  document.documentElement.dataset.theme=n;   /* plum's own rules: its font and gradient controls, as the desktop app's */
   try{localStorage.setItem('booru.theme',n)}catch(e){} $$('.theme-dot').forEach(d=>d.style.outline=d.dataset.t===n?'2px solid var(--fg)':'none');
   $$('.theme-btn').forEach(b=>b.classList.toggle('cur',b.dataset.t===n));bkRetheme();
   try{amb.look=null;ambApply();}catch(e){}   /* the theme's colours changed: the grounds and the words on them are worked out again (not yet there on the first call) */}
@@ -2501,7 +2515,12 @@ addEventListener('keydown',e=>{if(!SS.on)return;if(e.target.closest&&e.target.cl
   const cap=$('#ss-keys').querySelector(`kbd[data-key="${k}"]`);if(cap){cap.classList.add('hit');setTimeout(()=>cap.classList.remove('hit'),220);}
   if(k===' '){if(!e.repeat){ssPause();ssWake();}}else if(k==='ArrowRight')ssNext(true);else if(k==='ArrowLeft')ssPrev();else ssStop();},true);
 renderStreamUi();refreshMatcher('blur');SM.blur.ready.then(applyBlur);
-buildThemes();applyTheme((()=>{try{return localStorage.getItem('booru.theme')||'terminal'}catch(e){return'terminal'}})());
+/* the theme: plum, the desktop app's look, by default. Every page saved its
+   theme on each visit, so "terminal" was stored for anyone who never chose:
+   they are moved to plum once (a theme chosen afterwards stays). */
+buildThemes();applyTheme((()=>{try{
+  if(!localStorage.getItem('booru.theme.plum')){localStorage.setItem('booru.theme.plum','1');return'plum';}
+  return localStorage.getItem('booru.theme')||'plum';}catch(e){return'plum'}})());
 /* signed in and following something: the home page is where one lands; a search in the address goes to that search */
 loadMe().finally(()=>{const h=decodeURIComponent(location.hash.slice(1));$('#search').value=h;
   if(!h&&ME.user&&ME.profile.follows.length){view.kind='feed';renderNav();send('PATCH','/api/me/profile',{follows_seen_ms:Date.now()}).catch(()=>{});}

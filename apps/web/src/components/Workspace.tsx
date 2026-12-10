@@ -37,6 +37,8 @@ import { toggleStreamMode, useStreamMode } from "../state/streamMode";
 import { plainText } from "./RichText";
 import { notify } from "../state/notifications";
 import ThemeControls from "./ThemeControls";
+import ServerTitle from "./ServerTitle";
+import { UserCard, ViewSwitch } from "./UserCard";
 import {
   BarChartIcon,
   CalendarCheckIcon,
@@ -66,7 +68,7 @@ const DuplicatesPage = lazyPage(() => import("./DuplicatesPage"));
 const SubscriptionsPage = lazyPage(() => import("./SubscriptionsPage"));
 const KeysPage = lazyPage(() => import("./KeysPage"));
 const AccountsPage = lazyPage(() => import("./AccountsPage"));
-const AuditCard = lazyPage(() => import("./AuditCard"));
+const AuditPage = lazyPage(() => import("./ServerLogCard"));
 const SettingsPage = lazyPage(() => import("./SettingsPage"));
 
 /// Inbox size from which the reminder shows on arrival.
@@ -407,7 +409,7 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
         <button
           className={"rail-btn" + (active.kind === "audit" ? " active" : "")}
           onClick={() => switchPage((p) => p.kind === "audit", newAuditPage)}
-          title="audit log: what was done by whom, and undoing it"
+          title="logs: what was done by whom (and undoing it), and the server's own log"
         >
           <AuditIcon />
         </button>
@@ -429,7 +431,7 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
       <div className="main">
         <Backdrop />
         <header className="topbar">
-          <h1>{pageTitle(active)}</h1>
+          <ServerTitle live={live === "live" ? "live" : live === "offline" ? "offline" : "connecting"} />
           <div className="tabs" role="tablist">
             {ws.pages.map((p) => (
               <div
@@ -468,25 +470,26 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
                 )}
               </div>
             ))}
+            {/* right after the last tab, as the desktop app has it */}
+            <button className="primary new-page" onClick={() => openPage(newSearchPage("new page", inboxQuery()))} title="ctrl+T">
+              <PlusIcon /> new page
+            </button>
           </div>
           <span className="spacer" />
+          {/* boxes as tall as the tabs: the bell, then the counts (a label and its number) */}
           <NotificationBell />
           {stats.data && (
-            <div className="stat-pills">
-              <span className="pill">
-                <b>{files.toLocaleString()}</b> files
+            <div className="stat-boxes">
+              <span className="stat-box">
+                files <b>{files.toLocaleString()}</b>
               </span>
-              <span className="pill">
-                <b>{stats.data.inbox.toLocaleString()}</b> inbox
-              </span>
-              <span className="pill">
-                <b>{stats.data.tags.toLocaleString()}</b> tags
+              <span className="stat-box">
+                inbox <b>{stats.data.inbox.toLocaleString()}</b>
               </span>
             </div>
           )}
-          <button className="primary" onClick={() => openPage(newSearchPage("new page", inboxQuery()))} title="ctrl+T">
-            <PlusIcon /> new page
-          </button>
+          <UserCard live={live === "live" ? "live" : live === "offline" ? "offline" : "connecting"} onSettings={() => switchPage((p) => p.kind === "settings", newSettingsPage)} />
+          <ViewSwitch />
         </header>
         <div className="page-host">
           {ws.pages.map((p) => (
@@ -527,9 +530,7 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
               ) : p.kind === "accounts" ? (
                 <AccountsPage onStatus={setStatus} />
               ) : p.kind === "audit" ? (
-                <div className="audit-page">
-                  <AuditCard full onStatus={setStatus} />
-                </div>
+                <AuditPage onStatus={setStatus} />
               ) : p.kind === "settings" ? (
                 <SettingsPage active={p.id === active.id} onStatus={setStatus} />
               ) : (

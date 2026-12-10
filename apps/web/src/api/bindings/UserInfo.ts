@@ -3,4 +3,13 @@ import type { Role } from "./Role";
 import type { UserSource } from "./UserSource";
 import type { UserStatus } from "./UserStatus";
 
-export type UserInfo = { id: number, name: string, role: Role, status: UserStatus, source: UserSource, created_ms: number, last_login_ms: number | null, invite: string | null, has_password: boolean, };
+export type UserInfo = { id: number, name: string, role: Role, status: UserStatus, source: UserSource, created_ms: number, last_login_ms: number | null, invite: string | null, has_password: boolean, 
+/**
+ * The highest role of the library's own making the account holds,
+ * if any: the one that decides (kept for older apps).
+ */
+custom_role?: number | null, 
+/**
+ * Every role of the library's own the account holds, highest first.
+ */
+custom_roles?: Array<number>, };

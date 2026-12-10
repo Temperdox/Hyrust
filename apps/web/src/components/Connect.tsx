@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import ConnectGround from "./ConnectGround";
 import { ApiError, Client, type Connection } from "../api/client";
 
 /// Connect with an access key (agents, scripts, the owner's first key), or
@@ -68,6 +69,7 @@ export default function Connect({ onConnected }: { onConnected: (c: Connection) 
 
   return (
     <div className="connect">
+      <ConnectGround />
       <form onSubmit={submit}>
         <h1>Hyrust</h1>
         <div className="connect-modes">
