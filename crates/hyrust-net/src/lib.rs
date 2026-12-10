@@ -832,18 +832,22 @@ impl Fetcher {
             attempt += 1;
             self.await_bandwidth(shown, contexts).await?;
             let permit = self.polite(host).await;
+            struct InFlight<'a>(&'a std::sync::atomic::AtomicU64);
+            impl Drop for InFlight<'_> {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             {
                 use std::sync::atomic::Ordering::Relaxed;
                 self.stats.requests.fetch_add(1, Relaxed);
                 self.stats.in_flight.fetch_add(1, Relaxed);
             }
+            let _in_flight = InFlight(&self.stats.in_flight);
             let outcome = self.get_once(client, host, url, headers).await;
-            {
-                use std::sync::atomic::Ordering::Relaxed;
-                self.stats.in_flight.fetch_sub(1, Relaxed);
-                if outcome.is_err() {
-                    self.stats.errors.fetch_add(1, Relaxed);
-                }
+            drop(_in_flight);
+            if outcome.is_err() {
+                self.stats.errors.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             drop(permit);
             self.record_bandwidth(contexts, outcome.as_ref().map(|f| f.bytes.len() as u64).unwrap_or(0));
@@ -899,13 +903,13 @@ impl Fetcher {
     /// exit as `route`, then keep its clearance cookies (in the shared jar)
     /// and user agent (per host) for the retry and every later request.
     async fn solve(&self, route: &str, host: &str, url: &str, failed_at: Instant) -> Result<()> {
+        let _one = self.solving.lock().await;
         let routing = self.routing();
         if routing.solver_url.is_empty() {
             return Err(NetError::Solver(format!(
                 "{url} answered with a challenge page and no FlareSolverr is configured (settings page)"
             )));
         }
-        let _one = self.solving.lock().await;
         if let Some(s) = self.solved.lock().expect("solved lock poisoned").get(host)
             && s.at > failed_at
         {
@@ -1047,6 +1051,7 @@ impl Fetcher {
     /// Where a route (None or "" = base) comes out, remembered for a few
     /// minutes so a run of jobs asks once.
     pub async fn exit_of(&self, route: Option<&str>) -> Result<Exit> {
+        // its own key: `verify_route` keeps only exits it has checked
         let key = format!("where:{}", route.map(str::trim).unwrap_or("").to_ascii_lowercase());
         if let Some((at, exit)) = self.exits.lock().expect("exits lock poisoned").get(&key)
             && at.elapsed() < EXIT_CHECK_TTL

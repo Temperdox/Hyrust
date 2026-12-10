@@ -451,4 +451,14 @@ async fn content_rules_apply_to_the_compatible_api() {
     assert_eq!(s, StatusCode::NOT_FOUND);
     let (_, v, _, _) = call(&fx, "GET", &format!("/get_files/file_metadata?file_id={cat}"), Some(&user_key), None).await;
     assert!(v["metadata"][0]["file_id"].is_null(), "hidden looks unknown: {v}");
+    let (_, v, _, _) = call(&fx, "GET", &format!("/get_files/file_hashes?file_id={cat}&desired_hash_type=md5"), Some(&user_key), None).await;
+    assert_eq!(v["hashes"], json!({}));
+
+    let cat_url = "https://example.test/hidden-cat.png";
+    let (_, d, _, _) = call(&fx, "GET", &format!("/get_files/file_metadata?file_id={cat}"), Some(&fx.key), None).await;
+    let cat_hash = d["metadata"][0]["hash"].as_str().unwrap().to_string();
+    let (s, _, _, _) = call(&fx, "POST", "/add_urls/associate_url", Some(&fx.key), Some(json!({ "hash": cat_hash, "url_to_add": cat_url }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v, _, _) = call(&fx, "GET", &format!("/add_urls/get_url_files?url={cat_url}"), Some(&user_key), None).await;
+    assert_eq!(v["url_file_statuses"], json!([]));
 }

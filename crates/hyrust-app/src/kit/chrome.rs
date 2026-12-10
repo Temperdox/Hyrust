@@ -11,8 +11,37 @@ use super::tokens::{Mode, RADIUS_SM, hex, mix, rgba, tokens};
 
 // ------------------------------------------------------------------- rail
 
-/// `.rail`'s width: the dark strip down the left.
-pub const RAIL_W: f32 = 76.0;
+/// `.rail`'s width: the dark strip down the left, a button and 11 either
+/// side.
+pub const RAIL_W: f32 = 86.0;
+
+/// `.rail-btn`'s size: room enough that a count in its corner's notch
+/// keeps clear of the icon, which stays in the middle.
+pub const RAIL_BTN: f32 = 64.0;
+
+/// The small rail's, for a window too short for the full one: buttons as
+/// they were, the count a small pill on the corner, no notch.
+pub const RAIL_W_SMALL: f32 = 76.0;
+pub const RAIL_BTN_SMALL: f32 = 46.0;
+
+/// Which rail this frame has: the frame decides from the window's height
+/// before drawing it (`set_rail_small`), the buttons follow.
+pub fn set_rail_small(ctx: &egui::Context, small: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("rail-small"), small));
+}
+
+pub fn rail_small(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("rail-small"))).unwrap_or(false)
+}
+
+/// This frame's rail button size and rail width.
+pub fn rail_btn(ctx: &egui::Context) -> f32 {
+    if rail_small(ctx) { RAIL_BTN_SMALL } else { RAIL_BTN }
+}
+
+pub fn rail_w(ctx: &egui::Context) -> f32 {
+    if rail_small(ctx) { RAIL_W_SMALL } else { RAIL_W }
+}
 
 /// `LogoMark`: three rounded bars in the fixed rose gradient, 30px.
 pub fn logo(ui: &mut Ui) -> Response {
@@ -32,38 +61,251 @@ pub fn logo_in(ui: &mut Ui, from: Color32, to: Color32) -> Response {
     response
 }
 
-/// `.rail-btn`: a 46px rounded square holding an icon. The open page's is
-/// filled with the accent gradient; `badge` is the small count on its
-/// corner (`None` or empty for none).
+/// `.rail-btn`: a [`RAIL_BTN`] rounded square holding an icon. The open page's is
+/// filled with the accent gradient; `badge` is the count in a notch in its
+/// corner ([`notched_box`]; `None` or empty for none).
 pub fn rail_button(ui: &mut Ui, icon: &Icon, active: bool, badge: Option<&str>) -> Response {
     let t = tokens(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::click());
+    let small = rail_small(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(if small { RAIL_BTN_SMALL } else { RAIL_BTN }), Sense::click());
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if !ui.is_rect_visible(rect) {
+        return response;
     }
     let h = fade(ui.ctx(), response.id.with("hover"), response.hovered(), paint::QUICK);
     let painter = ui.painter();
     if response.has_focus() {
         painter.add(paint::ring_shape(rect, 14.0, 3.0, t.accent_ring));
     }
-    let ink = if active {
-        paint::gradient(painter, rect, 14.0, 135.0, t.grad.0, t.grad.1);
-        Color32::WHITE
+    let badge = badge.filter(|b| !b.is_empty());
+    if small {
+        // the small rail's: a plain box, the count a pill on its corner
+        let ink = if active {
+            paint::gradient(painter, rect, 14.0, 135.0, t.grad.0, t.grad.1);
+            Color32::WHITE
+        } else {
+            painter.rect_filled(rect, corner(14.0), rgba(255, 255, 255, 0.08 * h));
+            lerp(t.rail_text, Color32::WHITE, h)
+        };
+        icon::paint(painter, icon, rect.center(), ink);
+        if let Some(count) = badge {
+            // .badge: 10px bold, line-height 1, padding 3px 5px, 4px in from the corner
+            let galley = text::line(ui.ctx(), count, 10.0, BOLD, Color32::WHITE, 1.0);
+            let size = galley.size() + vec2(10.0, 6.0);
+            let pill = Rect::from_min_size(pos2(rect.right() - 4.0 - size.x, rect.top() + 4.0), size);
+            painter.rect_filled(pill, corner(size.y / 2.0), t.accent);
+            painter.galley(pill.min + vec2(5.0, 3.0), galley, Color32::WHITE);
+        }
+        return response;
+    }
+    let count = badge.map(|b| NotchCount::new(ui.ctx(), b));
+    let (fill, ink) = if active {
+        (BoxFill::Gradient(135.0, t.grad.0, t.grad.1), Color32::WHITE)
     } else {
         // hover: rgba(255, 255, 255, 0.08), and the icon turns white
-        painter.rect_filled(rect, corner(14.0), rgba(255, 255, 255, 0.08 * h));
-        lerp(t.rail_text, Color32::WHITE, h)
+        (BoxFill::Solid(rgba(255, 255, 255, 0.08 * h)), lerp(t.rail_text, Color32::WHITE, h))
     };
+    notched_box(painter, rect, 14.0, fill, Stroke::NONE, count.as_ref());
     icon::paint(painter, icon, rect.center(), ink);
-    if let Some(count) = badge.filter(|b| !b.is_empty()) {
-        // .badge: 10px bold, line-height 1, padding 3px 5px, 4px in from the corner
-        let galley = text::line(ui.ctx(), count, 10.0, BOLD, Color32::WHITE, 1.0);
-        let size = galley.size() + vec2(10.0, 6.0);
-        let pill = Rect::from_min_size(pos2(rect.right() - 4.0 - size.x, rect.top() + 4.0), size);
-        painter.rect_filled(pill, corner(size.y / 2.0), t.accent);
-        painter.galley(pill.min + vec2(5.0, 3.0), galley, Color32::WHITE);
-    }
     response
+}
+
+/// One button in a [`rail_group`].
+pub struct GroupButton<'a> {
+    pub icon: &'a Icon,
+    pub hint: &'a str,
+    pub active: bool,
+    /// The count in its corner's notch.
+    pub badge: Option<&'a str>,
+}
+
+/// The group's box, this much wider than its buttons either side.
+const GROUP_SIDE: f32 = 5.0;
+/// The box's height when folded: tall enough for "admin" on its side.
+const GROUP_SHUT_H: f32 = 132.0;
+/// The fold-away arrow's row at the top of the open box.
+const GROUP_ARROW_H: f32 = 30.0;
+/// Room inside the box above the arrow and under the last button.
+const GROUP_PAD: f32 = 6.0;
+/// The bounce: a spring's damping (under 1 overshoots, once and a little)
+/// and its stiffness (how quickly it gets there), and when it has settled.
+const SPRING_ZETA: f32 = 0.55;
+const SPRING_OMEGA: f32 = 14.0;
+const SPRING_FOR: f32 = 0.9;
+
+/// The least an open [`rail_group`] takes: its arrow and one button.
+pub fn group_least(ctx: &egui::Context) -> f32 {
+    2.0 * GROUP_PAD + GROUP_ARROW_H + 8.0 + rail_btn(ctx)
+}
+
+/// How far a spring let go at 0 has come `t` seconds later: from 0 to 1,
+/// a little past 1 (the bounce) and back, settled by [`SPRING_FOR`].
+pub fn spring(t: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= SPRING_FOR {
+        return 1.0;
+    }
+    let wd = SPRING_OMEGA * (1.0 - SPRING_ZETA * SPRING_ZETA).sqrt();
+    let decay = (-SPRING_ZETA * SPRING_OMEGA * t).exp();
+    1.0 - decay * ((wd * t).cos() + SPRING_ZETA * SPRING_OMEGA / wd * (wd * t).sin())
+}
+
+/// A group of rail buttons that folds away: folded, a tall box with
+/// `label` on its side in the title's rolling colours (lit like an open
+/// button when one of its pages is open, a total of its counts in its
+/// corner's notch); pressed, it opens with a bounce at its foot. Open, an
+/// arrow at its top, softly lifting, folds it again with the same bounce.
+/// Its buttons scroll inside it when they need more than `room`, fading
+/// at the edge where there are more. `open` is the
+/// caller's to keep. Gives the button pressed, by its place in `buttons`,
+/// and for a right-click where its menu goes.
+pub fn rail_group(ui: &mut Ui, label: &str, open: &mut bool, buttons: &[GroupButton], room: f32, count: Option<&str>) -> Option<(usize, Option<egui::Pos2>)> {
+    use std::f64::consts::TAU;
+    let t = tokens(ui.ctx());
+    let id = egui::Id::unique(("rail-group", label));
+    let now = ui.input(|i| i.time);
+    // which way it last went, and when: none at first, so it starts settled
+    let (was, since) = ui.data(|d| d.get_temp::<(bool, f64)>(id)).unwrap_or((*open, f64::NEG_INFINITY));
+    let since = if was == *open {
+        since
+    } else {
+        ui.data_mut(|d| d.insert_temp(id, (*open, now)));
+        now
+    };
+    let k = spring((now - since) as f32);
+    if k < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    // 0 folded, 1 open, past either end in the bounce
+    let s = if *open { k } else { 1.0 - k };
+    let btn = rail_btn(ui.ctx());
+    let shut_h = if rail_small(ui.ctx()) { GROUP_SHUT_H - 22.0 } else { GROUP_SHUT_H };
+    let width = btn + 2.0 * GROUP_SIDE;
+    let buttons_h = buttons.len() as f32 * (btn + 8.0) - 8.0;
+    // the room left on the rail, and never less than the arrow and a
+    // button (in a window too short even for that the rail scrolls)
+    let least = group_least(ui.ctx());
+    // with too little room even for that, it opens whole and the rail
+    // scrolls instead
+    let whole = 2.0 * GROUP_PAD + GROUP_ARROW_H + 8.0 + buttons_h;
+    let open_h = if room < least { whole } else { whole.min(room) };
+    let height = (shut_h + (open_h - shut_h) * s).max(btn);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let face = ui.interact(rect, id.with("face"), if *open { Sense::hover() } else { Sense::click() });
+    let painter = ui.painter().clone();
+    let lit = !*open && buttons.iter().any(|b| b.active);
+    let hover = fade(ui.ctx(), id.with("hover"), !*open && face.hovered(), paint::QUICK);
+    // a box of its own on the rail: a lighter ground than the rail's, and
+    // an edge in the accent
+    let fill = if lit { BoxFill::Gradient(135.0, t.grad.0, t.grad.1) } else { BoxFill::Solid(rgba(255, 255, 255, 0.07 + 0.04 * hover)) };
+    let edge = if lit { Color32::TRANSPARENT } else { t.accent.gamma_multiply(0.55) };
+    let count = count.filter(|c| !c.is_empty() && !*open).map(|c| NotchCount::new(ui.ctx(), c));
+    notched_box(&painter, rect, 18.0, fill, Stroke::new(1.0, edge), count.as_ref());
+
+    // folded: the label on its side, fading as the box opens
+    let shown = (1.0 - s * 2.5).clamp(0.0, 1.0);
+    if shown > 0.0 {
+        let g = text::spaced(ui.ctx(), label, if rail_small(ui.ctx()) { 13.0 } else { 15.0 }, 800.0, Color32::WHITE, text::NORMAL, 1.2);
+        let time = now as f32;
+        let centre = rect.center() + vec2(0.0, if count.is_some() { 8.0 } else { 0.0 });
+        text::paint_by_turned(&painter.with_clip_rect(rect), centre, g, |p| {
+            let c = if lit { Color32::WHITE } else { shimmer(p - centre, time, true) };
+            c.gamma_multiply(shown)
+        });
+        if !*open && face.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if !*open {
+            super::tooltip(ui, &face, &format!("{label}: press to show its buttons"));
+        }
+    }
+    if !*open && face.clicked() {
+        *open = true;
+    }
+
+    // open: the arrow and the buttons, clipped to the box as it grows
+    let mut pressed = None;
+    let seen = (s * 2.0 - 0.5).clamp(0.0, 1.0);
+    if s > 0.1 {
+        let inner = Rect::from_min_max(rect.min + vec2(GROUP_SIDE, GROUP_PAD), rect.max - vec2(GROUP_SIDE, GROUP_PAD));
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id.with("inside")).max_rect(inner).layout(egui::Layout::top_down(egui::Align::Center)));
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        child.multiply_opacity(seen);
+        child.spacing_mut().item_spacing.y = 8.0;
+        let (arrow, a) = child.allocate_exact_size(vec2(btn, GROUP_ARROW_H), Sense::click());
+        let ah = fade(ui.ctx(), id.with("arrow"), a.hovered(), paint::QUICK);
+        child.painter().rect_filled(arrow, corner(10.0), rgba(255, 255, 255, 0.08 * ah));
+        // a soft lift and back, over and over: it folds up
+        let lift = 2.5 * (0.5 - 0.5 * (now * TAU / 1.8).cos()) as f32;
+        icon::paint(child.painter(), &icon::CHEVRON_UP, arrow.center() - vec2(0.0, lift), lerp(t.rail_text, Color32::WHITE, ah));
+        if *open {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            if a.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            super::tooltip(ui, &a, &format!("fold the {label} buttons away"));
+            if a.clicked() {
+                *open = false;
+            }
+        }
+        let left = (inner.bottom() - child.cursor().top()).max(0.0);
+        // the fades reach the box's edge, inside its line and its rounded foot
+        let list = Rect::from_min_max(pos2(rect.left() + 1.0, child.cursor().top()), rect.max - vec2(1.0, 1.0));
+        let out = egui::ScrollArea::vertical()
+            .id_salt(id.with("scroll"))
+            .max_height(left)
+            .auto_shrink([false, true])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(&mut child, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    for (at, b) in buttons.iter().enumerate() {
+                        let r = rail_button(ui, b.icon, b.active, b.badge);
+                        super::tooltip(ui, &r, b.hint);
+                        if !*open {
+                            continue;
+                        }
+                        if r.clicked() {
+                            pressed = Some((at, None));
+                        } else if r.secondary_clicked() {
+                            pressed = Some((at, Some(pos2(r.rect.right() + 8.0, r.rect.top()))));
+                        }
+                    }
+                });
+            });
+        // more above or below: the buttons fade into the box's ground there
+        scroll_fades(child.painter(), list, &out, lerp(t.rail, Color32::WHITE, 0.07), 17.0, now);
+    }
+    pressed
+}
+
+/// Where a scrolled list (`out`, shown in `area`) has more above or below,
+/// it fades into `ground` there; below, a chevron, softly sinking, says
+/// there is more to scroll to. `foot` rounds the area's bottom corners, so
+/// the fade keeps inside a rounded box's line. `now` is the time, in seconds.
+pub fn scroll_fades<R>(painter: &egui::Painter, area: Rect, out: &egui::scroll_area::ScrollAreaOutput<R>, ground: Color32, foot: f32, now: f64) {
+    let offset = out.state.clamped_offset().y;
+    let (above, below) = (offset, out.content_size.y - offset - out.inner_rect.height());
+    if above > 1.0 {
+        let band = Rect::from_min_size(area.min, vec2(area.width(), 18.0));
+        paint::gradient_by(painter, band, 0.0, |q| ground.gamma_multiply(1.0 - ((q.y - band.top()) / band.height()).clamp(0.0, 1.0)));
+    }
+    if below > 1.0 {
+        let band = Rect::from_min_max(pos2(area.left(), area.bottom() - 30.0), area.max);
+        paint::gradient_corners(painter, band, [0.0, 0.0, foot, foot], |q| {
+            // solid over the chevron's ground, fading above it
+            let k = ((q.y - band.top()) / 16.0).clamp(0.0, 1.0);
+            ground.gamma_multiply(k)
+        });
+        let t = tokens(painter.ctx());
+        let sink = 2.0 * (0.5 - 0.5 * (now * std::f64::consts::TAU / 1.6).cos()) as f32;
+        icon::paint(painter, &icon::CHEVRON_DOWN, pos2(area.center().x, area.bottom() - 11.0 + sink), t.rail_text);
+        painter.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    }
 }
 
 // ------------------------------------------------------------------- tabs
@@ -217,35 +459,125 @@ pub fn stat_box(ui: &mut Ui, label: &str, value: &str, height: f32, ink: Option<
     response
 }
 
-/// The notched box's measures (the web app's `bellPath`, the same
-/// numbers): a count's circle of radius `NOTCH_BADGE` sits in the box's
-/// top-right corner, its centre `NOTCH_IN` in from the top and the right;
-/// the box's edge bends around it `NOTCH_GAP` away, joining the top and
-/// right edges with rounds of `NOTCH_JOIN`; the other corners are 12.
+/// A count in a notch cut from a box's top-right corner (the web app's
+/// `Notched.tsx`, the same measures): the count's pill (a circle for one
+/// or two digits) sits in the corner, its right end's centre `NOTCH_IN` in
+/// from the top and the right, `NOTCH_BADGE` its ends' radius; the box's
+/// edge bends around it `NOTCH_GAP` away, joining the top and right edges
+/// with rounds of `NOTCH_JOIN`. Any box can carry one: [`notched_box`].
 pub const NOTCH_BADGE: f32 = 10.0;
 pub const NOTCH_GAP: f32 = 3.0;
 pub const NOTCH_IN: f32 = 10.0;
 pub const NOTCH_JOIN: f32 = 6.0;
 
-/// The outline of a 12-cornered box with the notch in its top-right corner,
-/// clockwise from the top of its left edge, inset half a point so a 1 pt
-/// line on it is crisp. Where the count's circle goes: [`notch_centre`].
-pub fn notched_outline(rect: Rect) -> Vec<egui::Pos2> {
+/// The count on a notched box, laid out: `.notch-count`, 10.5px heavy
+/// (8.5px for three characters or more), 5px either side, 20 high.
+pub struct NotchCount {
+    galley: std::sync::Arc<egui::Galley>,
+    /// How much longer than a circle its pill is.
+    pub len: f32,
+}
+
+impl NotchCount {
+    pub fn new(ctx: &egui::Context, words: &str) -> Self {
+        let many = words.chars().count() > 2;
+        let galley = text::line(ctx, words, if many { 8.5 } else { 10.5 }, 800.0, Color32::WHITE, 1.0);
+        let len = (galley.size().x + 10.0 - 2.0 * NOTCH_BADGE).max(0.0);
+        Self { galley, len }
+    }
+
+    /// Where its pill is on a box `rect`.
+    pub fn pill(&self, rect: Rect) -> Rect {
+        let c = notch_centre(rect);
+        Rect::from_min_max(pos2(c.x - self.len - NOTCH_BADGE, c.y - NOTCH_BADGE), pos2(c.x + NOTCH_BADGE, c.y + NOTCH_BADGE))
+    }
+}
+
+/// What a box is filled with.
+#[derive(Clone, Copy)]
+pub enum BoxFill {
+    Solid(Color32),
+    /// A CSS `linear-gradient(<degrees>deg, from, to)`.
+    Gradient(f32, Color32, Color32),
+}
+
+/// A box with corners of `radius`, filled and lined, with `count` in a
+/// notch in its top-right corner (or plain, without one). The box's
+/// shadow is the caller's: [`notch_shadow_clips`] keeps one out of the cut.
+pub fn notched_box(painter: &egui::Painter, rect: Rect, radius: f32, fill: BoxFill, line: Stroke, count: Option<&NotchCount>) {
+    let t = tokens(painter.ctx());
+    let Some(count) = count else {
+        match fill {
+            BoxFill::Solid(c) => {
+                painter.rect(rect, corner(radius), c, line, StrokeKind::Inside);
+            }
+            BoxFill::Gradient(deg, a, b) => {
+                paint::gradient(painter, rect, radius, deg, a, b);
+                painter.rect_stroke(rect, corner(radius), line, StrokeKind::Inside);
+            }
+        }
+        return;
+    };
+    let points = notched_outline(rect, radius, count.len);
+    let colour: Box<dyn Fn(egui::Pos2) -> Color32> = match fill {
+        BoxFill::Solid(c) => Box::new(move |_| c),
+        BoxFill::Gradient(deg, a, b) => {
+            let angle = deg.to_radians();
+            let dir = vec2(angle.sin(), -angle.cos());
+            let len = (rect.width() * dir.x.abs() + rect.height() * dir.y.abs()).max(0.001);
+            let centre = rect.center();
+            Box::new(move |p| lerp(a, b, (p - centre).dot(dir) / len + 0.5))
+        }
+    };
+    fill_outline(painter, &points, colour);
+    if line.width > 0.0 && line.color != Color32::TRANSPARENT {
+        painter.add(egui::Shape::closed_line(points, line));
+    }
+    let pill = count.pill(rect);
+    // box-shadow: 0 2px 6px, the accent at 45%
+    paint::shadow(painter, pill.translate(vec2(0.0, 2.0)), NOTCH_BADGE, super::tokens::Shade { y: 0.0, blur: 6.0, color: t.accent.gamma_multiply(0.45) });
+    paint::gradient(painter, pill, NOTCH_BADGE, 135.0, t.grad.0, t.grad.1);
+    painter.galley(pill.center() - count.galley.size() / 2.0, count.galley.clone(), Color32::WHITE);
+}
+
+/// Where a notched box's shadow may fall, so none shows in the cut: all
+/// below the notch, and left of it above.
+pub fn notch_shadow_clips(rect: Rect, count: &NotchCount) -> [Rect; 2] {
+    let below = NOTCH_IN + NOTCH_BADGE + NOTCH_GAP;
+    let left_of = rect.right() - NOTCH_IN - count.len - NOTCH_BADGE - NOTCH_GAP - NOTCH_JOIN;
+    let far = 80.0;
+    [
+        Rect::from_min_max(pos2(rect.left() - far, rect.top() + below), pos2(rect.right() + far, rect.bottom() + far)),
+        Rect::from_min_max(pos2(rect.left() - far, rect.top() - far), pos2(left_of, rect.top() + below)),
+    ]
+}
+
+/// The outline of a box with corners of `radius` and the notch in its
+/// top-right corner for a pill `len` longer than a circle, clockwise from
+/// the top of its left edge, inset half a point so a 1 pt line on it is
+/// crisp. Where the count's pill goes: [`NotchCount::pill`].
+pub fn notched_outline(rect: Rect, radius: f32, len: f32) -> Vec<egui::Pos2> {
     use std::f32::consts::{FRAC_PI_2, PI, TAU};
     let r = rect.shrink(0.5);
     let (l, t, rt, b) = (r.left(), r.top(), r.right(), r.bottom());
-    let big = 12.0;
+    let big = radius.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
     let notch = NOTCH_BADGE + NOTCH_GAP;
     let f = NOTCH_JOIN;
-    let c = notch_centre(rect);
-    // each join's centre is f inside its edge and notch + f from the notch's centre
+    let cr = notch_centre(rect);
+    // each join's centre is f inside its edge and notch + f from its end's centre
     let reach = ((notch + f).powi(2) - (NOTCH_IN - f).powi(2)).sqrt();
-    let f1 = pos2(c.x - reach, t + f);
-    let f2 = pos2(rt - f, c.y + reach);
+    // the pill's left end, kept clear of the box's left edge
+    let cl = pos2((cr.x - len.max(0.0)).max(l + f + reach), cr.y);
+    let f1 = pos2(cl.x - reach, t + f);
+    let f2 = pos2(rt - f, cr.y + reach);
     let angle = |from: egui::Pos2, to: egui::Pos2| (to.y - from.y).atan2(to.x - from.x);
-    let mut out = Vec::with_capacity(96);
+    let mut out = Vec::with_capacity(128);
     // an arc in screen terms: clockwise is a growing angle (y runs down)
     let mut arc = |centre: egui::Pos2, radius: f32, from: f32, sweep: f32| {
+        if radius <= 0.0 {
+            out.push(centre);
+            return;
+        }
         let steps = ((sweep.abs() * radius / 2.0).ceil() as usize).clamp(4, 48);
         for i in 0..=steps {
             let a = from + sweep * i as f32 / steps as f32;
@@ -253,24 +585,29 @@ pub fn notched_outline(rect: Rect) -> Vec<egui::Pos2> {
         }
     };
     let cw = |from: f32, to: f32| (to - from).rem_euclid(TAU);
-    arc(pos2(l + big, t + big), big, PI, FRAC_PI_2);
+    // on a narrow box the top-left corner gives way to the left join
+    let tl = big.min(f1.x - l).max(0.0);
+    arc(pos2(l + tl, t + tl), tl, PI, FRAC_PI_2);
     let a1 = -FRAC_PI_2;
-    let a1e = angle(f1, c);
-    arc(f1, f, a1, cw(a1, a1e));
-    // the notch, the long way round through its bottom left (counter-clockwise)
-    let n1 = angle(c, f1);
-    let n2 = angle(c, f2);
-    arc(c, notch, n1, -(n1 - n2).rem_euclid(TAU));
-    let a2 = angle(f2, c);
+    arc(f1, f, a1, cw(a1, angle(f1, cl)));
+    // the notch the long way round: down the pill's left end (counter-
+    // clockwise), along under it, up its right end
+    let n1 = angle(cl, f1);
+    arc(cl, notch, n1, -(n1 - FRAC_PI_2).rem_euclid(TAU));
+    let n2 = angle(cr, f2);
+    arc(cr, notch, FRAC_PI_2, -(FRAC_PI_2 - n2).rem_euclid(TAU));
+    let a2 = angle(f2, cr);
     arc(f2, f, a2, cw(a2, 0.0));
     // on a short box the right join runs low: the corner under it gives way
     let low = (b - f2.y).clamp(0.0, big);
     arc(pos2(rt - low, b - low), low, 0.0, FRAC_PI_2);
     arc(pos2(l + big, b - big), big, FRAC_PI_2, FRAC_PI_2);
+    out.dedup_by(|a, b| a.distance(*b) < 1e-3);
     out
 }
 
-/// Where a notched box's count circle sits (see [`notched_outline`]).
+/// Where a notched box's count sits: its pill's right end's centre (see
+/// [`notched_outline`]).
 pub fn notch_centre(rect: Rect) -> egui::Pos2 {
     pos2(rect.right() - NOTCH_IN, rect.top() + NOTCH_IN)
 }
@@ -321,15 +658,44 @@ pub fn triangulate(points: &[egui::Pos2]) -> Vec<u32> {
     out
 }
 
-/// Fill and line a closed outline of any shape (see [`triangulate`]).
-pub fn paint_outline(painter: &egui::Painter, points: Vec<egui::Pos2>, fill: Color32, line: Stroke) {
-    let mut mesh = egui::Mesh::default();
-    for &p in &points {
-        mesh.colored_vertex(p, fill);
+/// Fill a closed outline of any shape (see [`triangulate`]), the colour at
+/// each point `colour` gives, its edge anti-aliased over a pixel as egui's
+/// own shapes are.
+pub fn fill_outline(painter: &egui::Painter, points: &[egui::Pos2], colour: impl Fn(egui::Pos2) -> Color32) {
+    let n = points.len();
+    if n < 3 {
+        return;
     }
-    mesh.indices = triangulate(&points);
+    let feather = 0.5 / painter.ctx().pixels_per_point();
+    let area: f32 = (0..n).map(|i| {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        a.x * b.y - b.x * a.y
+    }).sum();
+    // outward, whichever way round the outline runs
+    let side = if area > 0.0 { 1.0 } else { -1.0 };
+    let normal = |a: egui::Pos2, b: egui::Pos2| {
+        let d = (b - a).normalized();
+        vec2(-d.y, d.x) * -side
+    };
+    let mut mesh = egui::Mesh::default();
+    let mut inner = Vec::with_capacity(n);
+    for i in 0..n {
+        let (prev, p, next) = (points[(i + n - 1) % n], points[i], points[(i + 1) % n]);
+        let m = (normal(prev, p) + normal(p, next)).normalized();
+        let (a, b) = (p - m * feather, p + m * feather);
+        inner.push(a);
+        mesh.colored_vertex(a, colour(a));
+        mesh.colored_vertex(b, Color32::TRANSPARENT);
+    }
+    for tri in triangulate(&inner).chunks(3) {
+        mesh.add_triangle(2 * tri[0], 2 * tri[1], 2 * tri[2]);
+    }
+    for i in 0..n as u32 {
+        let j = (i + 1) % n as u32;
+        mesh.add_triangle(2 * i, 2 * i + 1, 2 * j + 1);
+        mesh.add_triangle(2 * i, 2 * j + 1, 2 * j);
+    }
     painter.add(egui::Shape::mesh(mesh));
-    painter.add(egui::Shape::closed_line(points, line));
 }
 
 /// A saved connection in [`connection_box`]'s list.
@@ -465,7 +831,8 @@ pub fn role_color(role: &str, t: &crate::kit::Tokens) -> Color32 {
 /// Who is here, as Discord shows a person: a card ringed in the accent
 /// gradient with a wash of it behind the picture, the picture in its own
 /// ring with the status dot, the name in the gradient, a role badge, and a
-/// cog for the settings.
+/// cog for the account (in the Hyrust view: where you are signed in,
+/// password, recovery code; for a key, the settings page).
 pub fn user_card(ui: &mut Ui, card: &UserCard, height: f32) -> UserPress {
     let t = tokens(ui.ctx());
     let name = text::line(ui.ctx(), card.name, 13.5, BOLD, t.text, text::NORMAL);
@@ -616,6 +983,17 @@ pub fn tag_color(mode: Mode, hue: u32) -> Color32 {
     hsl(hue as f32, 0.70, if mode == Mode::Dark { 0.74 } else { 0.34 })
 }
 
+/// The title's rolling colours: pastel bands winding through text, `p`
+/// from the text's start, at `time` seconds; light on a dark ground
+/// (`dark`), deeper on a light one. The rail's sideways "admin" too.
+pub fn shimmer(p: Vec2, time: f32, dark: bool) -> Color32 {
+    let (x, y) = (p.x * 0.014, p.y * 0.035);
+    // the ground the colours lie on is bent by slower sines, so the bands wind
+    let bend = 0.9 * (x * 0.7 - time * 0.31 + y).sin() + 0.5 * (x * 1.9 + time * 0.47 - y * 1.6).sin();
+    let hue = (time * 22.0 + (x + bend) * 95.0 + 40.0 * (y * 2.0 + time * 0.8 + x).sin()).rem_euclid(360.0);
+    if dark { hsl(hue, 0.85, 0.80) } else { hsl(hue, 0.62, 0.42) }
+}
+
 /// CSS `hsl()`.
 pub fn hsl(h: f32, s: f32, l: f32) -> Color32 {
     let a = s * l.min(1.0 - l);
@@ -757,9 +1135,11 @@ mod tests {
     #[test]
     fn the_notched_box_is_filled_whole_and_once() {
         // the triangles cover the outline's area exactly: none missing, none twice
-        for (w, h) in [(60.0, 52.0), (60.0, 40.0), (60.0, 34.0), (90.0, 52.0)] {
+        // the bell's boxes, rail buttons (46, corners 14), and pills for
+        // one or two digits (0) and for "1.2k" (8)
+        for (w, h, radius, len) in [(60.0, 52.0, 12.0, 0.0), (60.0, 40.0, 12.0, 0.0), (60.0, 34.0, 12.0, 0.0), (90.0, 52.0, 12.0, 0.0), (46.0, 46.0, 14.0, 0.0), (46.0, 46.0, 14.0, 8.0), (90.0, 40.0, 12.0, 14.0)] {
             let rect = Rect::from_min_size(pos2(100.0, 20.0), vec2(w, h));
-            let pts = notched_outline(rect);
+            let pts = notched_outline(rect, radius, len);
             let tri = triangulate(&pts);
             let shoelace: f32 = (0..pts.len()).map(|i| {
                 let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
@@ -772,10 +1152,24 @@ mod tests {
             assert!((shoelace - filled).abs() < 0.5, "{w}x{h}: outline {shoelace}, filled {filled}");
             // the notch takes a bite out of the corner: less than the plain box
             assert!(shoelace < (w - 1.0) * (h - 1.0) - 100.0);
-            // the outline keeps clear of the count's circle by the gap
+            // the outline keeps clear of the count's pill by the gap
             let c = notch_centre(rect);
-            assert!(pts.iter().all(|p| p.distance(c) >= NOTCH_BADGE + NOTCH_GAP - 0.6));
+            let to_pill = |p: egui::Pos2| p.distance(pos2(p.x.clamp(c.x - len, c.x), c.y));
+            assert!(pts.iter().all(|p| to_pill(*p) >= NOTCH_BADGE + NOTCH_GAP - 0.6), "{w}x{h} {len}");
+            // and inside the box
+            assert!(pts.iter().all(|p| rect.expand(0.01).contains(*p)), "{w}x{h} {len}");
         }
+    }
+
+    #[test]
+    fn the_group_bounces_once_a_little_and_settles() {
+        assert_eq!(spring(0.0), 0.0);
+        assert_eq!(spring(SPRING_FOR), 1.0);
+        let path: Vec<f32> = (0..=90).map(|i| spring(i as f32 / 100.0)).collect();
+        let most = path.iter().cloned().fold(0.0, f32::max);
+        // past its place, by less than a fifth, then back
+        assert!(most > 1.03 && most < 1.2, "{most}");
+        assert!((path[89] - 1.0).abs() < 0.01, "{}", path[89]);
     }
 
     #[test]

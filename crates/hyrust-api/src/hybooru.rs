@@ -541,17 +541,23 @@ async fn file(
         };
         return Ok(([(header::CONTENT_TYPE, mime.mime_type())], bytes).into_response());
     }
-    let Some((path, _)) = blocking(move || lib.content_path(id)).await? else {
+    let Some((path, mime)) = blocking(move || lib.content_path(id)).await? else {
         return Err(ApiError::not_found("no such file"));
     };
     if !path.exists() {
         return Err(ApiError::not_found("file is missing from the file store"));
     }
-    let res = ServeFile::new(path)
+    let mut res = ServeFile::new(path)
         .oneshot(req)
         .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(res.into_response())
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .into_response();
+    let h = res.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, axum::http::HeaderValue::from_static("nosniff"));
+    if matches!(mime, hyrust_core::Mime::ImageSvg | hyrust_core::Mime::TextHtml) {
+        h.insert(header::CONTENT_SECURITY_POLICY, axum::http::HeaderValue::from_static("default-src 'none'; sandbox"));
+    }
+    Ok(res)
 }
 
 #[cfg(test)]

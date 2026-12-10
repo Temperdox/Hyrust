@@ -134,8 +134,13 @@ async fn vendor(pages: Pages, Path(path): Path<String>, headers: HeaderMap) -> R
         res
     };
     if let Some(d) = &pages.dir
+        && !path.contains('\\')
+        && !path.contains(':')
         && path.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
-        && let Ok(bytes) = std::fs::read(d.join("vendor").join(&path))
+        && let Ok(root) = std::fs::canonicalize(d.join("vendor"))
+        && let Ok(target) = std::fs::canonicalize(d.join("vendor").join(&path))
+        && target.starts_with(&root)
+        && let Ok(bytes) = std::fs::read(&target)
     {
         return reply(bytes, false);
     }
@@ -247,6 +252,11 @@ async fn authenticate(State(state): State<SharedState>, mut req: Request, next: 
     let open = is_open(&path);
     let peer = req.extensions().get::<axum::extract::ConnectInfo<crate::tls::PeerAddr>>().map(|c| c.0.0);
     let mut caller = if state.config.no_auth {
+        if crate::auth::foreign_origin(req.headers(), &state.config.allowed_origins) {
+            return Err(ApiError::forbidden(
+                "this Hyrust takes no sign-in, so it only answers its own pages: a page from another site may not use it (hyrustd --allow-origin lets one in)",
+            ));
+        }
         Some(Caller::local())
     } else if let Some(u) = identity::proxy_user(&state, peer, req.headers()).await? {
         Some(Caller::from_session(u))

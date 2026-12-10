@@ -239,13 +239,16 @@ impl TlsListener {
         let (tx, rx) = mpsc::channel(64);
         tokio::spawn(async move {
             loop {
-                let (stream, addr) = match tcp.accept().await {
-                    Ok(c) => c,
-                    Err(e) => {
-                        // Out of file descriptors and the like: wait, retry.
-                        tracing::debug!("accept: {e}");
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                        continue;
+                let (stream, addr) = tokio::select! {
+                    _ = tx.closed() => break,
+                    res = tcp.accept() => match res {
+                        Ok(c) => c,
+                        Err(e) => {
+                            // Out of file descriptors and the like: wait, retry.
+                            tracing::debug!("accept: {e}");
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            continue;
+                        }
                     }
                 };
                 let (acceptor, ready) = (acceptor.clone(), tx.clone());
@@ -258,9 +261,6 @@ impl TlsListener {
                         Err(_) => tracing::debug!("tls handshake with {addr}: timed out"),
                     }
                 });
-                if tx.is_closed() {
-                    break;
-                }
             }
         });
         Ok(Self { rx, local })

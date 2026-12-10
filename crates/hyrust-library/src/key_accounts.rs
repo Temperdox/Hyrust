@@ -187,11 +187,10 @@ impl Library {
     /// Make a key from before a bot like any other (by full key or a
     /// unique start of it). False: no such key, or it was one already.
     pub fn make_key_bot(&self, hex_or_prefix: &str) -> Result<bool> {
-        let needle = hex_or_prefix.trim().to_ascii_lowercase();
+        let Some((matched, _)) = self.one_key(hex_or_prefix)? else { return Ok(false) };
+        let key = hyrust_core::hash::encode_hex(&matched);
         let mut staff = self.staff_keys()?;
-        let matches: Vec<String> = self.store.read()?.access_keys()?.into_iter().map(|(k, _)| hyrust_core::hash::encode_hex(&k)).filter(|k| k.starts_with(&needle)).collect();
-        let [key] = &matches[..] else { return Ok(false) };
-        if staff.remove(&tag(key)).is_none() {
+        if staff.remove(&tag(&key)).is_none() {
             return Ok(false);
         }
         self.put_staff_keys(&staff)?;
@@ -263,8 +262,8 @@ impl Library {
             return Ok(KeyAccount::None);
         };
         let Some(u) = self.store.read()?.user(id)? else {
-            // the account was removed: the key is its own again
-            return Ok(KeyAccount::None);
+            // The account was removed: do not revive a tied key as standalone.
+            return Ok(KeyAccount::Closed);
         };
         if u.status != UserStatus::Active {
             return Ok(KeyAccount::Closed);
@@ -295,6 +294,37 @@ impl Library {
         self.tie_key(&key, Some(user.id))?;
         Ok(Invite { user_id: user.id, name: user.name, access_key: key })
     }
+}
+
+/// Revoke any access keys tied to `user_id` and drop their ties atomically
+/// inside the caller's write transaction.
+pub(crate) fn revoke_keys_for_user(w: &mut hyrust_store::WriteTxn, user_id: u32) -> Result<()> {
+    let Some(json) = w.setting(SETTING)? else {
+        return Ok(());
+    };
+    let mut ties: BTreeMap<String, u32> = serde_json::from_str(&json)
+        .map_err(|e| LibraryError::Invalid(format!("key ties are unreadable: {e}")))?;
+    let mut tags_to_revoke = Vec::new();
+    ties.retain(|k, &mut v| {
+        if v == user_id {
+            tags_to_revoke.push(k.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if tags_to_revoke.is_empty() {
+        return Ok(());
+    }
+    for (key, _) in w.access_keys()? {
+        let k_tag = tag(&hyrust_core::hash::encode_hex(&key));
+        if tags_to_revoke.contains(&k_tag) {
+            w.revoke_access_key(&key)?;
+        }
+    }
+    let next = serde_json::to_string(&ties).map_err(|e| LibraryError::Invalid(e.to_string()))?;
+    w.put_setting(SETTING, &next)?;
+    Ok(())
 }
 
 #[cfg(test)]

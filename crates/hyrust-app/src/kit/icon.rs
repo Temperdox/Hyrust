@@ -66,6 +66,10 @@ pub const SOUND: Icon = Icon { view: 24.0, size: 12.0, stroke: Some(2.2), parts:
 pub const BELL: Icon = line(&[Path("M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0")]);
 pub const GEAR: Icon = line(&[Circle(12.0, 12.0, 3.0), Path("M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1")]);
 pub const CHEVRON: Icon = Icon { view: 24.0, size: 14.0, stroke: Some(2.4), parts: &[Path("M9 5l7 7-7 7")] };
+/// A chevron pointing up (the rail's admin group, to fold it away).
+pub const CHEVRON_UP: Icon = Icon { view: 24.0, size: 18.0, stroke: Some(2.2), parts: &[Path("M6 15l6-6 6 6")] };
+/// A chevron pointing down (a scrolled list has more below).
+pub const CHEVRON_DOWN: Icon = Icon { view: 24.0, size: 16.0, stroke: Some(2.2), parts: &[Path("M6 9l6 6 6-6")] };
 /// Back: a page opened from another, returning to it.
 pub const BACK: Icon = Icon { view: 24.0, size: 14.0, stroke: Some(2.4), parts: &[Path("M15 5l-7 7 7 7")] };
 pub const CALENDAR_CHECK: Icon = line(&[

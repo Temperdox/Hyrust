@@ -38,7 +38,6 @@ use axum::{
 };
 use hyrust_api_types::ErrorResponse;
 use hyrust_library::{Library, LibraryError};
-use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
 pub use auth::Caller;
@@ -236,6 +235,7 @@ async fn web_cache_headers(req: axum::extract::Request, next: axum::middleware::
 
 pub fn router(state: SharedState) -> Router {
     uptime::start(&state);
+    let no_auth = state.config.no_auth;
     let api = Router::new()
         .route("/version", get(handlers::version))
         .route("/ports", get(discovery::on_api))
@@ -381,7 +381,7 @@ pub fn router(state: SharedState) -> Router {
         .with_state(state);
     Router::new()
         .nest("/api/v1", api)
-        .layer(CorsLayer::permissive())
+        .layer(auth::cors(no_auth, &[]))
         .layer(TraceLayer::new_for_http())
 }
 

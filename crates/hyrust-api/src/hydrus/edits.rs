@@ -55,7 +55,14 @@ pub async fn add_file(State(state): State<SharedState>, Extension(caller): Exten
                 .import_path(&path, &ImportOptions::default())
                 .map_err(|e| hyrust_library::LibraryError::Invalid(format!("{}: {e}", path.display())));
             if delete_after && r.is_ok() {
-                let _ = std::fs::remove_file(&path);
+                let in_store = std::fs::canonicalize(&path).is_ok_and(|c| {
+                    [lib.layout().files_root(), lib.layout().thumbs_root()]
+                        .iter()
+                        .any(|root| std::fs::canonicalize(root).is_ok_and(|r| c.starts_with(r)))
+                });
+                if !in_store {
+                    let _ = std::fs::remove_file(&path);
+                }
             }
             Ok(r)
         })

@@ -52,6 +52,25 @@ pub fn paint_by(painter: &egui::Painter, at: egui::Pos2, galley: Arc<Galley>, co
     }
 }
 
+/// [`paint_by`] turned a quarter left, to read from the bottom up, its
+/// middle at `centre` (the rail's sideways "admin").
+pub fn paint_by_turned(painter: &egui::Painter, centre: egui::Pos2, galley: Arc<Galley>, colour: impl Fn(egui::Pos2) -> Color32) {
+    let ctx = painter.ctx().clone();
+    let half = galley.size() / 2.0;
+    let shape = egui::epaint::ClippedShape { clip_rect: egui::Rect::EVERYTHING, shape: egui::Shape::galley(egui::Pos2::ZERO, galley, Color32::WHITE), transform_after_tessellation: egui::emath::TSTransform::IDENTITY };
+    for part in ctx.tessellate(vec![shape], ctx.pixels_per_point()) {
+        if let egui::epaint::Primitive::Mesh(mut mesh) = part.primitive {
+            for v in &mut mesh.vertices {
+                // right becomes up: (x, y) to (y, -x) about the middle
+                let local = v.pos.to_vec2() - half;
+                v.pos = centre + egui::vec2(local.y, -local.x);
+                v.color = colour(v.pos);
+            }
+            painter.add(egui::Shape::mesh(mesh));
+        }
+    }
+}
+
 /// The optical size of "Segoe UI Variable Text".
 const OPSZ: f32 = 10.5;
 

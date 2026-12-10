@@ -17,6 +17,7 @@ mod tag_index;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use hyrust_core::{FileId, ServiceId, Tag, TagId};
 use hyrust_store::tables::{FLAG_HAS_AUDIO, FLAG_NO_AUDIO};
@@ -53,6 +54,11 @@ pub struct AutocompleteEntry {
 
 pub struct Index {
     store: Arc<Store>,
+    /// The store's generation when the caches were last cleared. A value
+    /// read from a snapshot older than that may already be stale, so it is
+    /// used but not kept (checked while holding the cache's lock, which
+    /// `invalidate` holds while it clears and moves this on).
+    invalidated_at: AtomicU64,
     bitmaps: RwLock<HashMap<(ServiceId, TagId), Arc<RoaringBitmap>>>,
     tags: RwLock<Option<Arc<TagIndex>>>,
     /// Display rules per set of tag services, built on demand.
@@ -61,8 +67,10 @@ pub struct Index {
 
 impl Index {
     pub fn new(store: Arc<Store>) -> Self {
+        let generation = store.generation();
         Self {
             store,
+            invalidated_at: AtomicU64::new(generation),
             bitmaps: RwLock::new(HashMap::new()),
             tags: RwLock::new(None),
             rules: RwLock::new(HashMap::new()),
@@ -73,11 +81,22 @@ impl Index {
         &self.store
     }
 
+    /// Whether a value read in `read` may be kept: it was read from a
+    /// settled snapshot no older than the last invalidation. Call while
+    /// holding the lock of the cache it goes into.
+    fn may_keep(&self, read: &ReadTxn) -> bool {
+        read.settled_generation().is_some_and(|g| g >= self.invalidated_at.load(Ordering::Acquire))
+    }
+
     /// Drop every cached bitmap and the FST. Call after any write.
     pub fn invalidate(&self) {
-        self.bitmaps.write().clear();
-        *self.tags.write() = None;
-        self.rules.write().clear();
+        let mut bitmaps = self.bitmaps.write();
+        let mut tags = self.tags.write();
+        let mut rules = self.rules.write();
+        bitmaps.clear();
+        *tags = None;
+        rules.clear();
+        self.invalidated_at.store(self.store.generation(), Ordering::Release);
     }
 
     /// Drop the resolved sibling and parent rules after they change.
@@ -110,7 +129,10 @@ impl Index {
             parents.extend(read.tag_parents(*s)?);
         }
         let built = Arc::new(DisplayRules::build(&siblings, &parents));
-        self.rules.write().insert(key, Arc::clone(&built));
+        let mut rules = self.rules.write();
+        if self.may_keep(read) {
+            rules.insert(key, Arc::clone(&built));
+        }
         Ok(built)
     }
 
@@ -131,8 +153,12 @@ impl Index {
         if let Some(t) = self.tags.read().as_ref() {
             return Ok(Arc::clone(t));
         }
-        let built = Arc::new(TagIndex::build(self.store.read()?.all_tags()?)?);
-        *self.tags.write() = Some(Arc::clone(&built));
+        let read = self.store.read()?;
+        let built = Arc::new(TagIndex::build(read.all_tags()?)?);
+        let mut tags = self.tags.write();
+        if self.may_keep(&read) {
+            *tags = Some(Arc::clone(&built));
+        }
         Ok(built)
     }
 
@@ -146,7 +172,10 @@ impl Index {
             return Ok(Arc::clone(bm));
         }
         let bm = Arc::new(read.tag_bitmap(service, tag)?);
-        self.bitmaps.write().insert((service, tag), Arc::clone(&bm));
+        let mut bitmaps = self.bitmaps.write();
+        if self.may_keep(read) {
+            bitmaps.insert((service, tag), Arc::clone(&bm));
+        }
         Ok(bm)
     }
 

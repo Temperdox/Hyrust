@@ -151,19 +151,21 @@ impl Library {
         if RUNNING.swap(true, Ordering::SeqCst) {
             return Ok(false);
         }
-        STOP.store(false, Ordering::SeqCst);
-        let run = || -> Result<()> {
-            if again {
-                let mut w = self.store.write()?;
-                w.clear_quality()?;
-                w.commit()?;
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                RUNNING.store(false, Ordering::SeqCst);
             }
-            while !STOP.load(Ordering::SeqCst) && self.quality_scan_step(96)? > 0 {}
-            Ok(())
-        };
-        let out = run();
-        RUNNING.store(false, Ordering::SeqCst);
-        out.map(|()| true)
+        }
+        let _reset = Reset;
+        STOP.store(false, Ordering::SeqCst);
+        if again {
+            let mut w = self.store.write()?;
+            w.clear_quality()?;
+            w.commit()?;
+        }
+        while !STOP.load(Ordering::SeqCst) && self.quality_scan_step(96)? > 0 {}
+        Ok(true)
     }
 
     pub fn quality_scan_stop(&self) {

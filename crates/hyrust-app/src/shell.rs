@@ -267,6 +267,16 @@ struct Tab {
     changed: Option<Instant>,
 }
 
+fn client_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        format!("hyrust-app-{}-{now:x}", std::process::id())
+    })
+}
+
 impl Tab {
     fn new(name: &str, query: PageQuery) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -556,6 +566,7 @@ impl Shell {
         shell.look().apply(ctx);
         crate::stream::set(shell.config.stream.clone());
         crate::search::FOLDED.store(shell.config.search_folded, Ordering::Relaxed);
+        ADMIN_OPEN.store(shell.config.rail_admin_open, Ordering::Relaxed);
         crate::slideshow::set(shell.config.slideshow.clone());
         crate::site::set_layout(shell.config.booru_layout.clone());
         crate::backdrop::set(shell.config.backdrop.clone());
@@ -924,7 +935,7 @@ impl Shell {
                 }
                 ServerEvent::Change(event) => {
                     // this app's own writes to the pages are not news to it
-                    if event.client.as_deref() == Some("hyrust-app") {
+                    if event.client.as_deref() == Some(client_id()) {
                         continue;
                     }
                     event.change
@@ -1037,6 +1048,7 @@ impl Shell {
         }
         next.stream = crate::stream::mode();
         next.search_folded = crate::search::FOLDED.load(Ordering::Relaxed);
+        next.rail_admin_open = ADMIN_OPEN.load(Ordering::Relaxed);
         next.slideshow = crate::slideshow::get();
         next.booru_layout = crate::site::layout();
         next.backdrop = crate::backdrop::get();
@@ -1737,7 +1749,7 @@ impl Shell {
                 let tab = Tab::new("files", Shown::Files.query());
                 let (client, id, body) = (s.client.clone(), tab.id.clone(), tab.body(0, tab.query.clone()));
                 self.spawn(&ctx, move || {
-                    let _ = client.put_page(&id, &body, Some("hyrust-app"));
+                    let _ = client.put_page(&id, &body, Some(client_id()));
                     Msg::Stats(None)
                 });
                 s.tabs.push(tab);
@@ -1812,26 +1824,22 @@ impl Shell {
         let shown = tab.shown();
         let (inbox, trash) = s.stats.as_ref().map_or((0, 0), |stats| (stats.inbox, stats.domains.iter().find(|d| d.service.kind == "Trash").map_or(0, |d| d.files)));
         let badge = |n: u64| (n > 0).then(|| compact(n));
-        let mut rail = vec![
-            RailItem { icon: &icon::GRID, hint: "files: everything, inbox and archive", active: shown == Some(Shown::Files), badge: None },
-            RailItem { icon: &icon::INBOX_TRAY, hint: "inbox (right-click: archive all)", active: shown == Some(Shown::Inbox), badge: badge(inbox) },
-            RailItem { icon: &icon::ARCHIVE_BOX, hint: "archive: files you kept, out of the inbox", active: shown == Some(Shown::Archive), badge: None },
-            RailItem { icon: &icon::TRASH_CAN, hint: "trash (right-click: empty it)", active: shown == Some(Shown::Trash), badge: badge(trash) },
-            RailItem { icon: &icon::IMPORT, hint: "downloader: import files, urls, galleries", active: tab.kind == "downloader", badge: None },
-            RailItem { icon: &icon::CALENDAR_CHECK, hint: "subscriptions: searches that repeat (right-click: pause all)", active: tab.kind == "subscriptions", badge: None },
-            RailItem { icon: &icon::DUPLICATES, hint: "duplicates: decide the pairs that look alike", active: tab.kind == "duplicates", badge: None },
-            RailItem { icon: &icon::QUALITY, hint: "low quality: small pictures and enlarged ones", active: tab.kind == "quality", badge: None },
-            RailItem { icon: &icon::BAR_CHART, hint: "statistics", active: tab.kind == "stats", badge: None },
-            RailItem { icon: &icon::ROUND_KEY, hint: "agents & access keys", active: tab.kind == "keys", badge: None },
-            RailItem { icon: &icon::USERS, hint: "accounts: who signs in, sign-up, invites, kicks and bans", active: tab.kind == "accounts", badge: None },
-            RailItem { icon: &icon::AUDIT, hint: "logs: what was done, by whom, with undo; and the server's own log", active: tab.kind == "audit", badge: None },
-            RailItem { icon: &icon::COG, hint: "settings: network routes, limits, cookies, tag rules", active: tab.kind == "settings", badge: None },
-            RailItem { icon: &icon::REFRESH, hint: "refresh statistics", active: false, badge: None },
+        let rail = vec![
+            RailItem { icon: &icon::GRID, hint: "files: everything, inbox and archive", active: shown == Some(Shown::Files), badge: None, count: 0, admin: false },
+            RailItem { icon: &icon::INBOX_TRAY, hint: "inbox (right-click: archive all)", active: shown == Some(Shown::Inbox), badge: badge(inbox), count: inbox, admin: false },
+            RailItem { icon: &icon::ARCHIVE_BOX, hint: "archive: files you kept, out of the inbox", active: shown == Some(Shown::Archive), badge: None, count: 0, admin: false },
+            RailItem { icon: &icon::TRASH_CAN, hint: "trash (right-click: empty it)", active: shown == Some(Shown::Trash), badge: badge(trash), count: trash, admin: false },
+            RailItem { icon: &icon::IMPORT, hint: "downloader: import files, urls, galleries", active: tab.kind == "downloader", badge: None, count: 0, admin: false },
+            RailItem { icon: &icon::CALENDAR_CHECK, hint: "subscriptions: searches that repeat (right-click: pause all)", active: tab.kind == "subscriptions", badge: None, count: 0, admin: false },
+            RailItem { icon: &icon::DUPLICATES, hint: "duplicates: decide the pairs that look alike", active: tab.kind == "duplicates", badge: None, count: 0, admin: true },
+            RailItem { icon: &icon::QUALITY, hint: "low quality: small pictures and enlarged ones", active: tab.kind == "quality", badge: None, count: 0, admin: true },
+            RailItem { icon: &icon::BAR_CHART, hint: "statistics", active: tab.kind == "stats", badge: None, count: 0, admin: true },
+            RailItem { icon: &icon::ROUND_KEY, hint: "agents & access keys", active: tab.kind == "keys", badge: None, count: 0, admin: true },
+            RailItem { icon: &icon::USERS, hint: "accounts: who signs in, sign-up, invites, kicks and bans", active: tab.kind == "accounts", badge: None, count: 0, admin: true },
+            RailItem { icon: &icon::AUDIT, hint: "logs: what was done, by whom, with undo; and the server's own log", active: tab.kind == "audit", badge: None, count: 0, admin: true },
+            RailItem { icon: &icon::COG, hint: "settings: network routes, limits, cookies, tag rules", active: tab.kind == "settings", badge: None, count: 0, admin: true },
+            RailItem { icon: &icon::REFRESH, hint: "refresh statistics", active: false, badge: None, count: 0, admin: false },
         ];
-        if s.session {
-            // only an account has devices and a recovery code; a key has neither
-            rail.push(RailItem { icon: &icon::ROUND_KEY, hint: "your account: where you are signed in, password, recovery code", active: s.account.is_some(), badge: None });
-        }
         let mut pressed = Pressed::default();
         // the pictures behind the pages, from the server this view is on
         if self.backdrop.as_ref().is_none_or(|b| b.0 != s.connection.hyrust) {
@@ -1925,12 +1933,13 @@ impl Shell {
             }
             _ => {}
         });
-        // the user card's cog is the rail's settings button; the card itself
-        // opens the account's own panel, where the sign-in is an account's
-        if pressed.cog {
+        // the user card's cog opens the account's own panel (where you are
+        // signed in, password, recovery code), and so does the card; only an
+        // account has those, so for a key the cog is the settings page
+        if pressed.cog && !s.session {
             pressed.rail = Some((12, None));
         }
-        if pressed.account.is_some() && s.session {
+        if (pressed.account.is_some() || pressed.cog) && s.session {
             s.account = Some(Account::new(s.client.clone(), format!("{} ({})", s.who, s.role), &ctx));
         }
         // a page of the view's own, from the rail or the tabs, closes the
@@ -1966,7 +1975,7 @@ impl Shell {
                 (tab.saved, tab.changed) = (query.clone(), None);
                 let (client, id, body) = (s.client.clone(), tab.id.clone(), tab.body(active, query));
                 self.spawn(&ctx, move || {
-                    let _ = client.put_page(&id, &body, Some("hyrust-app"));
+                    let _ = client.put_page(&id, &body, Some(client_id()));
                     Msg::Stats(None)
                 });
             } else {
@@ -2034,7 +2043,7 @@ impl Shell {
                     let tab = Tab::new(&name, query);
                     let (client, id, body) = (s.client.clone(), tab.id.clone(), tab.body(s.tabs.len(), tab.query.clone()));
                     self.spawn(&ctx, move || {
-                        let _ = client.put_page(&id, &body, Some("hyrust-app"));
+                        let _ = client.put_page(&id, &body, Some(client_id()));
                         Msg::Stats(None)
                     });
                     s.tabs.push(tab);
@@ -2080,7 +2089,7 @@ impl Shell {
             let client = s.client.clone();
             self.spawn(&ctx, move || {
                 for id in gone {
-                    let _ = client.delete_page(&id, Some("hyrust-app"));
+                    let _ = client.delete_page(&id, Some(client_id()));
                 }
                 Msg::Stats(None)
             });
@@ -2114,7 +2123,7 @@ impl Shell {
                 let client = s.client.clone();
                 self.spawn(&ctx, move || {
                     for (id, body) in pages {
-                        let _ = client.put_page(&id, &body, Some("hyrust-app"));
+                        let _ = client.put_page(&id, &body, Some(client_id()));
                     }
                     Msg::Stats(None)
                 });
@@ -2126,7 +2135,7 @@ impl Shell {
                 }
                 let client = s.client.clone();
                 self.spawn(&ctx, move || {
-                    let _ = client.delete_page(&gone.id, Some("hyrust-app"));
+                    let _ = client.delete_page(&gone.id, Some(client_id()));
                     Msg::Stats(None)
                 });
             }
@@ -2135,7 +2144,7 @@ impl Shell {
                 let tab = Tab::new("new page", Shown::Inbox.query());
                 let (client, id, body) = (s.client.clone(), tab.id.clone(), tab.body(s.tabs.len(), tab.query.clone()));
                 self.spawn(&ctx, move || {
-                    let _ = client.put_page(&id, &body, Some("hyrust-app"));
+                    let _ = client.put_page(&id, &body, Some(client_id()));
                     Msg::Stats(None)
                 });
                 s.tabs.push(tab);
@@ -2156,7 +2165,6 @@ impl Shell {
                 }
             }
             Some((13, None)) => again = true,
-            Some((_, None)) => s.account = Some(Account::new(s.client.clone(), format!("{} ({})", s.who, s.role), &ctx)),
             // a right-click on the subscriptions opens their menu, once the
             // server has said how many run and how many were paused together
             Some((5, Some(place))) => {
@@ -2197,7 +2205,7 @@ impl Shell {
             }
             let (client, id, body) = (s.client.clone(), tab.id.clone(), tab.body(at, tab.query.clone()));
             self.spawn(&ctx, move || {
-                let _ = client.put_page(&id, &body, Some("hyrust-app"));
+                let _ = client.put_page(&id, &body, Some(client_id()));
                 Msg::Stats(None)
             });
             if at < s.tabs.len() {
@@ -2421,12 +2429,12 @@ impl Shell {
                 .into_iter()
                 .filter(|p| crate::site::page_id(*p).is_none_or(|id| s.site.may_open(id, staff)))
                 .map(|p| match p {
-                    Page::Home => RailItem { icon: &icon::HOME, hint: "home: new posts from what you follow", active: lit(p), badge: None },
-                    Page::Favourites => RailItem { icon: &icon::HEART, hint: "favourites", active: lit(p), badge: favourites.clone() },
-                    Page::Collections => RailItem { icon: &icon::ARCHIVE_BOX, hint: "collections", active: lit(p), badge: None },
-                    Page::Slideshow => RailItem { icon: &icon::SLIDESHOW, hint: "slideshow", active: lit(p), badge: None },
-                    Page::Settings => RailItem { icon: &icon::COG, hint: "settings: your account, blacklist, following", active: lit(p), badge: None },
-                    _ => RailItem { icon: &icon::GRID, hint: "posts", active: lit(p), badge: None },
+                    Page::Home => RailItem { icon: &icon::HOME, hint: "home: new posts from what you follow", active: lit(p), badge: None, count: 0, admin: false },
+                    Page::Favourites => RailItem { icon: &icon::HEART, hint: "favourites", active: lit(p), badge: favourites.clone(), count: 0, admin: false },
+                    Page::Collections => RailItem { icon: &icon::ARCHIVE_BOX, hint: "collections", active: lit(p), badge: None, count: 0, admin: false },
+                    Page::Slideshow => RailItem { icon: &icon::SLIDESHOW, hint: "slideshow", active: lit(p), badge: None, count: 0, admin: false },
+                    Page::Settings => RailItem { icon: &icon::COG, hint: "settings: your account, blacklist, following", active: lit(p), badge: None, count: 0, admin: false },
+                    _ => RailItem { icon: &icon::GRID, hint: "posts", active: lit(p), badge: None, count: 0, admin: false },
                 })
                 .collect(),
             // the tab shown is titled by what it shows: its page, or the
@@ -2602,12 +2610,20 @@ fn view_switch(ui: &mut Ui, view: View, acts: &mut Vec<Action>, size: Switch) {
 
 /// What the bars around a page say.
 /// One of the rail's buttons.
+/// The rail's admin group is open (kept in the settings as
+/// `rail_admin_open`; open the first time).
+static ADMIN_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 struct RailItem {
     icon: &'static icon::Icon,
     hint: &'static str,
     active: bool,
     /// The small count on its corner.
     badge: Option<String>,
+    /// The number behind it, for the admin group's total when folded.
+    count: u64,
+    /// One of the admin pages': in the rail's folding admin group.
+    admin: bool,
 }
 
 struct Bars {
@@ -2683,7 +2699,19 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
         let all = ui.max_rect();
         // .rail: 76 wide, padding 18px 0 16px, 8px between buttons
-        let rail = Rect::from_min_size(all.min, vec2(kit::RAIL_W, all.height()));
+        // the full rail, or in a window too short for it (its buttons, an
+        // open admin group's arrow and a button, and the foot) the small one
+        {
+            let grouped = bars.rail.iter().filter(|i| i.admin).count() >= 2;
+            let plain = bars.rail.iter().filter(|i| !grouped || !i.admin).count() as f32;
+            let step = kit::RAIL_BTN + 8.0;
+            let full = 18.0 + 30.0 + 18.0 + plain * step + 4.0 * step + 16.0;
+            kit::set_rail_small(ui.ctx(), false);
+            let group = if grouped { kit::group_least(ui.ctx()) + 8.0 } else { 0.0 };
+            kit::set_rail_small(ui.ctx(), all.height() < full + group);
+        }
+        let (rail_w, btn) = (kit::rail_w(ui.ctx()), kit::rail_btn(ui.ctx()));
+        let rail = Rect::from_min_size(all.min, vec2(rail_w, all.height()));
         // `.backdrop`: behind everything beside the rail
         if let Some(behind) = &bars.behind {
             behind.paint(ui.painter(), Rect::from_min_max(pos2(rail.right(), all.top()), all.max), t.canvas);
@@ -2694,7 +2722,7 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
             kit::paint::glow(&ui.painter().with_clip_rect(page), page.right_top(), reach, colour, 0.8 * strength);
         }
         ui.painter().rect_filled(rail, 0.0, t.rail);
-        let inside = Rect::from_min_max(rail.min + vec2(15.0, 18.0), rail.max - vec2(15.0, 16.0));
+        let inside = Rect::from_min_max(rail.min + vec2((rail_w - btn) / 2.0, 18.0), rail.max - vec2((rail_w - btn) / 2.0, 16.0));
         ui.scope_builder(UiBuilder::new().max_rect(inside).layout(Layout::top_down(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             match bars.view {
@@ -2702,17 +2730,25 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
                 View::Booru => kit::logo_in(ui, t.accent_2, t.accent),
             };
             ui.add_space(18.0);
-            // the pages' buttons in the room above the two at the foot; in a
-            // short window they scroll (by the wheel, no bar) so none is lost
-            let foot = 3.0 * 46.0 + 4.0 * 8.0;
-            egui::ScrollArea::vertical()
+            // the pages' buttons in the room above the ones at the foot; in a
+            // short window they scroll (by the wheel, no bar) so none is
+            // lost. The admin pages' fold away into a group of their own,
+            // after the others, whose buttons scroll inside it.
+            let foot = 4.0 * btn + 4.0 * 8.0;
+            let middle = (ui.available_height() - foot).max(btn);
+            let admin: Vec<usize> = (0..bars.rail.len()).filter(|&i| bars.rail[i].admin).collect();
+            // a group of one is just a button
+            let grouped = admin.len() >= 2;
+            let plain: Vec<usize> = (0..bars.rail.len()).filter(|&i| !grouped || !bars.rail[i].admin).collect();
+            let out = egui::ScrollArea::vertical()
                 .id_salt("rail-buttons")
-                .max_height((ui.available_height() - foot).max(46.0))
+                .max_height(middle)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.spacing_mut().item_spacing.y = 8.0;
-                        for (at, item) in bars.rail.iter().enumerate() {
+                        for &at in &plain {
+                            let item = &bars.rail[at];
                             let r = kit::rail_button(ui, item.icon, item.active, item.badge.as_deref());
                             kit::tooltip(ui, &r, item.hint);
                             if r.clicked() {
@@ -2722,8 +2758,28 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
                                 pressed.rail = Some((at, Some(pos2(r.rect.right() + 8.0, r.rect.top()))));
                             }
                         }
+                        if grouped {
+                            let buttons: Vec<kit::GroupButton> = admin.iter().map(|&i| {
+                                let item = &bars.rail[i];
+                                kit::GroupButton { icon: item.icon, hint: item.hint, active: item.active, badge: item.badge.as_deref() }
+                            }).collect();
+                            let total: u64 = admin.iter().map(|&i| bars.rail[i].count).sum();
+                            // what the buttons above leave, a little kept so its rounded foot shows
+                            let room = middle - plain.len() as f32 * (btn + 8.0) - 6.0;
+                            let mut open = ADMIN_OPEN.load(Ordering::Relaxed);
+                            let hit = kit::rail_group(ui, "admin", &mut open, &buttons, room, (total > 0).then(|| compact(total)).as_deref());
+                            if open != ADMIN_OPEN.swap(open, Ordering::Relaxed) {
+                                // kept in the settings
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some((k, place)) = hit {
+                                pressed.rail = Some((admin[k], place));
+                            }
+                        }
                     });
                 });
+            // more of the rail above or below: it fades into the rail there
+            kit::scroll_fades(ui.painter(), out.inner_rect.expand2(vec2((rail_w - btn) / 2.0, 0.0)), &out, t.rail, 0.0, ui.input(|i| i.time));
             ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
                 // two ways out, apart so one is not pressed for the other:
                 // signing out at the very foot (it asks first), and
@@ -2819,13 +2875,7 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
                 // waves, as the connection page's ground shimmers
                 let time = ui.input(|i| i.time) as f32;
                 let dark = u16::from(t.card.r()) + u16::from(t.card.g()) + u16::from(t.card.b()) < 384;
-                text::paint_by(&clipped, at, g, |p| {
-                    let (x, y) = ((p.x - at.x) * 0.014, (p.y - at.y) * 0.035);
-                    // the ground the colours lie on is bent by slower sines, so the bands wind
-                    let bend = 0.9 * (x * 0.7 - time * 0.31 + y).sin() + 0.5 * (x * 1.9 + time * 0.47 - y * 1.6).sin();
-                    let hue = (time * 22.0 + (x + bend) * 95.0 + 40.0 * (y * 2.0 + time * 0.8 + x).sin()).rem_euclid(360.0);
-                    if dark { kit::hsl(hue, 0.85, 0.80) } else { kit::hsl(hue, 0.62, 0.42) }
-                });
+                text::paint_by(&clipped, at, g, |p| kit::shimmer(p - at, time, dark));
                 // at full rate whenever it can be seen; a minimized window
                 // has nothing to show, so it waits to be brought back
                 if !ui.input(|i| i.viewport().minimized.unwrap_or(false)) {
@@ -3151,14 +3201,10 @@ fn fix_form(ui: &mut Ui, f: &mut Fix, busy: bool) -> FixPress {
     press
 }
 
-/// A count short enough for a rail badge: 950, 1.2k, 34k, 1.2m.
+/// A count short enough for a button's notch: up to 99, then "99+" (the
+/// bell's, and every other count's).
 fn compact(n: u64) -> String {
-    match n {
-        0..1_000 => n.to_string(),
-        1_000..10_000 => format!("{:.1}k", n as f64 / 1_000.0),
-        10_000..1_000_000 => format!("{}k", n / 1_000),
-        _ => format!("{:.1}m", n as f64 / 1_000_000.0),
-    }
+    if n > 99 { "99+".to_string() } else { n.to_string() }
 }
 
 /// "Archive all" (everything in the inbox of "my files") or, with

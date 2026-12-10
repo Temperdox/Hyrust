@@ -353,8 +353,12 @@ impl DaemonConfig {
 async fn main() -> Result<()> {
     let logger = logging::start();
     let args = Args::parse();
-    if args.no_auth && !args.bind.ip().is_loopback() {
-        bail!("--no-auth is only allowed when binding to a loopback address");
+    if args.no_auth
+        && (!args.bind.ip().is_loopback()
+            || (!args.no_hydrus_api && args.hydrus_bind.is_some_and(|a| !a.ip().is_loopback()))
+            || (!args.no_booru && args.booru_bind.is_some_and(|a| !a.ip().is_loopback())))
+    {
+        bail!("--no-auth is only allowed when binding to loopback addresses");
     }
     let library = if args.init && !Library::db_path(&args.root).exists() {
         Library::init(&args.root)

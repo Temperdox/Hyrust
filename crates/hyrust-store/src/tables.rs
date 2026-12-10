@@ -110,6 +110,12 @@ pub const AUDIT: TableDefinition<u64, &[u8]> = TableDefinition::new("audit");
 /// worth in the low 24 bits, and ten times the enlargement it estimated
 /// above them (0: looked at, nothing to say, as for a video).
 pub const QUALITY: TableDefinition<u32, u32> = TableDefinition::new("quality");
+/// Files discarded (taken out of every domain as if never imported) and
+/// when: what they leave behind is cleared once they have been gone a
+/// while (`Library::clean_discarded`). An entry goes when the file comes
+/// back. Created on first use, so a library from before it needs no
+/// upgrade and an older program opens one that has it.
+pub const DISCARDED: TableDefinition<u32, u64> = TableDefinition::new("discarded");
 /// (tag service, bad tag) -> good tag: a sibling rule the service holds.
 pub const TAG_SIBLINGS: TableDefinition<(u16, u32), u32> = TableDefinition::new("tag_siblings");
 /// (tag service, child tag) -> postcard(Vec<u32>) parent tags the service holds.
@@ -208,6 +214,7 @@ pub fn create_all(txn: &WriteTransaction) -> Result<()> {
     txn.open_table(SUB_REQUESTS)?;
     txn.open_table(AUDIT)?;
     txn.open_table(QUALITY)?;
+    txn.open_table(DISCARDED)?;
     create_derived(txn)
 }
 

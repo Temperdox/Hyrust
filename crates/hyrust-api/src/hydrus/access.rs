@@ -9,7 +9,7 @@ use axum::extract::{Extension, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::Response;
-use hyrust_core::{Permission, now_ms};
+use hyrust_core::{Permission, Role, now_ms};
 use serde_json::json;
 
 use super::args::Args;
@@ -111,8 +111,14 @@ pub async fn authenticate(
 ) -> Result<Response, HyError> {
     let path = req.uri().path().to_string();
     let open = path == "/api_version" || path == "/" || path.is_empty();
+    let peer = req.extensions().get::<axum::extract::ConnectInfo<crate::tls::PeerAddr>>().map(|c| c.0.0);
     let (access, session) = credential(&req);
     let presented = if state.config.no_auth {
+        if crate::auth::foreign_origin(req.headers(), &state.config.allowed_origins) {
+            return Err(HyError::forbidden(
+                "this Hyrust takes no sign-in, so it only answers its own pages: a page from another site may not use it (hyrustd --allow-origin lets one in)",
+            ));
+        }
         "local".to_string()
     } else if let Some(s) = session {
         match state.hydrus.session_owner(&s) {
@@ -139,19 +145,24 @@ pub async fn authenticate(
         let lib = Arc::clone(&state.library);
         let key = presented.clone();
         let lookup = key.clone();
-        let record = tokio::task::spawn_blocking(move || match lib.verify_access_key(&lookup)? {
-            Some(r) => Ok::<_, hyrust_library::LibraryError>(Some((r, lib.key_hide(&lookup)?))),
-            None => Ok(None),
-        })
+        let record = tokio::task::spawn_blocking(move || lib.key_holder(&lookup))
             .await
             .map_err(|e| HyError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
         match record {
-            Some((r, hide)) => Caller::from_record(&key, r, hide),
+            Some(r) => Caller::from_key(&key, r),
             None if open => Caller::anonymous(),
             None => return Err(HyError::forbidden("access key is not recognised")),
         }
     };
+    if !state.config.no_auth
+        && crate::accounts::kept_out(&state, &caller, peer, req.headers()).await.is_some()
+    {
+        return Err(HyError::forbidden("this account or address is blocked"));
+    }
     let mut caller = caller;
+    if caller.role == Role::Unverified {
+        caller.permissions.clear();
+    }
     caller.client = req.headers().get("hyrust-client").and_then(|v| v.to_str().ok()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     req.extensions_mut().insert(caller);
     req.extensions_mut().insert(Presented(presented));

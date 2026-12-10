@@ -77,6 +77,7 @@ import type { SolverTest } from "./bindings/SolverTest";
 import type { CreateKeyResponse } from "./bindings/CreateKeyResponse";
 import type { RevokeResponse } from "./bindings/RevokeResponse";
 import type { VersionInfo } from "./bindings/VersionInfo";
+import type { Ports } from "./bindings/Ports";
 import type { PageInfo } from "./bindings/PageInfo";
 import type { PageBody } from "./bindings/PageBody";
 import type { PageFilesResponse } from "./bindings/PageFilesResponse";
@@ -223,6 +224,9 @@ export class Client {
 
   version() {
     return this.request<VersionInfo>("GET", "/version");
+  }
+  ports() {
+    return this.request<Ports>("GET", "/ports");
   }
   verify() {
     return this.request<VerifyResponse>("GET", "/verify");

@@ -109,7 +109,7 @@ try{const n=localStorage.getItem('booru.theme.plum')?(localStorage.getItem('boor
   document.documentElement.dataset.theme=n;
   if(t)['--bg','--bg2','--box','--box-soft','--fg','--dim','--faint','--accent','--g1','--g2','--g3'].forEach((v,i)=>document.documentElement.style.setProperty(v,t[i]));}catch(e){}
 
-const back=(()=>{const r=new URLSearchParams(location.search).get('return')||'/';return r.startsWith('/')&&!r.startsWith('//')?r:'/';})();
+const back=(()=>{const r=new URLSearchParams(location.search).get('return')||'/';return r.startsWith('/')&&!r.startsWith('//')&&!/[\\\x00-\x1f\x7f]/.test(r)?r:'/';})();
 function say(el,msg){$('#err').classList.add('hidden');$('#ok').classList.add('hidden');if(!msg)return;const e=$(el);e.textContent=msg;e.classList.remove('hidden');}
 async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   let d=null;try{d=await r.json()}catch(e){}

@@ -1,4 +1,6 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { NotchedCount } from "./Notched";
+import RailGroup, { MoreBelow, useScrollFades } from "./RailGroup";
 import { PageBoundary, lazyPage } from "./PageBoundary";
 import { useLibraryEvents } from "../api/events";
 import { usePageSync } from "../state/sync";
@@ -299,6 +301,11 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
 
   const files = stats.data?.domains[0]?.files ?? 0;
 
+  // the rail's list, fading at an edge with more past it
+  const railScroll = useRef<HTMLDivElement>(null);
+  useScrollFades(railScroll);
+  const adminKinds: string[] = ["duplicates", "quality", "stats", "keys", "accounts", "audit", "settings"];
+
   // Once per visit: a nudge when the inbox has piled up.
   const reminded = useRef(false);
   useEffect(() => {
@@ -324,106 +331,115 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
         <div className="logo" title="hyrust">
           <LogoMark />
         </div>
-        <button
-          className={"rail-btn" + (isFiles(active) ? " active" : "")}
-          onClick={() => switchPage(isFiles, () => newSearchPage("files", { terms: [] }))}
-          title="files: everything, inbox and archive"
-        >
-          <GridIcon />
-        </button>
-        <button
-          className={"rail-btn" + (isInbox(active) ? " active" : "")}
-          onClick={() => switchPage(isInbox, () => newSearchPage("inbox", inboxQuery()))}
-          onContextMenu={openRailMenu("inbox")}
-          title="inbox (right-click: archive all)"
-        >
-          <InboxTrayIcon />
-          {stats.data && stats.data.inbox > 0 && <span className="badge">{compact(stats.data.inbox)}</span>}
-        </button>
-        <button
-          className={"rail-btn" + (isArchive(active) ? " active" : "")}
-          onClick={() => switchPage(isArchive, () => newSearchPage("archive", { ...inboxQuery(), scope: "archive" }))}
-          title="archive: files you kept, out of the inbox"
-        >
-          <ArchiveBoxIcon />
-        </button>
-        <button
-          className={"rail-btn" + (isTrash(active) ? " active" : "")}
-          onClick={() => switchPage(isTrash, () => newSearchPage("trash", { terms: [], fileDomain: "trash" }))}
-          onContextMenu={openRailMenu("trash")}
-          title="trash (right-click: empty it)"
-        >
-          <TrashCanIcon />
-          {trashCount > 0 && <span className="badge">{compact(trashCount)}</span>}
-        </button>
-        <button
-          className={"rail-btn" + (active.kind === "subscriptions" ? " active" : "")}
-          onClick={() => switchPage((p) => p.kind === "subscriptions", newSubscriptionsPage)}
-          onContextMenu={openRailMenu("subscriptions")}
-          title="subscriptions (right-click: pause all, resume)"
-        >
-          <CalendarCheckIcon />
-        </button>
-        <button
-          className={"rail-btn" + (active.kind === "downloader" ? " active" : "")}
-          onClick={() => switchPage((p) => p.kind === "downloader", newDownloaderPage)}
-          title="downloader: import files, urls, galleries"
-        >
-          <ImportIcon />
-        </button>
-        <button
-          className={"rail-btn" + (active.kind === "duplicates" ? " active" : "")}
-          onClick={() => switchPage((p) => p.kind === "duplicates", newDuplicatesPage)}
-          title="duplicates: decide potential pairs"
-        >
-          <DuplicatesIcon />
-        </button>
-        <button
-          className={"rail-btn" + (active.kind === "quality" ? " active" : "")}
-          onClick={() => switchPage((p) => p.kind === "quality", newQualityPage)}
-          title="low quality: small pictures, and large ones that were blown up"
-        >
-          <QualityIcon />
-        </button>
-        <button
-          className={"rail-btn" + (active.kind === "stats" ? " active" : "")}
-          onClick={() => switchPage((p) => p.kind === "stats", newStatsPage)}
-          title="statistics"
-        >
-          <BarChartIcon />
-        </button>
-        <button
-          className={"rail-btn" + (active.kind === "keys" ? " active" : "")}
-          onClick={() => switchPage((p) => p.kind === "keys", newKeysPage)}
-          title="agents & access keys: what AI agents and other clients may do"
-        >
-          <RoundKeyIcon />
-        </button>
-        <button
-          className={"rail-btn" + (active.kind === "accounts" ? " active" : "")}
-          onClick={() => switchPage((p) => p.kind === "accounts", newAccountsPage)}
-          title="accounts: people, roles, sign-ups and invite codes"
-        >
-          <UsersIcon />
-        </button>
-        <button
-          className={"rail-btn" + (active.kind === "audit" ? " active" : "")}
-          onClick={() => switchPage((p) => p.kind === "audit", newAuditPage)}
-          title="logs: what was done by whom (and undoing it), and the server's own log"
-        >
-          <AuditIcon />
-        </button>
-        <button
-          className={"rail-btn" + (active.kind === "settings" ? " active" : "")}
-          onClick={() => switchPage((p) => p.kind === "settings", newSettingsPage)}
-          title="settings: network routes, cookies, FlareSolverr"
-        >
-          <CogIcon />
-        </button>
-        <button className="rail-btn" onClick={() => stats.refetch()} title="refresh statistics">
-          <RefreshIcon />
-        </button>
-        <span className="spacer" />
+        {/* the pages' buttons; the admin pages' fold away into a group of
+            their own after them. In a short window they scroll, fading at
+            the edge where there are more. */}
+        <div className="rail-scroll-wrap">
+        <div className="rail-scroll" ref={railScroll}>
+          <button
+            className={"rail-btn" + (isFiles(active) ? " active" : "")}
+            onClick={() => switchPage(isFiles, () => newSearchPage("files", { terms: [] }))}
+            title="files: everything, inbox and archive"
+          >
+            <GridIcon />
+          </button>
+          <button
+            className={"rail-btn" + (isInbox(active) ? " active" : "")}
+            onClick={() => switchPage(isInbox, () => newSearchPage("inbox", inboxQuery()))}
+            onContextMenu={openRailMenu("inbox")}
+            title="inbox (right-click: archive all)"
+          >
+            <InboxTrayIcon />
+            <NotchedCount count={stats.data && stats.data.inbox > 0 ? compact(stats.data.inbox) : null} />
+          </button>
+          <button
+            className={"rail-btn" + (isArchive(active) ? " active" : "")}
+            onClick={() => switchPage(isArchive, () => newSearchPage("archive", { ...inboxQuery(), scope: "archive" }))}
+            title="archive: files you kept, out of the inbox"
+          >
+            <ArchiveBoxIcon />
+          </button>
+          <button
+            className={"rail-btn" + (isTrash(active) ? " active" : "")}
+            onClick={() => switchPage(isTrash, () => newSearchPage("trash", { terms: [], fileDomain: "trash" }))}
+            onContextMenu={openRailMenu("trash")}
+            title="trash (right-click: empty it)"
+          >
+            <TrashCanIcon />
+            <NotchedCount count={trashCount > 0 ? compact(trashCount) : null} />
+          </button>
+          <button
+            className={"rail-btn" + (active.kind === "downloader" ? " active" : "")}
+            onClick={() => switchPage((p) => p.kind === "downloader", newDownloaderPage)}
+            title="downloader: import files, urls, galleries"
+          >
+            <ImportIcon />
+          </button>
+          <button
+            className={"rail-btn" + (active.kind === "subscriptions" ? " active" : "")}
+            onClick={() => switchPage((p) => p.kind === "subscriptions", newSubscriptionsPage)}
+            onContextMenu={openRailMenu("subscriptions")}
+            title="subscriptions (right-click: pause all, resume)"
+          >
+            <CalendarCheckIcon />
+          </button>
+          <button className="rail-btn" onClick={() => stats.refetch()} title="refresh statistics">
+            <RefreshIcon />
+          </button>
+          <RailGroup label="admin" lit={adminKinds.includes(active.kind)} count={null}>
+            <button
+              className={"rail-btn" + (active.kind === "duplicates" ? " active" : "")}
+              onClick={() => switchPage((p) => p.kind === "duplicates", newDuplicatesPage)}
+              title="duplicates: decide potential pairs"
+            >
+              <DuplicatesIcon />
+            </button>
+            <button
+              className={"rail-btn" + (active.kind === "quality" ? " active" : "")}
+              onClick={() => switchPage((p) => p.kind === "quality", newQualityPage)}
+              title="low quality: small pictures, and large ones that were blown up"
+            >
+              <QualityIcon />
+            </button>
+            <button
+              className={"rail-btn" + (active.kind === "stats" ? " active" : "")}
+              onClick={() => switchPage((p) => p.kind === "stats", newStatsPage)}
+              title="statistics"
+            >
+              <BarChartIcon />
+            </button>
+            <button
+              className={"rail-btn" + (active.kind === "keys" ? " active" : "")}
+              onClick={() => switchPage((p) => p.kind === "keys", newKeysPage)}
+              title="agents & access keys: what AI agents and other clients may do"
+            >
+              <RoundKeyIcon />
+            </button>
+            <button
+              className={"rail-btn" + (active.kind === "accounts" ? " active" : "")}
+              onClick={() => switchPage((p) => p.kind === "accounts", newAccountsPage)}
+              title="accounts: people, roles, sign-ups and invite codes"
+            >
+              <UsersIcon />
+            </button>
+            <button
+              className={"rail-btn" + (active.kind === "audit" ? " active" : "")}
+              onClick={() => switchPage((p) => p.kind === "audit", newAuditPage)}
+              title="logs: what was done by whom (and undoing it), and the server's own log"
+            >
+              <AuditIcon />
+            </button>
+            <button
+              className={"rail-btn" + (active.kind === "settings" ? " active" : "")}
+              onClick={() => switchPage((p) => p.kind === "settings", newSettingsPage)}
+              title="settings: network routes, cookies, FlareSolverr"
+            >
+              <CogIcon />
+            </button>
+          </RailGroup>
+        </div>
+        <MoreBelow />
+        </div>
         <button className="rail-btn" onClick={onDisconnect} title="disconnect">
           <LogoutIcon />
         </button>
@@ -629,11 +645,10 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
   );
 }
 
+/// A count short enough for a button's notch: up to 99, then "99+" (the
+/// bell's, and every other count's).
 function compact(n: number): string {
-  if (n < 1000) return String(n);
-  if (n < 10_000) return (n / 1000).toFixed(1).replace(/\.0$/, "") + "k";
-  if (n < 1_000_000) return Math.round(n / 1000) + "k";
-  return (n / 1_000_000).toFixed(1) + "m";
+  return n > 99 ? "99+" : String(n);
 }
 
 /// Stream mode at a glance, and its quick toggle.

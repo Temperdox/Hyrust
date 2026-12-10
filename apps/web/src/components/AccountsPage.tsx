@@ -246,7 +246,7 @@ function UserRow({
             key={r.id}
             role={r}
             onRemove={
-              local && (ownerSelf || own.some((o) => o.id === r.id))
+              ownerSelf || (local && own.some((o) => o.id === r.id))
                 ? () => run(() => client.setRoles(u.id, ids.filter((x) => x !== r.id)), `took ${r.name} off ${ownerSelf ? "you" : u.name}`)
                 : undefined
             }

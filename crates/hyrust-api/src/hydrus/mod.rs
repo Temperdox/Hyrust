@@ -17,9 +17,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::DefaultBodyLimit;
+use axum::http::HeaderName;
 use axum::routing::{get, post};
 use axum::{Router, middleware};
-use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
 pub use access::HydrusState;
@@ -110,7 +110,13 @@ pub fn router(state: SharedState) -> Router {
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(Arc::clone(&state), access::authenticate))
         .layer(middleware::from_fn_with_state(Arc::clone(&state), crate::metrics::count_hydrus))
-        .layer(CorsLayer::permissive())
+        .layer(crate::auth::cors(
+            state.config.no_auth,
+            &[
+                HeaderName::from_static(access::ACCESS_HEADER),
+                HeaderName::from_static(access::SESSION_HEADER),
+            ],
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

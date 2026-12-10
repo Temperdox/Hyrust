@@ -19,6 +19,7 @@ import { formatSize } from "./tags";
 type Source = "files" | "urls" | "paths" | "gallery" | "watcher";
 
 interface Upload {
+  key: number;
   name: string;
   size: number;
   state: "queued" | "uploading" | "done" | "failed";
@@ -150,7 +151,8 @@ export default function DownloaderPage({
 
   // Browser uploads (source = files), kept in the page.
   const [uploads, setUploads] = useState<Upload[]>([]);
-  const queue = useRef<File[]>([]);
+  const queue = useRef<{ key: number; file: File }[]>([]);
+  const nextUploadKey = useRef(1);
   const running = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -158,18 +160,18 @@ export default function DownloaderPage({
     if (running.current) return;
     running.current = true;
     while (queue.current.length) {
-      const file = queue.current.shift()!;
-      setUploads((it) => it.map((x) => (x.name === file.name && x.state === "queued" ? { ...x, state: "uploading" } : x)));
+      const item = queue.current.shift()!;
+      setUploads((it) => it.map((x) => (x.key === item.key ? { ...x, state: "uploading" } : x)));
       try {
-        const res = await client.upload(file, tagList, archived);
+        const res = await client.upload(item.file, tagList, archived);
         setUploads((it) =>
           it.map((x) =>
-            x.name === file.name && x.state === "uploading" ? { ...x, state: "done", status: res.result.status, id: res.result.id } : x,
+            x.key === item.key ? { ...x, state: "done", status: res.result.status, id: res.result.id } : x,
           ),
         );
       } catch (e) {
         setUploads((it) =>
-          it.map((x) => (x.name === file.name && x.state === "uploading" ? { ...x, state: "failed", error: (e as Error).message } : x)),
+          it.map((x) => (x.key === item.key ? { ...x, state: "failed", error: (e as Error).message } : x)),
         );
       }
     }
@@ -180,8 +182,12 @@ export default function DownloaderPage({
     (files: FileList | File[]) => {
       const list = Array.from(files);
       if (!list.length) return;
-      setUploads((it) => [...it, ...list.map((f) => ({ name: f.name, size: f.size, state: "queued" as const }))]);
-      queue.current.push(...list);
+      const items = list.map((file) => ({ key: nextUploadKey.current++, file }));
+      setUploads((it) => [
+        ...it,
+        ...items.map(({ key, file }) => ({ key, name: file.name, size: file.size, state: "queued" as const })),
+      ]);
+      queue.current.push(...items);
       void pump();
     },
     [pump],
@@ -255,8 +261,8 @@ export default function DownloaderPage({
               <input ref={fileInput} type="file" multiple hidden onChange={(e) => e.target.files && enqueue(e.target.files)} />
               {uploads.length > 0 && (
                 <ul className="upload-list">
-                  {uploads.map((u, i) => (
-                    <li key={i} className={u.state}>
+                  {uploads.map((u) => (
+                    <li key={u.key} className={u.state}>
                       <span className="name">{u.name}</span>
                       <span className="muted">{formatSize(u.size)}</span>
                       <span>{u.state === "done" ? (u.status ?? "").replace("_", " ") : u.state}</span>

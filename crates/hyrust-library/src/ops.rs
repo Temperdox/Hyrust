@@ -14,6 +14,12 @@ use hyrust_media::{ThumbnailOptions, detect_mime, make_thumbnail, thumbnail_from
 
 use crate::{Library, LibraryError, Result};
 
+/// How long a discarded file's tags, notes and ratings are kept, in case
+/// it comes back, before the monthly upkeep clears them.
+pub const DISCARD_KEEP_DAYS: u64 = 30;
+/// How often the upkeep runs.
+pub const UPKEEP_EVERY_DAYS: u64 = 30;
+
 #[derive(Clone, Debug, Default)]
 pub struct TagEdit {
     pub add: Vec<Tag>,
@@ -290,17 +296,13 @@ impl Library {
         to: ServiceId,
         reason: Option<&str>,
     ) -> Result<u64> {
-        let movable: Vec<FileId> = {
-            let read = self.store.read()?;
-            let mut v = Vec::new();
-            for id in ids {
-                if read.domain_membership(from, *id)?.is_some() {
-                    v.push(*id);
-                }
-            }
-            v
-        };
         let mut w = self.store.write()?;
+        let mut movable = Vec::new();
+        for id in ids {
+            if w.domain_membership(from, *id)?.is_some() {
+                movable.push(*id);
+            }
+        }
         w.move_files(from, to, &movable, now_ms(), reason)?;
         w.commit()?;
         self.index.invalidate_bitmaps();
@@ -311,24 +313,21 @@ impl Library {
     /// Permanently delete trashed files from disk.
     pub fn purge(&self, ids: &[FileId]) -> Result<PurgeReport> {
         let trash = self.trash_service()?.id;
+        let _disk = self.disk_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut report = PurgeReport::default();
-        let victims = {
-            let read = self.store.read()?;
-            let mut v = Vec::new();
-            for id in ids {
-                if read.domain_membership(trash, *id)?.is_none() {
-                    report.not_in_trash.push(id.raw());
-                } else if let Some(rec) = read.file(*id)? {
-                    v.push(rec);
-                }
+        let now = now_ms();
+        let mut w = self.store.write()?;
+        let mut victims = Vec::new();
+        for id in ids {
+            if w.domain_membership(trash, *id)?.is_none() {
+                report.not_in_trash.push(id.raw());
+            } else if let Some(meta) = w.file_meta(*id)? {
+                victims.push(hyrust_core::FileRecord::new(*id, meta));
             }
-            v
-        };
+        }
         if victims.is_empty() {
             return Ok(report);
         }
-        let now = now_ms();
-        let mut w = self.store.write()?;
         let stamped: Vec<(FileId, u64)> = victims.iter().map(|v| (v.id, now)).collect();
         w.set_domain_membership(trash, &stamped, false)?;
         for v in &victims {
@@ -367,27 +366,26 @@ impl Library {
     /// file domain, no deletion record left behind, the urls they were
     /// seen at forgotten, bytes and thumbnail gone. Unlike `purge` this
     /// works from any domain, and the same bytes or the same url import
-    /// again later as a new file.
+    /// again later as a new file. Their tags, notes and ratings stay for
+    /// now: the monthly upkeep ([`Library::clean_discarded`]) clears them
+    /// once the file has been gone [`DISCARD_KEEP_DAYS`]; brought back
+    /// before then, it has them still.
     pub fn discard(&self, ids: &[FileId]) -> Result<PurgeReport> {
         let my_files = self.my_files()?.id;
         let trash = self.trash_service()?.id;
+        let _disk = self.disk_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut report = PurgeReport::default();
-        let (victims, urls) = {
-            let read = self.store.read()?;
-            let (mut v, mut urls) = (Vec::new(), Vec::new());
-            for id in ids {
-                if let Some(rec) = read.file(*id)? {
-                    urls.push(read.file_urls(rec.id)?);
-                    v.push(rec);
-                }
+        let now = now_ms();
+        let mut w = self.store.write()?;
+        let mut victims = Vec::new();
+        for id in ids {
+            if let Some(meta) = w.file_meta(*id)? {
+                victims.push(hyrust_core::FileRecord::new(*id, meta));
             }
-            (v, urls)
-        };
+        }
         if victims.is_empty() {
             return Ok(report);
         }
-        let now = now_ms();
-        let mut w = self.store.write()?;
         let stamped: Vec<(FileId, u64)> = victims.iter().map(|v| (v.id, now)).collect();
         for domain in [my_files, trash] {
             w.set_domain_membership(domain, &stamped, false)?;
@@ -397,19 +395,15 @@ impl Library {
         }
         // A url still tied to the file would have a later download of it
         // skipped as "already in db".
-        for (v, urls) in victims.iter().zip(&urls) {
-            let mut known = Vec::new();
-            for u in urls {
-                if let Some(id) = w.url_id(u)? {
-                    known.push(id);
-                }
-            }
-            w.remove_file_urls(v.id, &known)?;
+        for v in &victims {
+            let url_ids = w.file_url_ids(v.id)?;
+            w.remove_file_urls(v.id, &url_ids)?;
         }
         let ids: Vec<FileId> = victims.iter().map(|v| v.id).collect();
+        w.mark_discarded(&ids, now)?;
         w.set_inbox(&ids, false)?;
         w.commit()?;
-        self.index.invalidate_bitmaps();
+        self.index.invalidate();
         for v in &victims {
             for p in [
                 self.layout.file_path(&v.meta.sha256, v.meta.mime),
@@ -426,6 +420,67 @@ impl Library {
             ids: report.purged.clone(),
         });
         Ok(report)
+    }
+
+    /// Clear what files discarded before `cutoff_ms` left behind (their
+    /// local tags, notes, ratings, duplicate state; see
+    /// `WriteTxn::forget_discarded`). A file back in a file domain is
+    /// skipped (and its entry dropped). Done in batches, so other writes
+    /// are not held up for long. Returns how many files were cleared.
+    pub fn clean_discarded(&self, cutoff_ms: u64) -> Result<usize> {
+        const BATCH: usize = 200;
+        let mut cleared = 0;
+        loop {
+            let mut w = self.store.write()?;
+            let due: Vec<FileId> = w.discarded_before(cutoff_ms)?.into_iter().take(BATCH).map(|(id, _)| id).collect();
+            if due.is_empty() {
+                break;
+            }
+            let mut gone = Vec::new();
+            let mut back = Vec::new();
+            for id in due {
+                // back in a domain by a way that did not drop its entry:
+                // it keeps everything
+                if w.in_any_file_domain(id)? { back.push(id) } else { gone.push(id) }
+            }
+            w.unmark_discarded(&back)?;
+            w.forget_discarded(&gone, now_ms())?;
+            w.commit()?;
+            self.index.invalidate();
+            cleared += gone.len();
+        }
+        Ok(cleared)
+    }
+
+    /// The monthly upkeep: once every [`UPKEEP_EVERY_DAYS`], clear what
+    /// files discarded over [`DISCARD_KEEP_DAYS`] ago left behind. Cheap
+    /// to call often: it only reads when it last ran. Returns how many
+    /// files were cleared when it ran.
+    pub fn upkeep_if_due(&self) -> Result<Option<usize>> {
+        const KEY: &str = "upkeep.last_ms";
+        let day = 86_400_000u64;
+        let now = now_ms();
+        let last: u64 = self
+            .store
+            .read()?
+            .setting(KEY)?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        if last == 0 {
+            // first run: start the month from now rather than at once
+            let mut w = self.store.write()?;
+            w.put_setting(KEY, &now.to_string())?;
+            w.commit()?;
+            return Ok(None);
+        }
+        if now.saturating_sub(last) < UPKEEP_EVERY_DAYS * day {
+            return Ok(None);
+        }
+        let cleared = self.clean_discarded(now.saturating_sub(DISCARD_KEEP_DAYS * day))?;
+        let mut w = self.store.write()?;
+        w.put_setting(KEY, &now.to_string())?;
+        w.commit()?;
+        Ok(Some(cleared))
     }
 
     /// Autocomplete in one tag service, or all with `None`.

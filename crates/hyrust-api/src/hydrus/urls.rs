@@ -68,6 +68,7 @@ pub async fn get_url_files(State(state): State<SharedState>, Extension(caller): 
         let set = state.jobs.downloaders().read().unwrap_or_else(|p| p.into_inner());
         set.normalise(&url)
     };
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
     let n = normalised.clone();
     let statuses = blocking(move || {
@@ -77,6 +78,9 @@ pub async fn get_url_files(State(state): State<SharedState>, Extension(caller): 
             ids = lib.files_with_url(&url)?;
         }
         for id in ids {
+            if crate::visibility::is_hidden(&hidden, id.raw()) {
+                continue;
+            }
             let Some(d) = lib.detail(id)? else { continue };
             let local = !d.domains.is_empty();
             let (status, note) = if local {
@@ -129,6 +133,9 @@ pub async fn add_url(State(state): State<SharedState>, Extension(caller): Extens
         }
     }
     if let Some(filterable) = args.strings("filterable_tags")? {
+        if !filterable.is_empty() {
+            caller.require(Permission::EditFileTags)?;
+        }
         tags.extend(filterable);
     }
     let page_name = args.text("destination_page_name").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());

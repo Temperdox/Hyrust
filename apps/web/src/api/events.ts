@@ -26,6 +26,7 @@ const KINDS = [
   "notice",
   "notices_changed",
   "content_rules_changed",
+  "accounts_changed",
   "tag_rules_changed",
   "duplicates_changed",
   "index_rebuilt",
@@ -66,6 +67,8 @@ function staleKeys(ev: LibraryEvent): string[] {
       return ["network"];
     case "content_rules_changed":
       return ["content-rules", "access-keys", "search", "page-files", "detail", "tags-summary", "autocomplete"];
+    case "accounts_changed":
+      return ["auth-me", "users", "roles", "blocks", "invites", "access-keys", "account-settings", "identity"];
     case "tag_rules_changed":
       return ["tag-rules", "tags-summary", "autocomplete", "search", "detail", "page-files"];
     case "duplicates_changed":

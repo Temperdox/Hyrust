@@ -138,6 +138,8 @@ pub struct Library {
     hidden_cache: std::sync::Mutex<Vec<visibility::HiddenEntry>>,
     /// Kicks and bans, as stored: read on every request (see `blocks`).
     blocks: std::sync::RwLock<Option<blocks::BlockState>>,
+    /// Serializes disk writes during import against disk deletions in purge/discard.
+    disk_lock: std::sync::Mutex<()>,
 }
 
 impl Library {
@@ -180,6 +182,7 @@ impl Library {
             video_failed: Default::default(),
             hidden_cache: Default::default(),
             blocks: Default::default(),
+            disk_lock: std::sync::Mutex::new(()),
             config,
             events: EventBus::new(),
         })
@@ -384,18 +387,11 @@ impl Library {
         role: hyrust_core::Role,
     ) -> Result<bool> {
         key_role(role)?;
-        let needle = hex_or_prefix.trim().to_ascii_lowercase();
-        let keys = self.store.read()?.access_keys()?;
-        let matches: Vec<[u8; 32]> = keys
-            .into_iter()
-            .map(|(k, _)| k)
-            .filter(|k| encode_hex(k).starts_with(&needle))
-            .collect();
-        if matches.len() != 1 {
+        let Some((key, _)) = self.one_key(hex_or_prefix)? else {
             return Ok(false);
-        }
+        };
         let mut w = self.store.write()?;
-        let changed = w.set_access_key_role(&matches[0], role)?;
+        let changed = w.set_access_key_role(&key, role)?;
         w.commit()?;
         if changed {
             self.emit(hyrust_api_types::Change::ContentRulesChanged);
@@ -436,7 +432,7 @@ impl Library {
     }
 
     /// The one key a full key or a start of it names.
-    fn one_key(&self, hex_or_prefix: &str) -> Result<Option<([u8; 32], AccessKeyRecord)>> {
+    pub(crate) fn one_key(&self, hex_or_prefix: &str) -> Result<Option<([u8; 32], AccessKeyRecord)>> {
         let needle = hex_or_prefix.trim().to_ascii_lowercase();
         if needle.len() < 4 {
             return Ok(None);
@@ -516,18 +512,11 @@ impl Library {
 
     /// Revoke by full key or by unique prefix.
     pub fn revoke_access_key(&self, hex_or_prefix: &str) -> Result<bool> {
-        let needle = hex_or_prefix.trim().to_ascii_lowercase();
-        let keys = self.store.read()?.access_keys()?;
-        let matches: Vec<[u8; 32]> = keys
-            .into_iter()
-            .map(|(k, _)| k)
-            .filter(|k| encode_hex(k).starts_with(&needle))
-            .collect();
-        if matches.len() != 1 {
+        let Some((key, _)) = self.one_key(hex_or_prefix)? else {
             return Ok(false);
-        }
+        };
         let mut w = self.store.write()?;
-        let removed = w.revoke_access_key(&matches[0])?;
+        let removed = w.revoke_access_key(&key)?;
         w.commit()?;
         Ok(removed)
     }

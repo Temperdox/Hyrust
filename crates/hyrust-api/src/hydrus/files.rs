@@ -365,11 +365,15 @@ pub async fn file_hashes(State(state): State<SharedState>, Extension(caller): Ex
         return Err(HyError::unsupported("only sha256 source hashes are supported"));
     }
     let refs = file_references(&args)?;
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
     let pairs = blocking(move || {
         let mut out = Map::new();
         for r in refs {
             let Ok(id) = lib.resolve_file(&r) else { continue };
+            if crate::visibility::is_hidden(&hidden, id.raw()) {
+                continue;
+            }
             let Some(d) = lib.detail(id)? else { continue };
             let value = match desired.as_str() {
                 "sha256" => Some(d.summary.sha256.clone()),
@@ -708,6 +712,10 @@ pub async fn file(State(state): State<SharedState>, Extension(caller): Extension
     }
     if let Ok(v) = HeaderValue::from_str(mime.mime_type()) {
         res.headers_mut().insert(header::CONTENT_TYPE, v);
+    }
+    res.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    if matches!(mime, Mime::ImageSvg | Mime::TextHtml) {
+        res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; sandbox"));
     }
     Ok(res)
 }

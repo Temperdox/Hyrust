@@ -227,7 +227,8 @@ impl Library {
         if tags.is_empty() {
             return Ok(ids.to_vec());
         }
-        if ids.len() > 32 {
+        let has_complex = tags.iter().any(|t| t.contains('*') || t.to_ascii_lowercase().starts_with("system:"));
+        if ids.len() > 32 || has_complex {
             let hidden = self.hidden_files_cached(&tags)?;
             return Ok(ids
                 .iter()

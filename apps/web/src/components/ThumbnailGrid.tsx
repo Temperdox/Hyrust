@@ -281,6 +281,9 @@ function Cell({
   onDragEnd: () => void;
 }) {
   const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    setBroken(false);
+  }, [src]);
   const isVideo = f.mime.startsWith("video/");
   const isAnimation = f.mime_name.startsWith("animated") || f.mime === "image/apng";
   const hasIcons = isVideo || isAnimation || !!f.has_audio || f.inbox || f.duration_ms != null;

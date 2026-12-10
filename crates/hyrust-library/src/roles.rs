@@ -404,9 +404,7 @@ impl Library {
 
     /// Set what a key sees, by full key or unique prefix.
     pub fn set_access_key_sees(&self, hex_or_prefix: &str, sees: &Sees) -> Result<bool> {
-        let needle = hex_or_prefix.trim().to_ascii_lowercase();
-        let matches: Vec<[u8; 32]> = self.store.read()?.access_keys()?.into_iter().map(|(k, _)| k).filter(|k| encode_hex(k).starts_with(&needle)).collect();
-        let [key] = matches[..] else { return Ok(false) };
+        let Some((key, _)) = self.one_key(hex_or_prefix)? else { return Ok(false) };
         let sees = tidy_sees(sees);
         let mut hides = self.key_hides()?;
         let tag = encode_hex(&key[..8]);

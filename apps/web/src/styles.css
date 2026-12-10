@@ -428,9 +428,44 @@ body,
 /* app frame: rail + main */
 
 .app {
+  /* the rail: buttons room enough that a count in a corner's notch keeps
+     clear of the icon; in a window too short for that, the small rail
+     (the desktop app's RAIL_W, RAIL_BTN and their small ones) */
+  --rail-w: 86px;
+  --rail-btn: 64px;
   height: 100%;
   display: grid;
-  grid-template-columns: 76px minmax(0, 1fr);
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+}
+
+@media (max-height: 800px) {
+  .app {
+    --rail-w: 76px;
+    --rail-btn: 46px;
+  }
+
+  /* small: the count a pill on the corner, no notch */
+  .rail-btn:has(> .notch-box) {
+    background: var(--box-bg) !important;
+  }
+
+  .rail-btn > .notch-box {
+    display: none;
+  }
+
+  .rail-btn > .notch-count {
+    top: 4px !important;
+    right: 4px !important;
+    min-width: 0;
+    height: auto;
+    padding: 3px 5px;
+    border-radius: 999px;
+    background: var(--accent);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0;
+    box-shadow: none;
+  }
 }
 
 .rail {
@@ -441,6 +476,195 @@ body,
   align-items: center;
   gap: 8px;
   padding: 18px 0 16px;
+  min-height: 0;
+}
+
+/* the pages' buttons: they scroll (no bar) in a short window, fading at an
+   edge with more past it, a chevron at the foot while there is more below */
+.rail-scroll-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.more-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  display: none;
+  color: var(--rail-text);
+  pointer-events: none;
+  translate: -50% 0;
+}
+
+.more-below + .more-hint {
+  display: block;
+  animation: more-hint-sink 1.6s ease-in-out infinite;
+}
+
+@keyframes more-hint-sink {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .more-below + .more-hint {
+    animation: none;
+  }
+}
+
+.rail-scroll {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.rail-scroll::-webkit-scrollbar,
+.rail-group-list::-webkit-scrollbar {
+  display: none;
+}
+
+.more-above {
+  mask-image: linear-gradient(to bottom, transparent, #000 18px);
+}
+
+.more-below {
+  mask-image: linear-gradient(to top, transparent, transparent 14px, #000 30px);
+}
+
+.more-above.more-below {
+  mask-image: linear-gradient(to bottom, transparent, #000 18px, #000 calc(100% - 30px), transparent calc(100% - 14px));
+}
+
+/* the admin pages' group (RailGroup.tsx; the desktop app's
+   kit::rail_group): a box of its own on the rail, a lighter ground and an
+   edge in the accent; folded, "admin" on its side */
+.rail-group {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: calc(var(--rail-btn) + 10px);
+  border-radius: 18px;
+  --box-bg: rgb(255 255 255 / 0.07);
+  --box-line: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--box-bg);
+  border: 1px solid var(--box-line);
+}
+
+.rail-group:has(> .rail-group-face:hover) {
+  --box-bg: rgb(255 255 255 / 0.11);
+}
+
+.rail-group.lit {
+  --box-bg: var(--accent-grad);
+  --box-line: transparent;
+}
+
+.rail-group-face {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: inherit;
+  cursor: pointer;
+}
+
+.rail-group-face:hover:not(:disabled) {
+  background: transparent;
+}
+
+.rail-group-label {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+  color: var(--rail-text);
+}
+
+.rail-group.lit .rail-group-label {
+  color: #fff;
+}
+
+.rail-group-inside {
+  position: absolute;
+  inset: 5px 4px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.rail-group-arrow {
+  flex: none;
+  width: var(--rail-btn);
+  height: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+  color: var(--rail-text);
+}
+
+.rail-group-arrow:hover:not(:disabled) {
+  background: rgb(255 255 255 / 0.08);
+  color: #fff;
+}
+
+/* a soft lift and back, over and over: it folds up */
+.rail-group-arrow svg {
+  animation: rail-arrow-lift 1.8s ease-in-out infinite;
+}
+
+@keyframes rail-arrow-lift {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail-group-arrow svg {
+    animation: none;
+  }
+}
+
+.rail-group-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
 }
 
 .rail .logo {
@@ -449,38 +673,32 @@ body,
 
 .rail-btn {
   position: relative;
-  width: 46px;
-  height: 46px;
+  flex: none;
+  width: var(--rail-btn);
+  height: var(--rail-btn);
   padding: 0;
   justify-content: center;
   border-radius: 14px;
-  background: transparent;
-  border-color: transparent;
+  /* its box's colours as --box-bg and --box-line, so a count can notch it */
+  --box-bg: transparent;
+  --box-line: transparent;
+  background: var(--box-bg);
+  border-color: var(--box-line);
   color: var(--rail-text);
 }
 
 .rail-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: transparent;
+  --box-bg: rgba(255, 255, 255, 0.08);
+  --box-line: transparent;
+  background: var(--box-bg);
+  border-color: var(--box-line);
   color: #fff;
 }
 
 .rail-btn.active {
-  background: var(--accent-grad);
+  --box-bg: var(--accent-grad);
+  background: var(--box-bg);
   color: #fff;
-}
-
-.rail-btn .badge {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  background: var(--accent);
-  color: #fff;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
-  padding: 3px 5px;
-  border-radius: 999px;
 }
 
 .main {
@@ -3128,68 +3346,89 @@ button.chip:hover {
 
 .bell > button {
   position: relative;
-  isolation: isolate;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-width: 60px;
   height: auto;
   padding: 0 16px;
-  /* the box itself is the drawn outline (.bell-box), so it can be notched */
-  background: transparent;
-  border: 0;
-  box-shadow: none;
+  border-radius: 12px;
+  --box-bg: var(--card);
+  --box-line: var(--line);
+  --box-filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.18));
+  background: var(--box-bg);
+  border: 1px solid var(--box-line);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
 }
 
-.bell > button:hover:not(:disabled) {
-  background: transparent;
+.bell > button:hover:not(:disabled),
+.bell > button[aria-expanded="true"] {
+  --box-bg: var(--card-hover);
+  background: var(--box-bg);
 }
 
-.bell-box {
+.bell > button[aria-expanded="true"] {
+  --box-line: var(--line-strong);
+  border-color: var(--box-line);
+}
+
+/* A count in a notch cut from a box's top-right corner (Notched.tsx; the
+   desktop app's kit::chrome::notched_box): any box holding a .notch-box
+   hands its background, border and shadow to it, drawn notched. */
+:has(> .notch-box) {
+  isolation: isolate;
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.notch-box {
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  filter: var(--box-filter, none);
+}
+
+.notch-fill {
   position: absolute;
   inset: 0;
-  z-index: -1;
-  overflow: visible;
-  pointer-events: none;
-  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.18));
+  background: var(--box-bg, transparent);
 }
 
-.bell-box path {
-  fill: var(--card);
-  stroke: var(--line);
-  stroke-width: 1;
-  transition: fill 120ms ease, stroke 120ms ease;
-}
-
-.bell > button:hover .bell-box path,
-.bell > button[aria-expanded="true"] .bell-box path {
-  fill: var(--card-hover);
-}
-
-.bell > button[aria-expanded="true"] .bell-box path {
-  stroke: var(--line-strong);
-}
-
-/* the count: a circle in the box's notched corner (bellPath's measures:
-   radius 10, its centre 10 px in from the top and the right) */
-.bell .badge {
+.notch-line {
   position: absolute;
-  top: 0;
-  right: 0;
+  inset: 0;
+  overflow: visible;
+}
+
+.notch-line path {
+  fill: none;
+  stroke: var(--box-line, transparent);
+  stroke-width: 1;
+}
+
+/* the count: a pill 20 high (a circle for one or two digits), its right
+   end's centre 10 in from the top and the right (Notched.tsx's measures) */
+.notch-count {
+  position: absolute;
   display: grid;
   place-items: center;
-  width: 20px;
+  box-sizing: border-box;
+  min-width: 20px;
   height: 20px;
-  border-radius: 50%;
+  padding: 0 5px;
+  border-radius: 10px;
   background: var(--accent-grad);
   color: #fff;
   font-size: 10.5px;
   font-weight: 800;
   line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
   box-shadow: 0 2px 6px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
-.bell .badge.many {
+.notch-count.many {
   font-size: 8.5px;
   letter-spacing: -0.02em;
 }

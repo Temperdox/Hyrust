@@ -134,7 +134,7 @@ impl Store {
         let mut buf = vec![0u8; 4 << 20];
         let mut at = 0u64;
         while at < len {
-            let n = buf.len().min((len - at) as usize);
+            let n = (len - at).min(buf.len() as u64) as usize;
             self.file.read(at, &mut buf[..n]).map_err(|e| io(&e))?;
             out.write_all(&buf[..n]).map_err(|e| io(&e))?;
             at += n as u64;
@@ -144,7 +144,11 @@ impl Store {
     }
 
     pub fn read(&self) -> Result<ReadTxn> {
-        ReadTxn::new(self.db.begin_read()?)
+        let g_before = self.generation();
+        let txn = self.db.begin_read()?;
+        let g_after = self.generation();
+        let settled = (g_before == g_after && g_before.is_multiple_of(2)).then_some(g_before);
+        ReadTxn::new(txn, settled)
     }
 
     pub fn write(&self) -> Result<WriteTxn> {

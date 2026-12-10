@@ -203,6 +203,7 @@ impl Library {
             None if !opts.tags.is_empty() => self.default_tag_service()?.id,
             None => ServiceId::new(0),
         };
+        let _disk = self.disk_lock.lock().unwrap_or_else(|e| e.into_inner());
         let now = now_ms();
         let mut w = self.store.write()?;
         let tag_ids: Vec<TagId> = opts
@@ -213,73 +214,92 @@ impl Library {
         let mut members: Vec<(FileId, u64)> = Vec::new();
         let mut changes: Vec<MappingChange> = Vec::new();
         let mut results = Vec::with_capacity(prepared.len());
+        let mut created_paths: Vec<PathBuf> = Vec::new();
 
-        for p in prepared {
-            let outcome = w.add_file(p.meta.clone())?;
-            let id = outcome.id();
-            let status = if outcome.is_new() {
-                ImportStatus::Added
-            } else {
-                match w.deletion_record(my_files, id)? {
-                    Some(_) if !opts.allow_deleted => ImportStatus::SkippedDeleted,
-                    Some(_) => {
-                        w.clear_deletion(my_files, id)?;
-                        ImportStatus::Restored
+        let outcome: Result<()> = (|| {
+            for p in prepared {
+                let outcome = w.add_file(p.meta.clone())?;
+                let id = outcome.id();
+                let mut resurrected = false;
+                let status = if outcome.is_new() {
+                    ImportStatus::Added
+                } else {
+                    match w.deletion_record(my_files, id)? {
+                        Some(_) if !opts.allow_deleted => ImportStatus::SkippedDeleted,
+                        Some(_) => {
+                            w.clear_deletion(my_files, id)?;
+                            ImportStatus::Restored
+                        }
+                        // Known but in no domain and never deleted: the file was
+                        // discarded, so it comes back as a fresh import.
+                        None if w.domain_membership(my_files, id)?.is_none() => {
+                            resurrected = true;
+                            ImportStatus::Added
+                        }
+                        None => ImportStatus::AlreadyPresent,
                     }
-                    // Known but in no domain and never deleted: the file was
-                    // discarded, so it comes back as a fresh import.
-                    None if w.domain_membership(my_files, id)?.is_none() => ImportStatus::Added,
-                    None => ImportStatus::AlreadyPresent,
+                };
+                let result = ImportResult {
+                    id: id.raw(),
+                    sha256: p.meta.sha256.to_hex(),
+                    mime: p.meta.mime.mime_type().to_string(),
+                    status,
+                };
+                if status == ImportStatus::SkippedDeleted {
+                    results.push(result);
+                    continue;
                 }
-            };
-            let result = ImportResult {
-                id: id.raw(),
-                sha256: p.meta.sha256.to_hex(),
-                mime: p.meta.mime.mime_type().to_string(),
-                status,
-            };
-            if status == ImportStatus::SkippedDeleted {
+                let dest = self.layout.file_path(&p.meta.sha256, p.meta.mime);
+                if !dest.exists() {
+                    match &p.source {
+                        Source::Bytes(b) => crate::write::write_atomic(&dest, b)?,
+                        Source::Path(src) => crate::write::copy_atomic(src, &dest)?,
+                    }
+                    created_paths.push(dest);
+                }
+                if let Some(thumb) = &p.thumbnail {
+                    let tp = self.layout.thumbnail_path(&p.meta.sha256);
+                    if !tp.exists() {
+                        crate::write::write_atomic(&tp, &thumb.bytes)?;
+                        created_paths.push(tp);
+                    }
+                }
+                if resurrected {
+                    w.update_file_meta(id, &p.meta)?;
+                }
+                if (outcome.is_new() || resurrected)
+                    && let Some(ph) = p.phash
+                {
+                    w.set_phashes(id, &[ph])?;
+                }
+                if matches!(status, ImportStatus::Added | ImportStatus::Restored) {
+                    members.push((id, now));
+                }
+                for tag in &tag_ids {
+                    changes.push(MappingChange {
+                        service: tag_service,
+                        tag: *tag,
+                        file: id,
+                        op: MappingOp::Add,
+                    });
+                }
                 results.push(result);
-                continue;
             }
-            let dest = self.layout.file_path(&p.meta.sha256, p.meta.mime);
-            if !dest.exists() {
-                match &p.source {
-                    Source::Bytes(b) => crate::write::write_atomic(&dest, b)?,
-                    Source::Path(src) => crate::write::copy_atomic(src, &dest)?,
-                }
+            w.set_domain_membership(my_files, &members, true)?;
+            if !opts.archived {
+                let fresh: Vec<FileId> = members.iter().map(|(id, _)| *id).collect();
+                w.set_inbox(&fresh, true)?;
             }
-            if let Some(thumb) = &p.thumbnail {
-                let tp = self.layout.thumbnail_path(&p.meta.sha256);
-                if !tp.exists() {
-                    crate::write::write_atomic(&tp, &thumb.bytes)?;
-                }
+            w.apply_mappings(&changes, now)?;
+            w.commit()?;
+            Ok(())
+        })();
+        if let Err(e) = outcome {
+            for p in created_paths {
+                let _ = std::fs::remove_file(p);
             }
-            if outcome.is_new()
-                && let Some(ph) = p.phash
-            {
-                w.set_phashes(id, &[ph])?;
-            }
-            if matches!(status, ImportStatus::Added | ImportStatus::Restored) {
-                members.push((id, now));
-            }
-            for tag in &tag_ids {
-                changes.push(MappingChange {
-                    service: tag_service,
-                    tag: *tag,
-                    file: id,
-                    op: MappingOp::Add,
-                });
-            }
-            results.push(result);
+            return Err(e);
         }
-        w.set_domain_membership(my_files, &members, true)?;
-        if !opts.archived {
-            let fresh: Vec<FileId> = members.iter().map(|(id, _)| *id).collect();
-            w.set_inbox(&fresh, true)?;
-        }
-        w.apply_mappings(&changes, now)?;
-        w.commit()?;
         if tag_ids.is_empty() {
             self.index.invalidate_bitmaps();
         } else {

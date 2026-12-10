@@ -306,30 +306,51 @@ fn col(t: &TableInfo, name: &str) -> Result<usize> {
     Ok(t.column(name)?)
 }
 
-/// Grow-on-demand lookup keyed by Hydrus integer ids.
+/// Grow-on-demand lookup keyed by Hydrus integer ids. Hydrus ids are
+/// dense row ids, so a vector indexed by id is the fast and small choice
+/// (lookups run once or twice per mappings row, billions of times for the
+/// PTR). An id far past those seen so far (a sparse jump, or a damaged
+/// row) goes to a side map instead of growing the vector to match it.
 struct IdMap<T: Clone + Default> {
     v: Vec<T>,
+    far: std::collections::HashMap<i64, T>,
 }
+
+/// How far past the vector an id may be and still grow it.
+const IDMAP_JUMP: usize = 1 << 22;
 
 impl<T: Clone + Default> IdMap<T> {
     fn new() -> Self {
-        Self { v: Vec::new() }
+        Self { v: Vec::new(), far: std::collections::HashMap::new() }
     }
 
     fn set(&mut self, id: i64, value: T) {
         if id < 0 {
             return;
         }
-        let id = id as usize;
-        if id >= self.v.len() {
-            self.v.resize(id + 1, T::default());
+        let at = id as usize;
+        if !self.far.is_empty() {
+            self.far.remove(&id);
         }
-        self.v[id] = value;
+        if at < self.v.len() {
+            self.v[at] = value;
+        } else if at <= self.v.len().saturating_mul(2).saturating_add(IDMAP_JUMP) {
+            self.v.resize(at + 1, T::default());
+            self.v[at] = value;
+        } else {
+            self.far.insert(id, value);
+        }
     }
 
     fn get(&self, id: i64) -> Option<&T> {
         if id < 0 {
             return None;
+        }
+        // the side map first: the vector may have grown past an id kept there
+        if !self.far.is_empty()
+            && let Some(x) = self.far.get(&id)
+        {
+            return Some(x);
         }
         self.v.get(id as usize)
     }
@@ -1384,4 +1405,32 @@ pub fn migrate(store: &Store, opts: &Options, log: &mut dyn FnMut(String)) -> Re
 
     report.elapsed_ms = started.elapsed().as_millis();
     Ok(report)
+}
+
+#[cfg(test)]
+mod idmap_tests {
+    use super::IdMap;
+
+    #[test]
+    fn dense_ids_grow_the_vector_and_a_far_one_does_not() {
+        let mut m: IdMap<u32> = IdMap::new();
+        for id in 1..1000 {
+            m.set(id, id as u32 * 2);
+        }
+        assert_eq!(m.get(500), Some(&1000));
+        // a damaged or sparse id far past the rest stays off the vector
+        m.set(5_000_000_000, 7);
+        assert!(m.v.len() < 10_000_000, "{}", m.v.len());
+        assert_eq!(m.get(5_000_000_000), Some(&7));
+        assert_eq!(m.get(-1), None);
+        // the vector grown past an id kept aside still answers it
+        let mut m: IdMap<u32> = IdMap::new();
+        m.set(9_000_000, 3);
+        for id in 0..9_000_010 {
+            if id != 9_000_000 {
+                m.set(id, 1);
+            }
+        }
+        assert_eq!(m.get(9_000_000), Some(&3));
+    }
 }

@@ -107,7 +107,9 @@ pub fn layout(payload: &[u8]) -> Result<RecordLayout> {
         let (serial, used) = varint(&payload[pos..header_len])?;
         pos += used;
         fields.push((serial, body));
-        body += serial_len(serial)?;
+        body = body
+            .checked_add(serial_len(serial)?)
+            .ok_or_else(|| SqliteError::Corrupt("record body length overflow".into()))?;
     }
     if body > payload.len() {
         return Err(SqliteError::Corrupt("record body overruns payload".into()));
@@ -117,8 +119,11 @@ pub fn layout(payload: &[u8]) -> Result<RecordLayout> {
 
 pub fn field<'a>(payload: &'a [u8], serial: u64, offset: usize) -> Result<Value<'a>> {
     let len = serial_len(serial)?;
+    let end = offset
+        .checked_add(len)
+        .ok_or_else(|| SqliteError::Corrupt("field offset overflow".into()))?;
     let bytes = payload
-        .get(offset..offset + len)
+        .get(offset..end)
         .ok_or_else(|| SqliteError::Corrupt("field overruns payload".into()))?;
     Ok(match serial {
         0 => Value::Null,

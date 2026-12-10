@@ -74,7 +74,9 @@ fn entry_object(e: &Value) -> Option<&Value> {
 
 fn with_entries(list: &Value, entries: Vec<Value>) -> Value {
     let mut t = list.clone();
-    if let Some(a) = t.as_array_mut() {
+    if let Some(a) = t.as_array_mut()
+        && a.len() >= 3
+    {
         a[2] = Value::Array(entries);
     }
     t

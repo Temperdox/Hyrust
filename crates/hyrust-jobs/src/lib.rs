@@ -254,7 +254,19 @@ impl Runner {
             if let Err(e) = this.recover().await {
                 tracing::error!(error = %e, "job recovery failed");
             }
+            // the library's monthly upkeep: looked at once an hour, run
+            // when a month has passed (it keeps its own last run)
+            let mut upkeep_at = Instant::now() + Duration::from_secs(60);
             loop {
+                if Instant::now() >= upkeep_at && !this.stopping.load(Ordering::SeqCst) {
+                    upkeep_at = Instant::now() + Duration::from_secs(3600);
+                    let lib = Arc::clone(&this.lib);
+                    match blocking(move || lib.upkeep_if_due()).await {
+                        Ok(Some(n)) => tracing::info!(files = n, "monthly upkeep: cleared what discarded files left behind"),
+                        Ok(None) => {}
+                        Err(e) => tracing::error!(error = %e, "monthly upkeep failed"),
+                    }
+                }
                 if let Err(e) = this.check_subscriptions().await {
                     tracing::error!(error = %e, "subscription check failed");
                 }
@@ -307,13 +319,72 @@ impl Runner {
                 continue;
             }
             let ctl = Arc::new(AtomicU8::new(CTL_RUN));
-            self.controls.lock().await.insert(job.id, Arc::clone(&ctl));
-            let this = Arc::clone(self);
             let id = job.id;
+            self.controls.lock().await.insert(id, Arc::clone(&ctl));
+            let lib = Arc::clone(&self.lib);
+            let updated = blocking(move || {
+                lib.update_job(id, |r| {
+                    if r.state == JobState::Queued {
+                        r.state = JobState::Running;
+                    }
+                })
+            })
+            .await;
+            // gone since the list was read (deleted), or the store failed:
+            // the others still get their turn
+            let updated = match updated {
+                Ok(u) => u,
+                Err(e) => {
+                    tracing::warn!(job = id, error = %e, "could not start the job");
+                    self.controls.lock().await.remove(&id);
+                    continue;
+                }
+            };
+            if updated.state != JobState::Running {
+                self.controls.lock().await.remove(&id);
+                continue;
+            }
+            let this = Arc::clone(self);
             running.insert(
                 id,
                 tokio::spawn(async move {
-                    let outcome = this.run_job(job, ctl).await;
+                    struct Cleanup {
+                        runner: Arc<Runner>,
+                        id: u64,
+                        done: bool,
+                    }
+                    impl Drop for Cleanup {
+                        fn drop(&mut self) {
+                            // a task that ended without finishing panicked,
+                            // unless the runner is stopping: shutdown aborts
+                            // what is still running, which stays Running so
+                            // the next start puts it back in the queue
+                            // (`recover`). (Not `thread::panicking()`: tokio
+                            // drops a panicked task after catching it.)
+                            if !self.done && !self.runner.stopping.load(Ordering::SeqCst) {
+                                let runner = Arc::clone(&self.runner);
+                                let id = self.id;
+                                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                                    handle.spawn(async move {
+                                        runner.controls.lock().await.remove(&id);
+                                        let lib = Arc::clone(&runner.lib);
+                                        let _ = blocking(move || {
+                                            lib.update_job(id, |r| {
+                                                if r.state == JobState::Running {
+                                                    r.state = JobState::Failed;
+                                                    r.error = Some("job task stopped unexpectedly".into());
+                                                }
+                                            })
+                                        })
+                                        .await;
+                                        runner.wake.notify_one();
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    let mut guard = Cleanup { runner: Arc::clone(&this), id, done: false };
+                    let outcome = this.run_job(updated, ctl).await;
                     this.controls.lock().await.remove(&id);
                     if let Err(e) = outcome {
                         tracing::error!(job = id, error = %e, "job failed");
@@ -333,6 +404,7 @@ impl Runner {
                             this.announce(&rec).await;
                         }
                     }
+                    guard.done = true;
                     this.wake.notify_one();
                 }),
             );
@@ -708,10 +780,8 @@ impl Runner {
         let id = job.id;
         let mut params: ImportJobParams =
             serde_json::from_str(&job.params).map_err(|e| JobsError::Params(e.to_string()))?;
-        {
-            let lib = Arc::clone(&self.lib);
-            blocking(move || lib.update_job(id, |r| r.state = JobState::Running)).await?;
-        }
+        // `schedule` made it Running (only if it was still Queued), so a
+        // pause or cancel in between is not overwritten here
         self.log(id, LogLevel::Info, format!("started: {} items", job.total))
             .await;
         // A route that must exit in a given country is checked first, so a
@@ -981,7 +1051,7 @@ impl Runner {
                             break;
                         }
                         // a second at a time, so a stop is not kept waiting
-                        tokio::time::sleep(Duration::from_secs(1).min(until - Instant::now())).await;
+                        tokio::time::sleep(Duration::from_secs(1).min(until.saturating_duration_since(Instant::now()))).await;
                     }
                     continue;
                 }
@@ -1829,6 +1899,7 @@ impl Runner {
                 Try::Page { fetch_url, parser_key, headers } => {
                     let fetched = match self.fetcher.get_for(ctx.route.as_deref(), &fetch_url, &headers, &ctx.contexts).await {
                         Ok(f) => f,
+                        Err(e) if matches!(e, hyrust_net::NetError::Bandwidth { .. }) => return Err(Box::new(e)),
                         Err(e) => {
                             last_error = Some(e.to_string());
                             continue;
@@ -1850,6 +1921,7 @@ impl Runner {
                 tried += 1;
                 let fetched = match self.fetcher.get_for(ctx.route.as_deref(), &file_url, &headers, &ctx.contexts).await {
                     Ok(f) => f,
+                    Err(e) if matches!(e, hyrust_net::NetError::Bandwidth { .. }) => return Err(Box::new(e)),
                     Err(e) => {
                         last_error = Some(e.to_string());
                         continue;

@@ -181,6 +181,9 @@ fn saturate_u8(v: f32) -> u8 {
 pub fn area_resize(src: &[u8], sw: u32, sh: u32, channels: usize, dw: u32, dh: u32) -> Vec<u8> {
     let (sw, sh, dw, dh) = (sw as usize, sh as usize, dw as usize, dh as usize);
     debug_assert_eq!(src.len(), sw * sh * channels);
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return vec![0u8; dw * dh * channels];
+    }
     if sw == dw && sh == dh {
         return src.to_vec();
     }
@@ -265,6 +268,9 @@ fn bilinear_resize(
     dw: usize,
     dh: usize,
 ) -> Vec<u8> {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return vec![0u8; dw * dh * channels];
+    }
     let mut out = vec![0u8; dw * dh * channels];
     let sx = sw as f32 / dw as f32;
     let sy = sh as f32 / dh as f32;
@@ -463,5 +469,10 @@ mod tests {
         img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
             .unwrap();
         assert_eq!(phash_from_bytes(&png).unwrap(), phash_image(&img));
+    }
+
+    #[test]
+    fn zero_dimension_resize_does_not_panic() {
+        assert_eq!(area_resize(&[], 0, 0, 3, 4, 4), vec![0u8; 4 * 4 * 3]);
     }
 }

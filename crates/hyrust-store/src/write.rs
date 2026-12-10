@@ -265,6 +265,13 @@ impl WriteTxn {
         }
         let mut t = self.txn.open_table(tables::DOMAIN_BITMAPS)?;
         t.insert(service.raw(), encode_bitmap(&bitmap)?.as_slice())?;
+        if present {
+            // a discarded file that comes back keeps what it has
+            let mut d = self.txn.open_table(tables::DISCARDED)?;
+            for &(file, _) in files {
+                d.remove(file.raw())?;
+            }
+        }
         Ok(())
     }
 
@@ -362,6 +369,14 @@ impl WriteTxn {
         Ok(id)
     }
 
+    pub fn file_url_ids(&self, file: FileId) -> Result<Vec<u32>> {
+        let t = self.txn.open_table(tables::FILE_URLS)?;
+        Ok(match t.get(file.raw())? {
+            Some(g) => decode(g.value())?,
+            None => Vec::new(),
+        })
+    }
+
     /// Associate URLs with a file (additive).
     pub fn add_file_urls(&mut self, file: FileId, urls: &[u32]) -> Result<()> {
         if urls.is_empty() {
@@ -447,6 +462,35 @@ impl WriteTxn {
         let id = self.allocate(tables::META_NEXT_GROUP_ID, 1)? as u32;
         let mut all: BTreeSet<FileId> = members.iter().copied().collect();
         all.insert(king);
+        let mut old_groups: Vec<u32> = Vec::new();
+        {
+            let t = self.txn.open_table(tables::FILE_DUP_GROUP)?;
+            for f in &all {
+                if let Some(g) = t.get(f.raw())? {
+                    old_groups.push(g.value());
+                }
+            }
+        }
+        old_groups.sort_unstable();
+        old_groups.dedup();
+        if !old_groups.is_empty() {
+            let mut groups = self.txn.open_table(tables::DUP_GROUPS)?;
+            for gid in old_groups {
+                let raw = groups.get(gid)?.map(|g| g.value().to_vec());
+                if let Some(raw) = raw {
+                    let mut prev: DuplicateGroup = decode(&raw)?;
+                    prev.members.retain(|m| !all.contains(m));
+                    if prev.members.is_empty() {
+                        groups.remove(gid)?;
+                    } else {
+                        if !prev.members.contains(&prev.king) {
+                            prev.king = prev.members[0];
+                        }
+                        groups.insert(gid, encode(&prev)?.as_slice())?;
+                    }
+                }
+            }
+        }
         let group = DuplicateGroup {
             id,
             king,
@@ -461,6 +505,189 @@ impl WriteTxn {
             t.insert(f.raw(), id)?;
         }
         Ok(id)
+    }
+
+    /// Note files as discarded at `ms`; [`WriteTxn::forget_discarded`]
+    /// clears what they leave behind once they have been gone long enough.
+    pub fn mark_discarded(&mut self, ids: &[FileId], ms: u64) -> Result<()> {
+        let mut t = self.txn.open_table(tables::DISCARDED)?;
+        for id in ids {
+            t.insert(id.raw(), ms)?;
+        }
+        Ok(())
+    }
+
+    /// Drop files' discard entries (they came back).
+    pub fn unmark_discarded(&mut self, ids: &[FileId]) -> Result<()> {
+        let mut t = self.txn.open_table(tables::DISCARDED)?;
+        for id in ids {
+            t.remove(id.raw())?;
+        }
+        Ok(())
+    }
+
+    /// Files discarded before `cutoff_ms`, and when.
+    pub fn discarded_before(&self, cutoff_ms: u64) -> Result<Vec<(FileId, u64)>> {
+        let t = self.txn.open_table(tables::DISCARDED)?;
+        let mut out = Vec::new();
+        for entry in t.iter()? {
+            let (k, v) = entry?;
+            if v.value() < cutoff_ms {
+                out.push((FileId::new(k.value()), v.value()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether the file is in any local file domain ("my files", the
+    /// trash, another local file service).
+    pub fn in_any_file_domain(&self, id: FileId) -> Result<bool> {
+        let services: Vec<u16> = {
+            let t = self.txn.open_table(tables::SERVICES)?;
+            let mut out = Vec::new();
+            for entry in t.iter()? {
+                let (_, v) = entry?;
+                let rec: ServiceRecord = decode(v.value())?;
+                if rec.kind.is_file_domain() {
+                    out.push(rec.id.raw());
+                }
+            }
+            out
+        };
+        let t = self.txn.open_table(tables::FILE_DOMAIN)?;
+        for svc in services {
+            if t.get(&(svc, id.raw()))?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Clear what discarded files left behind, so the database does not
+    /// fill with it: their tags in local tag services (taken off through
+    /// the mappings log, so the tables derived from it and a rebuild
+    /// agree; a tag repository's tags are the repository's and stay),
+    /// their notes, every kind of rating, perceptual hashes, colours,
+    /// quality, and their place in duplicate and alternate groups and
+    /// pairs (each pair table read once for all of them). The file's own
+    /// record (hashes, size, type) stays, so ids held elsewhere still
+    /// resolve. Their discard entries go.
+    pub fn forget_discarded(&mut self, ids: &[FileId], now_ms: u64) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let services: Vec<(ServiceId, ServiceKind)> = {
+            let t = self.txn.open_table(tables::SERVICES)?;
+            let mut out = Vec::new();
+            for entry in t.iter()? {
+                let (_, v) = entry?;
+                let rec: ServiceRecord = decode(v.value())?;
+                out.push((rec.id, rec.kind));
+            }
+            out
+        };
+        let mut changes = Vec::new();
+        {
+            let ft = self.txn.open_table(tables::FILE_TAGS)?;
+            for &(svc, kind) in &services {
+                if kind != ServiceKind::LocalTags {
+                    continue;
+                }
+                for id in ids {
+                    if let Some(v) = ft.get(&(svc.raw(), id.raw()))? {
+                        let tags: Vec<u32> = decode(v.value())?;
+                        changes.extend(tags.into_iter().map(|t| MappingChange {
+                            service: svc,
+                            tag: TagId::new(t),
+                            file: *id,
+                            op: MappingOp::Remove,
+                        }));
+                    }
+                }
+            }
+        }
+        self.apply_mappings_with(&changes, now_ms, false)?;
+        {
+            let mut ratings = self.txn.open_table(tables::RATINGS)?;
+            for &(svc, kind) in &services {
+                if kind.is_rating() {
+                    for id in ids {
+                        ratings.remove(&(svc.raw(), id.raw()))?;
+                    }
+                }
+            }
+        }
+        for id in ids {
+            self.txn.open_table(tables::NOTES)?.remove(id.raw())?;
+            self.txn.open_table(tables::PHASHES)?.remove(id.raw())?;
+            self.txn.open_table(tables::COLOURS)?.remove(id.raw())?;
+            self.txn.open_table(tables::QUALITY)?.remove(id.raw())?;
+            let dup_gid = self.txn.open_table(tables::FILE_DUP_GROUP)?.remove(id.raw())?.map(|g| g.value());
+            if let Some(gid) = dup_gid {
+                let mut groups = self.txn.open_table(tables::DUP_GROUPS)?;
+                let raw = groups.get(gid)?.map(|g| g.value().to_vec());
+                if let Some(raw) = raw {
+                    let mut g: DuplicateGroup = decode(&raw)?;
+                    g.members.retain(|m| m != id);
+                    if g.members.is_empty() {
+                        groups.remove(gid)?;
+                    } else {
+                        if g.king == *id {
+                            g.king = g.members[0];
+                        }
+                        groups.insert(gid, encode(&g)?.as_slice())?;
+                    }
+                }
+            }
+            let alt_aid = self.txn.open_table(tables::FILE_ALT_GROUP)?.remove(id.raw())?.map(|g| g.value());
+            if let Some(aid) = alt_aid {
+                let mut alts = self.txn.open_table(tables::ALT_GROUPS)?;
+                let raw = alts.get(aid)?.map(|g| g.value().to_vec());
+                if let Some(raw) = raw {
+                    let mut members: Vec<u32> = decode(&raw)?;
+                    members.retain(|m| *m != id.raw());
+                    if members.is_empty() {
+                        alts.remove(aid)?;
+                    } else {
+                        alts.insert(aid, encode(&members)?.as_slice())?;
+                    }
+                }
+            }
+        }
+        let gone: std::collections::HashSet<u32> = ids.iter().map(|i| i.raw()).collect();
+        {
+            let mut pairs = self.txn.open_table(tables::POTENTIAL_PAIRS)?;
+            let mut drop = Vec::new();
+            for entry in pairs.iter()? {
+                let (k, _) = entry?;
+                let (a, b) = k.value();
+                if gone.contains(&a) || gone.contains(&b) {
+                    drop.push((a, b));
+                }
+            }
+            for k in drop {
+                pairs.remove(k)?;
+            }
+        }
+        {
+            let mut fps = self.txn.open_table(tables::FALSE_POSITIVES)?;
+            let mut drop = Vec::new();
+            for entry in fps.iter()? {
+                let (k, _) = entry?;
+                let (a, b) = k.value();
+                if gone.contains(&a) || gone.contains(&b) {
+                    drop.push((a, b));
+                }
+            }
+            for k in drop {
+                fps.remove(k)?;
+            }
+        }
+        let mut t = self.txn.open_table(tables::DISCARDED)?;
+        for id in ids {
+            t.remove(id.raw())?;
+        }
+        Ok(())
     }
 
     /// Record (or forget) who applied mappings: adds by `actor` are noted,
@@ -653,6 +880,17 @@ impl WriteTxn {
         Ok(t.remove(key)?.is_some())
     }
 
+    pub fn access_keys(&self) -> Result<Vec<([u8; 32], AccessKeyRecord)>> {
+        use redb::ReadableTable;
+        let t = self.txn.open_table(tables::ACCESS_KEYS)?;
+        let mut out = Vec::new();
+        for entry in t.iter()? {
+            let (k, v) = entry?;
+            out.push((k.value(), decode(v.value())?));
+        }
+        Ok(out)
+    }
+
     // Accounts
 
     pub fn allocate_user_id(&mut self) -> Result<u32> {
@@ -662,6 +900,16 @@ impl WriteTxn {
     pub fn user(&self, id: u32) -> Result<Option<UserRecord>> {
         let t = self.txn.open_table(tables::USERS)?;
         t.get(id)?.map(|g| decode_json(g.value())).transpose()
+    }
+
+    pub fn users(&self) -> Result<Vec<(u32, UserRecord)>> {
+        let t = self.txn.open_table(tables::USERS)?;
+        let mut out = Vec::new();
+        for entry in t.iter()? {
+            let (k, v) = entry?;
+            out.push((k.value(), decode_json(v.value())?));
+        }
+        Ok(out)
     }
 
     pub fn user_id_by_name(&self, name: &str) -> Result<Option<u32>> {

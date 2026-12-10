@@ -9,12 +9,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::text::LayoutJob;
-use eframe::egui::{self, Align, Color32, Context, FontFamily, FontId, Frame, Galley, Id, Layout, Margin, Order, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextFormat, Ui, pos2, vec2};
+use eframe::egui::{self, Align, Color32, Context, FontFamily, FontId, Frame, Galley, Id, Layout, Margin, Order, Rect, ScrollArea, Sense, Stroke, TextFormat, Ui, pos2, vec2};
 use hyrust_api_types::{NoticeInfo, NoticeKind};
 use hyrust_client::Client;
 
 use crate::kit::paint::{self, corner};
-use crate::kit::text::{self, BOLD, REGULAR, SEMIBOLD, SMALL};
+use crate::kit::text::{self, BOLD, REGULAR, SEMIBOLD};
 use crate::kit::tokens::{self, RADIUS_SM, Tokens};
 use crate::kit::{self, Button, icon};
 
@@ -396,29 +396,29 @@ impl Notices {
                 let out = Frame::NONE.fill(t.card).stroke(Stroke::new(1.0, border)).corner_radius(corner(RADIUS_SM)).inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 12 }).show(ui, |ui| {
                     ui.set_width(width - 24.0);
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    ui.horizontal(|ui| {
+                    // the buttons first, from the right; the title has what
+                    // is left of the row, 8 clear of them (.toast-head's gap).
+                    // The row is as tall as the buttons: a layout centred
+                    // across takes all the height it is given, and the toast
+                    // once stretched up the whole window.
+                    let row = vec2(ui.available_width(), 30.0);
+                    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+                        ui.set_height(30.0);
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let mut tail = 30.0;
-                        if let Some(act) = &n.action {
-                            tail += text::line(ui.ctx(), act.label(), SMALL, SEMIBOLD, t.text, 1.2).size().x + 36.0;
+                        let cross = ui.add(Button::new("\u{d7}").small());
+                        kit::tooltip(ui, &cross, "dismiss");
+                        if cross.clicked() {
+                            hide = Some(n.id.clone());
+                        }
+                        if let Some(act) = &n.action
+                            && ui.add(Button::new(act.label()).small()).clicked()
+                        {
+                            (hide, run) = (Some(n.id.clone()), Some(act.clone()));
                         }
                         let title = rich(ui.ctx(), &n.title, 13.0, BOLD, t.text, &t, None);
-                        let room = (ui.available_width() - tail).max(40.0);
                         // as tall as the buttons beside it, the title centred in it
-                        let (r, _) = ui.allocate_exact_size(vec2(title.size().x.min(room), title.size().y.max(30.0)), Sense::hover());
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().max(0.0), title.size().y.max(30.0)), Sense::hover());
                         ui.painter().with_clip_rect(r).galley(pos2(r.left(), r.center().y - title.size().y / 2.0), title, t.text);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let cross = ui.add(Button::new("\u{d7}").small());
-                            kit::tooltip(ui, &cross, "dismiss");
-                            if cross.clicked() {
-                                hide = Some(n.id.clone());
-                            }
-                            if let Some(act) = &n.action
-                                && ui.add(Button::new(act.label()).small()).clicked()
-                            {
-                                (hide, run) = (Some(n.id.clone()), Some(act.clone()));
-                            }
-                        });
                     });
                     if let Some(body) = &n.body {
                         let g = rich(ui.ctx(), body, 13.0, REGULAR, t.text, &t, Some(width - 24.0));
@@ -431,12 +431,14 @@ impl Notices {
                 if ui.rect_contains_pointer(rect) {
                     hovered = Some(n.id.clone());
                 }
-                // .toast-timer: 3 high along the bottom, running down
+                // .toast-timer: 3 high along the bottom, running down, cut
+                // to the toast's rounded corners (the web clips it so)
                 if let (Some(ttl), Some(left)) = (n.ttl, n.left) {
-                    let bar = Rect::from_min_max(pos2(rect.left() + 1.0, rect.bottom() - 4.0), pos2(rect.right() - 1.0, rect.bottom() - 1.0));
-                    ui.painter().rect_filled(bar, 0.0, t.card_soft);
+                    let inner = rect.shrink(1.0);
                     let share = (left.as_secs_f32() / ttl.as_secs_f32().max(0.001)).clamp(0.0, 1.0);
-                    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * share, bar.height())), 0.0, tokens::STATE_PAUSED);
+                    let strip = |x1: f32, fill: Color32| egui::Shape::convex_polygon(timer_strip(inner, RADIUS_SM - 1.0, 3.0, x1), fill, Stroke::NONE);
+                    ui.painter().add(strip(inner.right(), t.card_soft));
+                    ui.painter().add(strip(inner.left() + inner.width() * share, tokens::STATE_PAUSED));
                 }
             }
             if permanent {
@@ -696,6 +698,9 @@ pub fn plain(text: &str) -> String {
 
 fn hex(s: &str) -> Option<Color32> {
     let h = s.strip_prefix('#')?;
+    if !h.is_ascii() {
+        return None;
+    }
     let n = |i: usize, w: usize| u8::from_str_radix(&h[i..i + w], 16).ok().map(|v| if w == 1 { v * 17 } else { v });
     match h.len() {
         3 | 4 => Some(Color32::from_rgba_unmultiplied(n(0, 1)?, n(1, 1)?, n(2, 1)?, if h.len() == 4 { n(3, 1)? } else { 255 })),
@@ -788,51 +793,59 @@ pub fn rich(ctx: &Context, text: &str, size: f32, weight: f32, colour: Color32, 
 /// `.bell`: a round button with the bell and the unread count; a press
 /// opens the panel under it (and marks everything read).
 pub fn bell(ui: &mut Ui, unread: usize, open: bool, height: f32) -> egui::Response {
-    use crate::kit::chrome::{NOTCH_BADGE, NOTCH_GAP, NOTCH_IN, NOTCH_JOIN, notch_centre, notched_outline, paint_outline};
+    use crate::kit::chrome::{BoxFill, NotchCount, notch_shadow_clips, notched_box};
     let t = kit::tokens(ui.ctx());
     // a card like the files and inbox counts beside it: their height, their
     // corners and shadow. With unread notices the count is a circle in its
     // top-right corner and the box's edge bends around it (the web app's
     // notched bell, the same measures)
-    let words = (unread > 0).then(|| if unread > 99 { "99+".to_string() } else { unread.to_string() });
-    let g = words.as_ref().map(|w| text::line(ui.ctx(), w, if unread > 99 { 8.5 } else { 10.5 }, 800.0, Color32::WHITE, 1.0));
+    let count = (unread > 0).then(|| NotchCount::new(ui.ctx(), &if unread > 99 { "99+".to_string() } else { unread.to_string() }));
     let (rect, response) = ui.allocate_exact_size(vec2((height + 8.0).max(60.0), height), Sense::click());
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || open, 0.12);
     let fill = tokens::mix(t.card_hover, hover, t.card);
     let line = Stroke::new(1.0, if open { t.line_strong } else { t.line });
     let painter = ui.painter();
-    if let Some(g) = g {
-        // the box's own shadow, kept out of the cut: everything below the
-        // notch, and left of it above
-        let below = NOTCH_IN + NOTCH_BADGE + NOTCH_GAP;
-        let left_of = rect.right() - NOTCH_IN - NOTCH_BADGE - NOTCH_GAP - NOTCH_JOIN;
-        let far = 80.0;
-        for clip in [
-            Rect::from_min_max(pos2(rect.left() - far, rect.top() + below), pos2(rect.right() + far, rect.bottom() + far)),
-            Rect::from_min_max(pos2(rect.left() - far, rect.top() - far), pos2(left_of, rect.top() + below)),
-        ] {
-            let p = painter.with_clip_rect(clip);
-            paint::shadow(&p, rect, 12.0, t.shadow[1]);
-            paint::shadow(&p, rect, 12.0, t.shadow[0]);
-        }
-        paint_outline(painter, notched_outline(rect), fill, line);
-        let c = notch_centre(rect);
-        let badge = Rect::from_center_size(c, vec2(NOTCH_BADGE, NOTCH_BADGE) * 2.0);
-        // box-shadow: 0 2px 6px, the accent at 45%
-        paint::shadow(painter, badge.translate(vec2(0.0, 2.0)), NOTCH_BADGE, kit::tokens::Shade { y: 0.0, blur: 6.0, color: t.accent.gamma_multiply(0.45) });
-        paint::gradient(painter, badge, NOTCH_BADGE, 135.0, t.grad.0, t.grad.1);
-        painter.galley(c - g.size() / 2.0, g, Color32::WHITE);
-    } else {
-        paint::shadow(painter, rect, 12.0, t.shadow[1]);
-        paint::shadow(painter, rect, 12.0, t.shadow[0]);
-        painter.rect(rect, corner(12.0), fill, line, StrokeKind::Inside);
+    // the box's own shadow, kept out of the notch's cut
+    let clips = count.as_ref().map_or([Rect::EVERYTHING, Rect::NOTHING], |c| notch_shadow_clips(rect, c));
+    for clip in clips {
+        let p = painter.with_clip_rect(clip);
+        paint::shadow(&p, rect, 12.0, t.shadow[1]);
+        paint::shadow(&p, rect, 12.0, t.shadow[0]);
     }
+    notched_box(painter, rect, 12.0, BoxFill::Solid(fill), line, count.as_ref());
     icon::paint(painter, &icon::BELL, rect.center(), t.text);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if !open {
         kit::tooltip(ui, &response, &if unread > 0 { format!("notifications ({unread} unread)") } else { "notifications".to_string() });
     }
     response
+}
+
+/// The outline of the strip `high` tall along the bottom of `inner` (a
+/// box with corners of `radius`), from its left edge to `x1`, inside the
+/// rounded corners: where the strip runs into a corner it follows the
+/// curve instead of poking out past it.
+fn timer_strip(inner: Rect, radius: f32, high: f32, x1: f32) -> Vec<egui::Pos2> {
+    const STEPS: usize = 8;
+    let bottom = inner.bottom();
+    // how far in the box's edge is at height y, near a bottom corner
+    let inset = |y: f32| {
+        let dy = y - (bottom - radius);
+        if dy <= 0.0 { 0.0 } else { radius - (radius * radius - dy * dy).max(0.0).sqrt() }
+    };
+    let (mut right, mut left) = (Vec::new(), Vec::new());
+    for i in 0..=STEPS {
+        let y = bottom - high + high * i as f32 / STEPS as f32;
+        let d = inset(y);
+        let (a, b) = (inner.left() + d, x1.min(inner.right() - d));
+        if b > a {
+            right.push(pos2(b, y));
+            left.push(pos2(a, y));
+        }
+    }
+    left.reverse();
+    right.extend(left);
+    right
 }
 
 #[cfg(test)]
@@ -850,6 +863,7 @@ mod tests {
         assert!(matches!(&nodes[0], Node::Tag { tag, arg: Some(a), kids } if tag == "c" && a == "#2fa36b" && kids.len() == 2));
         assert_eq!(nodes[1], Node::Text("z".into()));
         assert_eq!(hex("#fff"), Some(Color32::WHITE));
+        assert_eq!(hex("#🔥"), None);
         assert_eq!(plain("a<br>b"), "a b");
     }
 
@@ -858,5 +872,25 @@ mod tests {
         assert_eq!(ago(now_ms()), "just now");
         assert_eq!(ago(now_ms() - 5 * 60_000), "5 min ago");
         assert_eq!(ago(now_ms() - 3 * 3_600_000), "3 h ago");
+    }
+
+    #[test]
+    fn the_timer_stays_inside_the_rounded_corners() {
+        let inner = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(300.0, 80.0));
+        let r = 11.0;
+        for x1 in [0.5, 5.0, 150.0, 298.0, 300.0] {
+            for p in super::timer_strip(inner, r, 3.0, x1) {
+                assert!(p.x <= x1 + 1e-3 && p.y >= 77.0 - 1e-3 && p.y <= 80.0 + 1e-3, "{p:?}");
+                // inside the corner circles
+                for cx in [r, 300.0 - r] {
+                    let (dx, dy) = (p.x - cx, p.y - (80.0 - r));
+                    let in_corner = (cx < 150.0 && p.x < cx) || (cx > 150.0 && p.x > cx);
+                    if in_corner && dy > 0.0 {
+                        assert!(dx * dx + dy * dy <= r * r + 1e-2, "{p:?} pokes out of the corner");
+                    }
+                }
+            }
+        }
+        assert!(super::timer_strip(inner, r, 3.0, 0.5).is_empty(), "nothing left: nothing drawn");
     }
 }

@@ -160,12 +160,38 @@ impl Caller {
 
 /// With sign-in off, every request is the owner's, so a page from some
 /// other site must not be able to make them through the owner's browser.
-/// A browser names the page a cross-site request comes from in `Origin`;
-/// requests without one (the app's own page loads, the CLI, scripts) pass.
-/// Let through: this computer's own pages (any port: the booru, a dev
-/// server), the address the request itself was sent to (also as a reverse
-/// proxy forwards it), browser extensions, and origins the owner allowed.
-fn foreign_origin(headers: &axum::http::HeaderMap, allowed: &[String]) -> bool {
+/// Only called with sign-in off (the server then listens on loopback
+/// alone). Refused:
+/// - a request sent to any name but this computer's own (`Host` not
+///   localhost or a loopback address, nor the host of an origin the owner
+///   allowed): a site whose name was made to point at 127.0.0.1 (DNS
+///   rebinding) sends its own name there, and would otherwise count as
+///   the server's own page;
+/// - a cross-site request (`Origin`, which browsers add) from anything but
+///   this computer's own pages (any port: the booru, a dev server),
+///   browser extensions and origins the owner allowed.
+///
+/// Requests without `Origin` sent to this computer's name pass (the app's
+/// own page loads, the CLI, scripts). `X-Forwarded-Host` counts for
+/// nothing: no proxy belongs in front of a server without sign-in.
+pub(crate) fn foreign_origin(headers: &axum::http::HeaderMap, allowed: &[String]) -> bool {
+    let host_of = |authority: &str| -> String {
+        let a = authority.trim();
+        let host = if let Some(end) = a.strip_prefix('[').and_then(|r| r.find(']')) {
+            &a[1..=end]
+        } else {
+            a.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map(|(h, _)| h).unwrap_or(a)
+        };
+        host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()
+    };
+    let local = |host: &str| host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    let allowed_hosts = || allowed.iter().filter_map(|a| a.trim().split_once("://").map(|(_, rest)| host_of(rest.trim_end_matches('/'))));
+    if let Some(sent_to) = headers.get(axum::http::header::HOST).and_then(|v| v.to_str().ok()) {
+        let to = host_of(sent_to);
+        if !local(&to) && !allowed_hosts().any(|h| h == to) {
+            return true;
+        }
+    }
     let Some(origin) = headers.get(axum::http::header::ORIGIN).and_then(|v| v.to_str().ok()) else {
         return false;
     };
@@ -180,24 +206,28 @@ fn foreign_origin(headers: &axum::http::HeaderMap, allowed: &[String]) -> bool {
     if scheme.ends_with("-extension") {
         return false;
     }
-    let host_of = |authority: &str| -> String {
-        let a = authority.trim();
-        let host = if let Some(end) = a.strip_prefix('[').and_then(|r| r.find(']')) {
-            &a[1..=end]
-        } else {
-            a.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map(|(h, _)| h).unwrap_or(a)
-        };
-        host.to_ascii_lowercase()
-    };
-    let from = host_of(rest);
-    let loopback = from == "localhost" || from.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    if loopback {
-        return false;
+    !local(&host_of(rest))
+}
+
+/// CORS layer for API routers. Under `--no-auth`, `X-Forwarded-Host` is
+/// omitted from allowed headers so browser preflights cannot spoof proxy headers.
+pub(crate) fn cors(no_auth: bool, extra_headers: &[axum::http::HeaderName]) -> tower_http::cors::CorsLayer {
+    use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderName};
+    use tower_http::cors::{AllowOrigin, Any, CorsLayer};
+    if !no_auth {
+        return CorsLayer::permissive();
     }
-    !["host", "x-forwarded-host"]
-        .iter()
-        .filter_map(|h| headers.get(*h).and_then(|v| v.to_str().ok()))
-        .any(|sent_to| host_of(sent_to) == from)
+    let mut headers = vec![
+        AUTHORIZATION,
+        CONTENT_TYPE,
+        HeaderName::from_static(HEADER),
+        HeaderName::from_static("hyrust-client"),
+    ];
+    headers.extend(extra_headers.iter().cloned());
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::mirror_request())
+        .allow_methods(Any)
+        .allow_headers(headers)
 }
 
 /// The credential: an access key or a session token (`hys_…`), from (in
@@ -319,4 +349,28 @@ pub async fn authenticate(
     crate::presence::seen(&state, &caller);
     req.extensions_mut().insert(caller);
     Ok(next.run(req).await)
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::foreign_origin;
+    use axum::http::HeaderMap;
+
+    fn h(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut m = HeaderMap::new();
+        for (k, v) in pairs {
+            m.insert(*k, v.parse().unwrap());
+        }
+        m
+    }
+
+    #[test]
+    fn an_allowed_origin_lets_its_name_in() {
+        let allowed = vec!["http://nas.lan:8787".to_string()];
+        assert!(!foreign_origin(&h(&[("host", "nas.lan:8787"), ("origin", "http://nas.lan:8787")]), &allowed));
+        assert!(!foreign_origin(&h(&[("host", "nas.lan:8787")]), &allowed), "a page load sends no Origin");
+        assert!(foreign_origin(&h(&[("host", "other.lan:8787")]), &allowed));
+        assert!(foreign_origin(&h(&[("host", "nas.lan:8787"), ("origin", "http://evil.example")]), &allowed));
+        assert!(!foreign_origin(&h(&[("host", "[::1]:8787")]), &[]));
+    }
 }

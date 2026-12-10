@@ -233,10 +233,22 @@ export default function SearchPage({
 
   // Select all means every file the query matches, loaded or not: the
   // loaded ids go in at once, the rest come from an ids-only search.
+  const selectAllCancel = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      selectAllCancel.current?.();
+      selectAllCancel.current = null;
+    };
+  }, [request]);
+
   const selectAll = useCallback(() => {
+    selectAllCancel.current?.();
     setSelection(new Set(ids));
     if (ids.length >= total) return;
     let cancelled = false;
+    selectAllCancel.current = () => {
+      cancelled = true;
+    };
     void (async () => {
       const all: number[] = [];
       const step = 5000;
@@ -247,10 +259,7 @@ export default function SearchPage({
       }
       if (!cancelled) setSelection(new Set(all));
     })().catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [ids, total, client, request]);
+  }, [ids, total, client, request, hidden]);
   const clearSelection = useCallback(() => setSelection(new Set()), []);
 
   // The viewer follows and drives the selection so the left panel shows the
@@ -268,6 +277,15 @@ export default function SearchPage({
     },
     [files, openViewer, hasNextPage, isFetchingNextPage, fetchNextPage],
   );
+
+  // After the viewed file goes: the next one; the one before only at the
+  // very end (nothing more to load); the viewer closes with nothing left.
+  const stepAfterRemoving = useCallback(() => {
+    if (viewerIndex < 0) return;
+    if (viewerIndex + 1 < files.length || hasNextPage) navigateViewer(viewerIndex + 1);
+    else if (viewerIndex > 0) navigateViewer(viewerIndex - 1);
+    else setViewer(null);
+  }, [viewerIndex, files.length, hasNextPage, navigateViewer]);
 
   useEffect(() => {
     if (!active) return;
@@ -506,7 +524,7 @@ export default function SearchPage({
             const { ids, next } = confirmTrash;
             setConfirmTrash(null);
             act.mutate({ action: "trash", ids });
-            if (next) navigateViewer(viewerIndex + 1);
+            if (next) stepAfterRemoving();
           }}
           onCancel={() => setConfirmTrash(null)}
         />
@@ -522,7 +540,7 @@ export default function SearchPage({
             const { ids, next } = confirmPurge;
             setConfirmPurge(null);
             act.mutate({ action: "purge", ids });
-            if (next) navigateViewer(viewerIndex + 1);
+            if (next) stepAfterRemoving();
           }}
           onCancel={() => setConfirmPurge(null)}
         />

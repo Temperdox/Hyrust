@@ -79,6 +79,14 @@ impl VideoTools {
     /// Runs a command for its stdout, one of at most `MAX_RUNNING`, killed
     /// after `timeout`.
     fn run(&self, cmd: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
+        struct Slot<'a>(&'a VideoTools);
+        impl Drop for Slot<'_> {
+            fn drop(&mut self) {
+                let mut n = self.0.running.lock().unwrap_or_else(|e| e.into_inner());
+                *n = n.saturating_sub(1);
+                self.0.freed.notify_one();
+            }
+        }
         {
             let mut n = self.running.lock().unwrap_or_else(|e| e.into_inner());
             while *n >= MAX_RUNNING {
@@ -86,10 +94,8 @@ impl VideoTools {
             }
             *n += 1;
         }
-        let out = run_with_timeout(cmd, timeout);
-        *self.running.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
-        self.freed.notify_one();
-        out
+        let _slot = Slot(self);
+        run_with_timeout(cmd, timeout)
     }
 
     /// Dimensions, duration, frame count and audio of a video file.

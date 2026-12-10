@@ -2449,8 +2449,17 @@ async fn without_sign_in_other_sites_pages_are_refused() {
     assert_eq!(get(vec![("origin", "http://localhost:8787")]).await, StatusCode::OK);
     assert_eq!(get(vec![("origin", "http://[::1]:8787")]).await, StatusCode::OK);
     assert_eq!(get(vec![("origin", "chrome-extension://abcdefgh")]).await, StatusCode::OK);
-    assert_eq!(get(vec![("origin", "http://nas.lan:8787"), ("host", "nas.lan:8787")]).await, StatusCode::OK, "its own address");
-    assert_eq!(get(vec![("origin", "https://hyrust.example"), ("host", "127.0.0.1:8787"), ("x-forwarded-host", "hyrust.example")]).await, StatusCode::OK, "behind a proxy");
+    // Sent to any name but this computer's own, it is refused unless the
+    // owner allowed that origin (--allow-origin): a site whose name was
+    // pointed at 127.0.0.1 (DNS rebinding) sends its own name, with or
+    // without an Origin.
+    assert_eq!(get(vec![("origin", "http://nas.lan:8787"), ("host", "nas.lan:8787")]).await, StatusCode::FORBIDDEN, "another name needs --allow-origin");
+    assert_eq!(get(vec![("host", "evil.example:8787")]).await, StatusCode::FORBIDDEN, "rebound, no Origin");
+    assert_eq!(get(vec![("origin", "http://evil.example:8787"), ("host", "evil.example:8787")]).await, StatusCode::FORBIDDEN, "rebound");
+    assert_eq!(get(vec![("host", "127.0.0.1:8787")]).await, StatusCode::OK);
+    assert_eq!(get(vec![("host", "localhost:8787")]).await, StatusCode::OK);
+    // a forwarded name is not believed without sign-in
+    assert_eq!(get(vec![("origin", "https://hyrust.example"), ("host", "127.0.0.1:8787"), ("x-forwarded-host", "hyrust.example")]).await, StatusCode::FORBIDDEN, "behind a proxy needs --allow-origin");
     assert_eq!(get(vec![("origin", "https://evil.example"), ("host", "127.0.0.1:8787")]).await, StatusCode::FORBIDDEN);
     assert_eq!(get(vec![("origin", "http://localhost.evil.example"), ("host", "127.0.0.1:8787")]).await, StatusCode::FORBIDDEN);
     assert_eq!(get(vec![("origin", "null")]).await, StatusCode::FORBIDDEN);
@@ -3245,4 +3254,72 @@ async fn the_verbose_log_is_the_owners_alone() {
     // a bot never reads it
     let bot = fx.state.library.create_access_key("bot", &Permission::ALL, hyrust_core::Role::Admin).unwrap();
     assert_eq!(call(&fx, "GET", "/api/v1/server/log", Some(&bot), None).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn hidden_files_cannot_be_edited_and_deleted_users_lose_keys() {
+    use serde_json::json;
+    let fx = fixture(false);
+    let first = fx.key.clone();
+    call(&fx, "POST", "/api/v1/auth/claim-owner", Some(&first), Some(json!({"name": "boss", "password": "correct horse"}))).await;
+
+    // A user key cannot tag, trash, or discard hidden files, and a bot with
+    // ManageDatabase cannot mint new keys or rewrite content rules.
+    let user_key = fx.state.library.create_access_key("user", &Permission::ALL, hyrust_core::Role::User).unwrap();
+    let (s, _, _) = call(&fx, "POST", "/api/v1/access-keys", Some(&user_key), Some(json!({"name": "escalated", "permissions": ["all"]}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = call(&fx, "PUT", "/api/v1/content-rules", Some(&user_key), Some(json!({ "rules": [] }))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    let (s, _, _) = call(&fx, "PUT", "/api/v1/content-rules", Some(&first), Some(json!({
+        "rules": [{ "id": 0, "name": "no cats", "tags": ["species:cat"], "scope": { "kind": "users" } }]
+    }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, cat_search, _) = call(&fx, "POST", "/api/v1/search", Some(&first), Some(json!({ "terms": ["species:cat"] }))).await;
+    let cat_id = cat_search["ids"][0].as_u64().unwrap();
+
+    assert_eq!(call(&fx, "POST", &format!("/api/v1/files/{cat_id}/tags"), Some(&user_key), Some(json!({ "remove": ["species:cat"] }))).await.0, StatusCode::NOT_FOUND);
+    let (_, batch, _) = call(&fx, "POST", "/api/v1/files/tags", Some(&user_key), Some(json!({ "ids": [cat_id], "remove": ["species:cat"] }))).await;
+    assert_eq!(batch["changes"], 0);
+    let (_, trashed, _) = call(&fx, "POST", "/api/v1/files/trash", Some(&user_key), Some(json!({ "ids": [cat_id] }))).await;
+    assert_eq!(trashed["affected"], 0);
+
+    // Deleting an account revokes its invite key immediately.
+    let (s, inv, _) = call(&fx, "POST", "/api/v1/invite-keys", Some(&first), Some(json!({"name": "temp", "role": "user"}))).await;
+    assert_eq!(s, StatusCode::OK, "{inv}");
+    let inv_uid = inv["user_id"].as_u64().unwrap();
+    let inv_key = inv["access_key"].as_str().unwrap().to_string();
+    assert_eq!(call(&fx, "GET", "/api/v1/verify", Some(&inv_key), None).await.0, StatusCode::OK);
+    assert_eq!(call(&fx, "DELETE", &format!("/api/v1/users/{inv_uid}"), Some(&first), None).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(call(&fx, "GET", "/api/v1/verify", Some(&inv_key), None).await.0, StatusCode::UNAUTHORIZED);
+
+    // A discarded file keeps its tags for a while: brought back soon, it
+    // has them still. Once the upkeep has cleared it, it starts clean.
+    let tags_of_2 = |detail: &serde_json::Value| -> Vec<String> {
+        detail["tags"].as_array().unwrap().iter().flat_map(|s| s["tags"].as_array().unwrap().iter().filter_map(|v| v.as_str().map(String::from))).collect()
+    };
+    let reimport = |key: String| {
+        let state = Arc::clone(&fx.state);
+        async move {
+            let req = Request::builder().method("POST").uri("/api/v1/import/upload").header("Hyrust-Access-Key", &key).body(Body::from(png(640, 480, 7))).unwrap();
+            assert_eq!(router(state).oneshot(req).await.unwrap().status(), StatusCode::OK);
+        }
+    };
+    let (s, _, _) = call(&fx, "POST", "/api/v1/files/2/tags", Some(&first), Some(json!({ "add": ["kept:tag"] }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, _) = call(&fx, "POST", "/api/v1/files/discard", Some(&first), Some(json!({ "ids": [2], "confirm": true }))).await;
+    assert_eq!(s, StatusCode::OK);
+    reimport(first.clone()).await;
+    let (_, detail, _) = call(&fx, "GET", "/api/v1/files/2", Some(&first), None).await;
+    assert!(tags_of_2(&detail).contains(&"kept:tag".to_string()), "back soon, it keeps its tags: {detail}");
+    // back in my files, the upkeep leaves it alone even long after
+    assert_eq!(fx.state.library.clean_discarded(u64::MAX).unwrap(), 0);
+
+    let (s, _, _) = call(&fx, "POST", "/api/v1/files/discard", Some(&first), Some(json!({ "ids": [2], "confirm": true }))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(fx.state.library.clean_discarded(u64::MAX).unwrap(), 1, "gone long enough: cleared");
+    assert_eq!(fx.state.library.clean_discarded(u64::MAX).unwrap(), 0, "and only once");
+    reimport(first.clone()).await;
+    let (_, detail, _) = call(&fx, "GET", "/api/v1/files/2", Some(&first), None).await;
+    assert!(!tags_of_2(&detail).contains(&"kept:tag".to_string()), "cleared, it starts clean: {detail}");
 }

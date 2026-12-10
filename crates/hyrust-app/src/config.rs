@@ -172,6 +172,8 @@ pub struct Config {
     pub backdrop: crate::backdrop::Settings,
     /// The search box of a search page is folded to its one line.
     pub search_folded: bool,
+    /// The rail's admin group is open (it is, the first time).
+    pub rail_admin_open: bool,
     /// The booru's slideshow, as it was last set.
     pub slideshow: crate::slideshow::Settings,
     /// The booru grid's layout settings.
@@ -316,7 +318,7 @@ impl Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { view: View::default(), dark: true, last_hyrust: String::new(), last_booru: String::new(), volume: 1.0, window: None, maximized: false, booru_query: String::new(), host: Host::default(), page: crate::search::PageState::default(), downloads: crate::downloads::Acknowledged::default(), duplicates: crate::duplicates::Kept::default(), backdrop: crate::backdrop::Settings::default(), stream: crate::stream::Mode::default(), search_folded: false, slideshow: crate::slideshow::Settings::default(), booru_layout: crate::site::GridLayout::default(), connections: Vec::new(), migrated: Vec::new() }
+        Self { view: View::default(), dark: true, last_hyrust: String::new(), last_booru: String::new(), volume: 1.0, window: None, maximized: false, booru_query: String::new(), host: Host::default(), page: crate::search::PageState::default(), downloads: crate::downloads::Acknowledged::default(), duplicates: crate::duplicates::Kept::default(), backdrop: crate::backdrop::Settings::default(), stream: crate::stream::Mode::default(), search_folded: false, rail_admin_open: true, slideshow: crate::slideshow::Settings::default(), booru_layout: crate::site::GridLayout::default(), connections: Vec::new(), migrated: Vec::new() }
     }
 }
 

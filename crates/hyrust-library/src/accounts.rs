@@ -317,6 +317,9 @@ impl Library {
 
     fn insert_user(&self, rec: UserRecord) -> Result<u32> {
         let mut w = self.store.write()?;
+        if rec.role == Role::Owner && w.users()?.into_iter().any(|(_, u)| u.role == Role::Owner) {
+            return Err(invalid("this library already has an owner"));
+        }
         if w.user_id_by_name(&rec.name)?.is_some() {
             return Err(invalid(format!("the name {:?} is taken", rec.name)));
         }
@@ -469,15 +472,20 @@ impl Library {
     }
 
     /// Open a session for an account (password sign-in, or another service
-    /// vouching for it). `u` is stored too, for its last sign-in time.
-    pub fn start_session(&self, id: u32, u: &UserRecord, now: u64) -> Result<String> {
+    /// vouching for it). Updates `last_login_ms` on the live user record.
+    pub fn start_session(&self, id: u32, _u: &UserRecord, now: u64) -> Result<String> {
         let days = self.account_settings()?.session_days as u64;
         let token = new_token();
         let rec = SessionRecord { user_id: id, created_ms: now, expires_ms: now + days * DAY_MS, last_seen_ms: now, device: String::new(), address: None };
         let mut w = self.store.write()?;
+        let mut cur = w.user(id)?.ok_or_else(|| invalid("no such account"))?;
+        if cur.status != UserStatus::Active {
+            return Err(forbidden("this account is disabled"));
+        }
+        cur.last_login_ms = Some(now);
         w.delete_expired_sessions(now)?;
         w.put_session(&token_hash(&token), &rec)?;
-        w.put_user(id, u)?;
+        w.put_user(id, &cur)?;
         w.commit()?;
         Ok(token)
     }
@@ -502,11 +510,18 @@ impl Library {
             // it was last used, not from the sign-in, so somebody who keeps
             // using a device is not asked for the password again. One left
             // unused that long ends, and any can be ended from the
-            // account's list of devices.
+            // account's list of devices. (Read again inside the write: the
+            // account may have been disabled meanwhile.)
             let days = self.account_settings()?.session_days as u64;
             let mut w = self.store.write()?;
-            w.put_session(&h, &SessionRecord { last_seen_ms: now, expires_ms: s.expires_ms.max(now + days * DAY_MS), ..s.clone() })?;
-            w.commit()?;
+            if let Some(cur_s) = w.session(&h)?
+                && w.user(cur_s.user_id)?.is_some_and(|cur_u| cur_u.status == UserStatus::Active)
+            {
+                w.put_session(&h, &SessionRecord { last_seen_ms: now, expires_ms: cur_s.expires_ms.max(now + days * DAY_MS), ..cur_s })?;
+                w.commit()?;
+            } else {
+                return Ok(None);
+            }
         }
         // Unverified: what a guest may, so nothing where guests may not browse.
         let mut session = self.session_for(s.user_id, &u)?;
@@ -581,18 +596,20 @@ impl Library {
     /// Change one's own password; every other session ends.
     pub fn change_password(&self, user_id: u32, old: &str, new: &str, keep_token: Option<&str>) -> Result<()> {
         valid_password(new)?;
-        let mut u = self.store.read()?.user(user_id)?.ok_or_else(|| invalid("no such account"))?;
+        let u = self.store.read()?.user(user_id)?.ok_or_else(|| invalid("no such account"))?;
         if !u.password_hash.as_deref().is_some_and(|h| verify_password(h, old)) {
             return Err(LibraryError::Unauthorized("the current password is wrong".into()));
         }
-        u.password_hash = Some(hash_password(new)?);
+        let new_hash = hash_password(new)?;
         let keep = keep_token.map(token_hash);
         let mut w = self.store.write()?;
+        let mut cur = w.user(user_id)?.ok_or_else(|| invalid("no such account"))?;
+        cur.password_hash = Some(new_hash);
         let kept = match &keep {
             Some(h) => w.session(h)?,
             None => None,
         };
-        w.put_user(user_id, &u)?;
+        w.put_user(user_id, &cur)?;
         w.delete_sessions_of(user_id)?;
         if let (Some(h), Some(s)) = (keep, kept) {
             w.put_session(&h, &s)?;
@@ -610,7 +627,7 @@ impl Library {
     /// is returned once and only its hash kept. It asks for the password,
     /// so a session someone else got hold of cannot take the account over.
     pub fn new_recovery_code(&self, user_id: u32, password: &str) -> Result<String> {
-        let mut u = self.store.read()?.user(user_id)?.ok_or_else(|| invalid("no such account"))?;
+        let u = self.store.read()?.user(user_id)?.ok_or_else(|| invalid("no such account"))?;
         if !matches!(u.source, UserSource::Local) {
             return Err(invalid("this account signs in through another service"));
         }
@@ -618,9 +635,11 @@ impl Library {
             return Err(LibraryError::Unauthorized("the password is wrong".into()));
         }
         let code = new_recovery_code();
-        u.recovery_hash = Some(recovery_hash(&code));
+        let rec_hash = recovery_hash(&code);
         let mut w = self.store.write()?;
-        w.put_user(user_id, &u)?;
+        let mut cur = w.user(user_id)?.ok_or_else(|| invalid("no such account"))?;
+        cur.recovery_hash = Some(rec_hash);
+        w.put_user(user_id, &cur)?;
         w.commit()?;
         Ok(code)
     }
@@ -637,7 +656,7 @@ impl Library {
         };
         drop(r);
         let given = recovery_hash(code);
-        let Some((id, mut u)) = found.filter(|(_, u)| {
+        let Some((id, u)) = found.filter(|(_, u)| {
             matches!(u.source, UserSource::Local)
                 && u.recovery_hash.is_some_and(|h| h.iter().zip(given.iter()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0)
         }) else {
@@ -647,10 +666,16 @@ impl Library {
             return Err(forbidden("this account is disabled"));
         }
         let next = new_recovery_code();
-        u.password_hash = Some(hash_password(new_password)?);
-        u.recovery_hash = Some(recovery_hash(&next));
+        let next_pw_hash = hash_password(new_password)?;
+        let next_rec_hash = recovery_hash(&next);
         let mut w = self.store.write()?;
-        w.put_user(id, &u)?;
+        let mut cur = w.user(id)?.ok_or_else(|| LibraryError::Unauthorized("wrong name or recovery code".into()))?;
+        if cur.status == UserStatus::Disabled {
+            return Err(forbidden("this account is disabled"));
+        }
+        cur.password_hash = Some(next_pw_hash);
+        cur.recovery_hash = Some(next_rec_hash);
+        w.put_user(id, &cur)?;
         w.delete_sessions_of(id)?;
         w.commit()?;
         Ok(next)
@@ -739,6 +764,7 @@ impl Library {
         }
         let mut w = self.store.write()?;
         w.delete_user(id)?;
+        crate::key_accounts::revoke_keys_for_user(&mut w, id)?;
         crate::social::forget_user(&mut w, id)?;
         crate::reports::log(&mut w, actor, "accounts", format!("turned down {}'s sign-up", u.name), None)?;
         w.commit()?;
@@ -778,6 +804,7 @@ impl Library {
         }
         let mut w = self.store.write()?;
         w.delete_user(id)?;
+        crate::key_accounts::revoke_keys_for_user(&mut w, id)?;
         crate::social::forget_user(&mut w, id)?;
         crate::reports::log(&mut w, actor, "accounts", format!("removed {}'s account", u.name), None)?;
         w.commit()?;
@@ -814,18 +841,16 @@ impl Library {
         if actor.role != Role::Owner {
             return Err(forbidden("only the owner passes ownership on"));
         }
-        let r = self.store.read()?;
-        let mut new = r.user(to)?.ok_or_else(|| invalid(format!("no account {to}")))?;
-        let old = r.users()?.into_iter().find(|(_, u)| u.role == Role::Owner);
-        drop(r);
+        let mut w = self.store.write()?;
+        let mut new = w.user(to)?.ok_or_else(|| invalid(format!("no account {to}")))?;
         if new.status != UserStatus::Active {
             return Err(invalid("ownership goes to an active account"));
         }
         if new.role == Role::Owner {
             return Ok(user_info(to, &new));
         }
+        let old = w.users()?.into_iter().find(|(_, u)| u.role == Role::Owner);
         new.role = Role::Owner;
-        let mut w = self.store.write()?;
         if let Some((old_id, mut o)) = old {
             o.role = Role::Admin;
             w.put_user(old_id, &o)?;

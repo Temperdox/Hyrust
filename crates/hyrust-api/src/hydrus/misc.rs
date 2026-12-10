@@ -303,24 +303,37 @@ pub async fn get_file_relationships(State(state): State<SharedState>, Extension(
     caller.require(Permission::EditFileRelationships)?;
     let args = Args::from_query(req.uri().query());
     let ids = resolve_visible(&state, &caller, &args).await?;
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
     let entries = blocking(move || {
         let mut out = Vec::new();
         for id in ids {
             let r = lib.relationships(id)?;
             let hex = |ids: &[u32]| -> hyrust_library::Result<Vec<String>> {
-                let fids: Vec<FileId> = ids.iter().map(|i| FileId::new(*i)).collect();
+                let fids: Vec<FileId> = ids
+                    .iter()
+                    .copied()
+                    .filter(|i| !crate::visibility::is_hidden(&hidden, *i))
+                    .map(FileId::new)
+                    .collect();
                 Ok(lib.sha256s(&fids)?.into_iter().flatten().collect())
             };
             let Some(me) = lib.sha256s(&[id])?.into_iter().next().flatten() else { continue };
-            let king = lib.sha256s(&[FileId::new(r.king)])?.into_iter().next().flatten().unwrap_or_else(|| me.clone());
+            // a king this caller may not see is not named (nor is this file
+            // passed off as the king): null, and not here
+            let king = if crate::visibility::is_hidden(&hidden, r.king) {
+                None
+            } else {
+                Some(lib.sha256s(&[FileId::new(r.king)])?.into_iter().next().flatten().unwrap_or_else(|| me.clone()))
+            };
+            let seen = king.is_some();
             out.push((
                 me,
                 json!({
                     "is_king": r.king == id.raw(),
                     "king": king,
-                    "king_is_on_file_domain": true,
-                    "king_is_local": true,
+                    "king_is_on_file_domain": seen,
+                    "king_is_local": seen,
                     "0": hex(&r.potentials)?,
                     "1": hex(&r.false_positives)?,
                     "3": hex(&r.alternates)?,

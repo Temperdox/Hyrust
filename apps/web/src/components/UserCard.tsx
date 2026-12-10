@@ -49,8 +49,15 @@ export function UserCard({ live, onSettings }: { live: "live" | "offline" | "con
 export function ViewSwitch() {
   const client = useClient();
   const v = useQuery({ queryKey: ["version"], queryFn: () => client.version(), staleTime: 60_000 });
+  const p = useQuery({ queryKey: ["ports"], queryFn: () => client.ports(), staleTime: 60_000 });
   const port = v.data?.booru_port;
-  const booru = port ? `${window.location.protocol}//${window.location.hostname}:${port}/` : null;
+  // As the desktop app: the name this page reached the server by first,
+  // the booru's public address only when this page itself came through
+  // the public address (or there is no port to try).
+  const booruUrl = p.data?.booru_url?.trim();
+  const publicHere = !!p.data?.hyrust_url && p.data.hyrust_url.trim().replace(/\/+$/, "") === window.location.origin;
+  const byName = port ? `${window.location.protocol}//${window.location.hostname}:${port}/` : null;
+  const booru = (publicHere && booruUrl) || byName || booruUrl || null;
   return (
     <div className="view-switch" role="group" aria-label="which view">
       <span className="on">Hyrust</span>

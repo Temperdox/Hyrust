@@ -1400,14 +1400,14 @@ function renderPostInfo(post){state.post=post;renderPacts();
   /* each group in alphabetical order, as e621 lists a post's tags */
   const emit=ns=>{const arr=groups[ns];if(!arr||seen.has(ns))return;seen.add(ns);arr.sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true,sensitivity:'base'}));
     const label=ns||'general';html+=`<div class="taggroup"><h4>${esc(label)}</h4>`+
-      arr.map(([t,c])=>`<span class="tag ${nsClass(ns)}" data-t="${esc(t)}" onclick="tagSearch('${esc(t).replace(/'/g,"\\'")}')">${esc((ns?t.slice(ns.length+1):t).replace(/_/g,' '))}<span class="cnt">${c}</span></span>`).join('')+`</div>`;};
+      arr.map(([t,c])=>`<span class="tag ${nsClass(ns)}" data-t="${esc(t)}">${esc((ns?t.slice(ns.length+1):t).replace(/_/g,' '))}<span class="cnt">${c}</span></span>`).join('')+`</div>`;};
   NS_ORDER.forEach(g=>g.forEach(emit));Object.keys(groups).forEach(emit);
   $('#ptags').innerHTML=html||'<div class="empty" style="padding:20px">no tags</div>';
   const mb=b=>b?(b/1048576).toFixed(1)+' MB':'?';
   $('#pinfo').innerHTML=`<div>id <b>${post.id}</b></div><div>size <b>${mb(post.size)}</b></div>
     <div>dims <b>${post.width||'?'}×${post.height||'?'}</b></div><div>rating <b>${post.rating??'—'}</b></div>
     <div>posted <b>${(post.posted||'').slice(0,10)}</b></div>`+
-    ((post.sources||[]).length?`<div style="margin-top:8px">sources</div>`+post.sources.map(s=>`<div><a href="${esc(s)}" target="_blank">${esc(s).slice(0,42)}…</a></div>`).join(''):'');}
+    ((post.sources||[]).length?`<div style="margin-top:8px">sources</div>`+post.sources.map(s=>/^https?:\/\//i.test(s)?`<div><a href="${esc(s)}" target="_blank" rel="noopener">${esc(s.slice(0,42))}…</a></div>`:`<div>${esc(s.slice(0,42))}…</div>`).join(''):'');}
 function tagSearch(t){closePost();closeViewer();$('#search').value=t;doSearch();window.scrollTo(0,0);}
 function postSearch(){closePost();closeViewer();$('#search').value=$('#psearch').value;doSearch();window.scrollTo(0,0);}
 
@@ -1855,6 +1855,7 @@ async function collDialog(id){let cs;try{COLLS=null;cs=await myColls();}catch(e)
   act(Promise.all(got.map(c=>send('POST',`/api/collections/${c}/files`,{add:[id]}))).then(()=>{COLLS=null;
     toast(got.length===1?'added to '+cs.find(c=>c.id===got[0]).name:`added to ${got.length} collections`);}));}
 $('#stags').addEventListener('contextmenu',e=>{const li=e.target.closest('.stag');if(li)tagMenu(e,li.dataset.t);});
+$('#ptags').addEventListener('click',e=>{const el=e.target.closest('.tag');if(el)tagSearch(el.dataset.t);});
 $('#ptags').addEventListener('contextmenu',e=>{const el=e.target.closest('.tag');if(el)tagMenu(e,el.dataset.t);});
 function toggleLine(kind,t){const cur=ME.profile[kind],on=!cur.includes(t),next=on?[...cur,t]:cur.filter(x=>x!==t);
   act(send('PATCH','/api/me/profile',{[kind]:next}).then(p=>{ME.profile=p;fillAccount();renderViewHead();
@@ -2547,7 +2548,7 @@ buildThemes();applyTheme((()=>{try{
   if(!localStorage.getItem('booru.theme.plum')){localStorage.setItem('booru.theme.plum','1');return'plum';}
   return localStorage.getItem('booru.theme')||'plum';}catch(e){return'plum'}})());
 /* signed in and following something: the home page is where one lands; a search in the address goes to that search */
-loadMe().finally(()=>{const h=decodeURIComponent(location.hash.slice(1));$('#search').value=h;
+loadMe().finally(()=>{let h='';try{h=decodeURIComponent(location.hash.slice(1));}catch(e){}$('#search').value=h;
   if(!h&&ME.user&&ME.profile.follows.length){view.kind='feed';renderNav();send('PATCH','/api/me/profile',{follows_seen_ms:Date.now()}).catch(()=>{});}
   renderViewHead();doSearch();});
 liveConnect();

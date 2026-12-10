@@ -12,11 +12,19 @@ use crate::tables::{self, INBOX_KEY, decode, decode_bitmap};
 
 pub struct ReadTxn {
     txn: ReadTransaction,
+    settled_generation: Option<u64>,
 }
 
 impl ReadTxn {
-    pub(crate) fn new(txn: ReadTransaction) -> Result<Self> {
-        Ok(Self { txn })
+    pub(crate) fn new(txn: ReadTransaction, settled_generation: Option<u64>) -> Result<Self> {
+        Ok(Self {
+            txn,
+            settled_generation,
+        })
+    }
+
+    pub fn settled_generation(&self) -> Option<u64> {
+        self.settled_generation
     }
 
     pub fn meta(&self, key: &str) -> Result<Option<u64>> {

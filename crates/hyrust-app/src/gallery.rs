@@ -293,13 +293,13 @@ impl Gallery {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing = vec2(20.0, 0.0);
                 // .rail: 76 wide, padding 18px 0 16px, 8px between buttons
-                egui::Frame::NONE.fill(t.rail).corner_radius(12).inner_margin(egui::Margin { left: 15, right: 15, top: 18, bottom: 16 }).show(ui, |ui| {
-                    ui.set_width(46.0);
+                egui::Frame::NONE.fill(t.rail).corner_radius(12).inner_margin(egui::Margin { left: 11, right: 11, top: 18, bottom: 16 }).show(ui, |ui| {
+                    ui.set_width(kit::RAIL_BTN);
                     ui.vertical_centered(|ui| {
                         ui.spacing_mut().item_spacing.y = 8.0;
                         kit::logo(ui);
                         ui.add_space(10.0);
-                        let files = kit::rail_button(ui, &icon::GRID, true, None);
+                        let files = kit::rail_button(ui, &icon::GRID, true, Some("3"));
                         kit::tooltip(ui, &files, "files: everything, inbox and archive");
                         let inbox = kit::rail_button(ui, &icon::INBOX_TRAY, false, Some("12"));
                         kit::tooltip(ui, &inbox, "inbox (right-click: archive all)");
@@ -308,13 +308,16 @@ impl Gallery {
                         {
                             kit::open_menu(ui.ctx(), egui::Id::unique("gallery-menu"), p);
                         }
-                        kit::rail_button(ui, &icon::IMPORT, false, None);
+                        kit::rail_button(ui, &icon::IMPORT, false, Some("99+"));
                         kit::rail_button(ui, &icon::COG, false, None);
                     });
                 });
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 14.0);
                     ui.horizontal_wrapped(|ui| {
+                        // the bell: one count, and many
+                        crate::notices::bell(ui, 7, false, 40.0);
+                        crate::notices::bell(ui, 135, false, 40.0);
                         kit::tab(ui, Some(&icon::GRID), "files", Some("1,204"), true, true);
                         kit::tab(ui, Some(&icon::INBOX_TRAY), "inbox", Some("12"), false, true);
                         kit::tab(ui, Some(&icon::IMPORT), "downloads", None, false, false);

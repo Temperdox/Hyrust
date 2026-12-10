@@ -261,7 +261,7 @@ pub async fn file_content(
         return Err(ApiError::not_found(format!("no file {id}")));
     }
     let lib = Arc::clone(&state.library);
-    let Some((path, _mime)) = blocking(move || lib.content_path(file_id(id))).await? else {
+    let Some((path, mime)) = blocking(move || lib.content_path(file_id(id))).await? else {
         return Err(ApiError::not_found(format!("no file {id}")));
     };
     if !path.exists() {
@@ -269,11 +269,17 @@ pub async fn file_content(
             "file {id} is missing from the file store"
         )));
     }
-    let res = ServeFile::new(path)
+    let mut res = ServeFile::new(path)
         .oneshot(req)
         .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(res.into_response())
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .into_response();
+    let h = res.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, axum::http::HeaderValue::from_static("nosniff"));
+    if matches!(mime, hyrust_core::Mime::ImageSvg | hyrust_core::Mime::TextHtml) {
+        h.insert(header::CONTENT_SECURITY_POLICY, axum::http::HeaderValue::from_static("default-src 'none'; sandbox"));
+    }
+    Ok(res)
 }
 
 pub async fn file_thumbnail(
@@ -419,10 +425,17 @@ pub async fn duplicates(
     Query(q): Query<DistanceQuery>,
 ) -> ApiResult<Json<DuplicatesResponse>> {
     caller.require(Permission::SearchForAndFetchFiles)?;
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
-    let res =
+    let mut res =
         blocking(move || lib.duplicate_pairs(q.distance.unwrap_or(4), q.limit.unwrap_or(100)))
             .await?;
+    if let Some(h) = hidden.as_deref() {
+        let before = res.pairs.len() as u64;
+        res.pairs.retain(|p| !h.contains(p.a) && !h.contains(p.b));
+        let dropped = before - res.pairs.len() as u64;
+        res.total = res.total.saturating_sub(dropped);
+    }
     Ok(Json(res))
 }
 
@@ -645,6 +658,10 @@ pub async fn file_tags(
     Json(body): Json<TagEditBody>,
 ) -> ApiResult<Json<TagEditResponse>> {
     caller.require(Permission::EditFileTags)?;
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    if crate::visibility::is_hidden(&hidden, id) {
+        return Err(ApiError::not_found(format!("no file {id}")));
+    }
     let edit = TagEdit {
         add: parse_tags(&body.add)?,
         remove: parse_tags(&body.remove)?,
@@ -750,8 +767,13 @@ pub async fn file_rating_put(
     detail.map(Json).ok_or_else(|| ApiError::not_found(format!("no file {id}")))
 }
 
-fn ids_of(body: &IdsBody) -> Vec<FileId> {
-    body.ids.iter().map(|i| FileId::new(*i)).collect()
+fn visible_ids(body_ids: &[u32], hidden: Option<&roaring::RoaringBitmap>) -> Vec<FileId> {
+    body_ids
+        .iter()
+        .copied()
+        .filter(|id| !hidden.is_some_and(|h| h.contains(*id)))
+        .map(FileId::new)
+        .collect()
 }
 
 pub async fn files_archive(
@@ -760,8 +782,9 @@ pub async fn files_archive(
     Json(body): Json<IdsBody>,
 ) -> ApiResult<Json<AffectedResponse>> {
     caller.require(Permission::ImportAndDeleteFiles)?;
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
-    let ids = ids_of(&body);
+    let ids = visible_ids(&body.ids, hidden.as_deref());
     let n = ids.len() as u64;
     blocking(move || lib.set_inbox(&ids, false)).await?;
     Ok(Json(AffectedResponse { affected: n }))
@@ -773,8 +796,9 @@ pub async fn files_inbox(
     Json(body): Json<IdsBody>,
 ) -> ApiResult<Json<AffectedResponse>> {
     caller.require(Permission::ImportAndDeleteFiles)?;
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
-    let ids = ids_of(&body);
+    let ids = visible_ids(&body.ids, hidden.as_deref());
     let n = ids.len() as u64;
     blocking(move || lib.set_inbox(&ids, true)).await?;
     Ok(Json(AffectedResponse { affected: n }))
@@ -810,8 +834,9 @@ pub async fn files_trash(
     Json(body): Json<IdsBody>,
 ) -> ApiResult<Json<AffectedResponse>> {
     caller.require(Permission::ImportAndDeleteFiles)?;
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
-    let ids = ids_of(&body);
+    let ids = visible_ids(&body.ids, hidden.as_deref());
     let affected = blocking(move || lib.trash(&ids, body.reason.as_deref())).await?;
     Ok(Json(AffectedResponse { affected }))
 }
@@ -822,8 +847,9 @@ pub async fn files_restore(
     Json(body): Json<IdsBody>,
 ) -> ApiResult<Json<AffectedResponse>> {
     caller.require(Permission::ImportAndDeleteFiles)?;
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
-    let ids = ids_of(&body);
+    let ids = visible_ids(&body.ids, hidden.as_deref());
     let affected = blocking(move || lib.restore(&ids)).await?;
     Ok(Json(AffectedResponse { affected }))
 }
@@ -841,8 +867,9 @@ pub async fn files_discard(
             "discard deletes files from disk; set \"confirm\": true",
         ));
     }
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
-    let ids = ids_of(&body);
+    let ids = visible_ids(&body.ids, hidden.as_deref());
     Ok(Json(blocking(move || lib.discard(&ids)).await?))
 }
 
@@ -857,8 +884,9 @@ pub async fn files_purge(
             "purge deletes files from disk; set \"confirm\": true",
         ));
     }
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
-    let ids = ids_of(&body);
+    let ids = visible_ids(&body.ids, hidden.as_deref());
     Ok(Json(blocking(move || lib.purge(&ids)).await?))
 }
 
@@ -904,6 +932,8 @@ pub async fn import_paths(
     Extension(caller): Extension<Caller>,
     Json(body): Json<ImportBody>,
 ) -> ApiResult<Json<ImportPathsResponse>> {
+    // tags given with an import are part of it (as /import/web and the
+    // companion extension's), so "import" is the permission it needs
     caller.require(Permission::ImportAndDeleteFiles)?;
     let lib = Arc::clone(&state.library);
     let response = blocking(move || {
@@ -943,6 +973,8 @@ pub async fn import_upload(
     Query(q): Query<UploadQuery>,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<UploadResponse>> {
+    // tags given with an import are part of it (as /import/web and the
+    // companion extension's), so "import" is the permission it needs
     caller.require(Permission::ImportAndDeleteFiles)?;
     if body.is_empty() {
         return Err(ApiError::bad_request("empty body"));
@@ -1013,8 +1045,9 @@ pub async fn files_tags(
         add: parse_tags(&body.add)?,
         remove: parse_tags(&body.remove)?,
     };
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
-    let ids: Vec<FileId> = body.ids.iter().map(|i| FileId::new(*i)).collect();
+    let ids = visible_ids(&body.ids, hidden.as_deref());
     let actor = caller.tag_actor(body.source.as_deref());
     let (view, prefix) = (caller.view.clone(), caller.key_prefix.clone());
     let (changes, kept) = blocking(move || {
@@ -1111,7 +1144,7 @@ pub async fn access_keys_create(
     Extension(caller): Extension<Caller>,
     Json(body): Json<CreateKeyBody>,
 ) -> ApiResult<Json<CreateKeyResponse>> {
-    caller.require(Permission::ManageDatabase)?;
+    may_hand_out_keys(&caller)?;
     let perms: Vec<Permission> =
         if body.permissions.is_empty() || body.permissions.iter().any(|p| p == "all") {
             Permission::ALL.to_vec()
@@ -1144,7 +1177,8 @@ pub async fn access_keys_set_role(
     Path(key): Path<String>,
     Json(body): Json<hyrust_api_types::SetRoleBody>,
 ) -> ApiResult<Json<Vec<AccessKeyInfo>>> {
-    caller.require(Permission::ManageDatabase)?;
+    may_hand_out_keys(&caller)?;
+    may_touch_key(&state, &caller, &key).await?;
     let lib = Arc::clone(&state.library);
     let changed = blocking(move || lib.set_access_key_role(&key, body.role)).await?;
     if !changed {
@@ -1161,7 +1195,8 @@ pub async fn access_keys_set_sees(
     Path(key): Path<String>,
     Json(body): Json<hyrust_api_types::SetSeesBody>,
 ) -> ApiResult<Json<Vec<AccessKeyInfo>>> {
-    caller.require(Permission::ManageDatabase)?;
+    may_hand_out_keys(&caller)?;
+    may_touch_key(&state, &caller, &key).await?;
     let lib = Arc::clone(&state.library);
     let changed = blocking(move || lib.set_access_key_sees(&key, &body.sees)).await?;
     if !changed {
@@ -1174,7 +1209,8 @@ pub async fn access_keys_set_sees(
 /// `DELETE /access-keys/{key}/staff`: a key from before keys were bots,
 /// which still stands as staff, becomes a bot like any other.
 pub async fn access_keys_make_bot(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(key): Path<String>) -> ApiResult<Json<Vec<AccessKeyInfo>>> {
-    caller.require(Permission::ManageDatabase)?;
+    may_hand_out_keys(&caller)?;
+    may_touch_key(&state, &caller, &key).await?;
     let lib = Arc::clone(&state.library);
     if !blocking(move || lib.make_key_bot(&key)).await? {
         return Err(ApiError::not_found("no key from before with that prefix (or the prefix is not unique)"));
@@ -1197,7 +1233,7 @@ pub async fn content_rules_put(
     Extension(caller): Extension<Caller>,
     Json(body): Json<hyrust_api_types::ContentRules>,
 ) -> ApiResult<Json<hyrust_api_types::ContentRules>> {
-    caller.require(Permission::ManageDatabase)?;
+    may_change_rules(&caller)?;
     let lib = Arc::clone(&state.library);
     Ok(Json(blocking(move || lib.set_content_rules(body)).await?))
 }
@@ -1216,7 +1252,7 @@ pub async fn tagging_rules_put(
     Extension(caller): Extension<Caller>,
     Json(body): Json<hyrust_api_types::TaggingRules>,
 ) -> ApiResult<Json<hyrust_api_types::TaggingRules>> {
-    caller.require(Permission::ManageDatabase)?;
+    may_change_rules(&caller)?;
     let lib = Arc::clone(&state.library);
     Ok(Json(blocking(move || lib.set_tagging_rules(body)).await?))
 }
@@ -1307,6 +1343,18 @@ async fn may_touch_key(state: &SharedState, caller: &Caller, key: &str) -> Resul
 
 /// Copying or regenerating a key hands over the key itself: that needs an
 /// admin or the owner, never a bot.
+/// Content and tagging rules restrict what keys and accounts see and may
+/// tag, so only an admin or the owner may change them: a bot key with
+/// "manage database" could otherwise lift its own restrictions.
+fn may_change_rules(caller: &Caller) -> Result<(), ApiError> {
+    caller.require(Permission::ManageDatabase)?;
+    if caller.role.at_least(hyrust_core::Role::Admin) {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden("changing the content or tagging rules needs an admin or the owner"))
+    }
+}
+
 fn may_hand_out_keys(caller: &Caller) -> Result<(), ApiError> {
     caller.require(Permission::ManageDatabase)?;
     if caller.role.at_least(hyrust_core::Role::Admin) {
@@ -1350,7 +1398,7 @@ pub async fn access_keys_set_permissions(
     Path(key): Path<String>,
     Json(body): Json<SetPermissionsBody>,
 ) -> ApiResult<Json<Vec<AccessKeyInfo>>> {
-    caller.require(Permission::ManageDatabase)?;
+    may_hand_out_keys(&caller)?;
     may_touch_key(&state, &caller, &key).await?;
     let lib = Arc::clone(&state.library);
     if !blocking(move || lib.set_access_key_permissions(&key, &body.permissions)).await? {
@@ -1365,7 +1413,7 @@ pub async fn access_keys_revoke(
     Extension(caller): Extension<Caller>,
     Path(key): Path<String>,
 ) -> ApiResult<Json<RevokeResponse>> {
-    caller.require(Permission::ManageDatabase)?;
+    may_hand_out_keys(&caller)?;
     may_touch_key(&state, &caller, &key).await?;
     let lib = Arc::clone(&state.library);
     let revoked = blocking(move || lib.revoke_access_key(&key)).await?;
@@ -1952,11 +2000,15 @@ pub(crate) fn event_stream(
         .data(format!("{{\"seq\":{}}}", state.library.event_seq()));
     let lib = Arc::clone(&state.library);
     let (sees, prefix) = (caller.view.clone(), caller.key_prefix.clone());
+    let can_notices = caller.permissions.contains(&Permission::ManagePopups);
     let guard = crate::metrics::StreamGuard::new(Arc::clone(&state.metrics));
     let live = futures_util::stream::unfold((rx, lib, sees, prefix, guard), move |(mut rx, lib, sees, prefix, guard)| async move {
         loop {
             match rx.recv().await {
                 Ok(mut ev) => {
+                    if !can_notices && matches!(ev.change, Change::Notice { .. } | Change::NoticesChanged) {
+                        continue;
+                    }
                     if view == EventView::Booru {
                         match &ev.change {
                             Change::FilesAdded { .. } | Change::FilesChanged { .. } | Change::FilesPurged { .. } => {}
@@ -2114,8 +2166,12 @@ pub async fn files_arrange(
     Json(body): Json<ArrangeBody>,
 ) -> ApiResult<Json<ArrangeResponse>> {
     caller.require(Permission::EditFileTimes)?;
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    if crate::visibility::is_hidden(&hidden, body.anchor) {
+        return Err(ApiError::not_found(format!("no file {}", body.anchor)));
+    }
     let lib = Arc::clone(&state.library);
-    let ids: Vec<FileId> = body.ids.iter().map(|id| FileId::new(*id)).collect();
+    let ids = visible_ids(&body.ids, hidden.as_deref());
     let changed = blocking(move || lib.arrange_files(&ids, FileId::new(body.anchor), body.place)).await?;
     Ok(Json(ArrangeResponse {
         times: changed

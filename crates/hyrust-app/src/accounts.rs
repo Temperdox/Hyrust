@@ -1083,7 +1083,7 @@ impl AccountsPage {
                 let owner_self = mine && u.role == Role::Owner;
                 let ids: Vec<u32> = holding.iter().map(|r| r.id).collect();
                 for r in &holding {
-                    let removable = local && (owner_self || own.iter().any(|o| o.id == r.id));
+                    let removable = owner_self || (local && own.iter().any(|o| o.id == r.id));
                     if role_pill(ui, r, removable, t) {
                         let rest: Vec<u32> = ids.iter().copied().filter(|x| *x != r.id).collect();
                         let said = format!("took {} off {}", r.name, if owner_self { "you".to_string() } else { name.clone() });

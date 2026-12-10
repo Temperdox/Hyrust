@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { shimmer } from "../state/shimmer";
 
 /// The title box's words: the server's name (its host, as the desktop app
 /// names a connection that has no name of its own), each letter in
@@ -25,11 +26,7 @@ export default function ServerTitle({ live }: { live: "live" | "offline" | "conn
       const left = el.getBoundingClientRect().left;
       for (const s of letters) {
         const r = s.getBoundingClientRect();
-        const x = (r.left + r.width / 2 - left) * 0.014;
-        const y = r.height * 0.5 * 0.035;
-        const bend = 0.9 * Math.sin(x * 0.7 - time * 0.31 + y) + 0.5 * Math.sin(x * 1.9 + time * 0.47 - y * 1.6);
-        const hue = (((time * 22 + (x + bend) * 95 + 40 * Math.sin(y * 2 + time * 0.8 + x)) % 360) + 360) % 360;
-        s.style.color = dark ? `hsl(${hue} 85% 80%)` : `hsl(${hue} 62% 42%)`;
+        s.style.color = shimmer(r.left + r.width / 2 - left, r.height * 0.5, time, dark);
       }
       if (still) cancelAnimationFrame(frame);
     };

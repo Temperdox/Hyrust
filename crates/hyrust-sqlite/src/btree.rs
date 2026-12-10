@@ -113,15 +113,18 @@ impl<'a> Rows<'a> {
             let page_no = top.page;
             let page = self.db.page(page_no)?;
             let hdr = if page_no == 1 { 100 } else { 0 };
-            let kind = page[hdr];
+            let kind = *page.get(hdr).ok_or_else(|| SqliteError::Corrupt(format!("truncated page {page_no}")))?;
+            let is_interior = matches!(kind, INTERIOR_TABLE | INTERIOR_INDEX);
+            let hdr_len = if is_interior { 12 } else { 8 };
+            if hdr + hdr_len > page.len() {
+                return Err(SqliteError::Corrupt(format!("truncated page header {page_no}")));
+            }
             let ncells = u16::from_be_bytes([page[hdr + 3], page[hdr + 4]]) as usize;
+            let base = hdr + hdr_len;
+            if base + ncells * 2 > page.len() {
+                return Err(SqliteError::Corrupt(format!("cell pointer array overruns page {page_no}")));
+            }
             let cell_ptr = |i: usize| -> Result<usize> {
-                let base = hdr
-                    + if matches!(kind, INTERIOR_TABLE | INTERIOR_INDEX) {
-                        12
-                    } else {
-                        8
-                    };
                 let at = base + i * 2;
                 let p = u16::from_be_bytes([page[at], page[at + 1]]) as usize;
                 if p >= page.len() {
@@ -131,6 +134,18 @@ impl<'a> Rows<'a> {
                 }
                 Ok(p)
             };
+            let push_child = |stack: &mut Vec<Frame>, child: u32, max_depth: usize| -> Result<()> {
+                if child == page_no || stack.iter().any(|f| f.page == child) || stack.len() >= max_depth {
+                    return Err(SqliteError::Corrupt(format!("b-tree cycle or excessive depth at page {child}")));
+                }
+                stack.push(Frame {
+                    page: child,
+                    next: 0,
+                    key_pending: false,
+                });
+                Ok(())
+            };
+            let max_depth = self.db.page_count().max(1);
             match kind {
                 LEAF_TABLE | LEAF_INDEX => {
                     if top.next >= ncells {
@@ -142,12 +157,17 @@ impl<'a> Rows<'a> {
                     let cell = &page[cell_ptr(idx)?..];
                     let row = if kind == LEAF_TABLE {
                         let (payload_len, a) = record::varint(cell)?;
-                        let (rowid, b) = record::varint(&cell[a..])?;
-                        let payload = self.payload(&cell[a + b..], payload_len as usize, true)?;
+                        let rest = cell.get(a..).ok_or_else(|| SqliteError::Corrupt("truncated table leaf cell".into()))?;
+                        let (rowid, b) = record::varint(rest)?;
+                        let body = rest.get(b..).ok_or_else(|| SqliteError::Corrupt("truncated table leaf payload".into()))?;
+                        let total = usize::try_from(payload_len).map_err(|_| SqliteError::Corrupt("payload length overflow".into()))?;
+                        let payload = self.payload(body, total, true)?;
                         self.row(Some(rowid as i64), payload)?
                     } else {
                         let (payload_len, a) = record::varint(cell)?;
-                        let payload = self.payload(&cell[a..], payload_len as usize, false)?;
+                        let body = cell.get(a..).ok_or_else(|| SqliteError::Corrupt("truncated index leaf payload".into()))?;
+                        let total = usize::try_from(payload_len).map_err(|_| SqliteError::Corrupt("payload length overflow".into()))?;
+                        let payload = self.payload(body, total, false)?;
                         self.row(None, payload)?
                     };
                     return Ok(Some(row));
@@ -155,13 +175,10 @@ impl<'a> Rows<'a> {
                 INTERIOR_TABLE => {
                     if top.next < ncells {
                         let cell = &page[cell_ptr(top.next)?..];
-                        let child = u32::from_be_bytes([cell[0], cell[1], cell[2], cell[3]]);
+                        let head = cell.get(..4).ok_or_else(|| SqliteError::Corrupt(format!("truncated interior cell on page {page_no}")))?;
+                        let child = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
                         top.next += 1;
-                        self.stack.push(Frame {
-                            page: child,
-                            next: 0,
-                            key_pending: false,
-                        });
+                        push_child(&mut self.stack, child, max_depth)?;
                     } else if top.next == ncells {
                         let right = u32::from_be_bytes([
                             page[hdr + 8],
@@ -170,11 +187,7 @@ impl<'a> Rows<'a> {
                             page[hdr + 11],
                         ]);
                         top.next += 1;
-                        self.stack.push(Frame {
-                            page: right,
-                            next: 0,
-                            key_pending: false,
-                        });
+                        push_child(&mut self.stack, right, max_depth)?;
                     } else {
                         self.stack.pop();
                     }
@@ -183,19 +196,19 @@ impl<'a> Rows<'a> {
                     if top.next < ncells {
                         let cell = &page[cell_ptr(top.next)?..];
                         if !top.key_pending {
-                            let child = u32::from_be_bytes([cell[0], cell[1], cell[2], cell[3]]);
+                            let head = cell.get(..4).ok_or_else(|| SqliteError::Corrupt(format!("truncated interior index cell on page {page_no}")))?;
+                            let child = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
                             top.key_pending = true;
-                            self.stack.push(Frame {
-                                page: child,
-                                next: 0,
-                                key_pending: false,
-                            });
+                            push_child(&mut self.stack, child, max_depth)?;
                             continue;
                         }
                         top.key_pending = false;
                         top.next += 1;
-                        let (payload_len, a) = record::varint(&cell[4..])?;
-                        let payload = self.payload(&cell[4 + a..], payload_len as usize, false)?;
+                        let tail = cell.get(4..).ok_or_else(|| SqliteError::Corrupt(format!("truncated interior index payload on page {page_no}")))?;
+                        let (payload_len, a) = record::varint(tail)?;
+                        let body = tail.get(a..).ok_or_else(|| SqliteError::Corrupt("truncated interior index body".into()))?;
+                        let total = usize::try_from(payload_len).map_err(|_| SqliteError::Corrupt("payload length overflow".into()))?;
+                        let payload = self.payload(body, total, false)?;
                         return Ok(Some(self.row(None, payload)?));
                     } else if top.next == ncells {
                         let right = u32::from_be_bytes([
@@ -205,11 +218,7 @@ impl<'a> Rows<'a> {
                             page[hdr + 11],
                         ]);
                         top.next += 1;
-                        self.stack.push(Frame {
-                            page: right,
-                            next: 0,
-                            key_pending: false,
-                        });
+                        push_child(&mut self.stack, right, max_depth)?;
                     } else {
                         self.stack.pop();
                     }
@@ -245,7 +254,12 @@ impl<'a> Rows<'a> {
         if local.len() < local_len + 4 {
             return Err(SqliteError::Corrupt("overflow cell too short".into()));
         }
-        let mut out = Vec::with_capacity(total);
+        let max_pages = self.db.page_count().max(1);
+        let max_bytes = max_pages.saturating_mul(u.saturating_sub(4)).saturating_add(local_len);
+        if total > max_bytes {
+            return Err(SqliteError::Corrupt("overflow payload exceeds database size".into()));
+        }
+        let mut out = Vec::with_capacity(total.min(local_len + (u - 4) * 4));
         out.extend_from_slice(&local[..local_len]);
         let mut next = u32::from_be_bytes([
             local[local_len],
@@ -253,9 +267,14 @@ impl<'a> Rows<'a> {
             local[local_len + 2],
             local[local_len + 3],
         ]);
+        let mut steps = 0usize;
         while out.len() < total {
             if next == 0 {
                 return Err(SqliteError::Corrupt("overflow chain ended early".into()));
+            }
+            steps += 1;
+            if steps > max_pages {
+                return Err(SqliteError::Corrupt("overflow chain cycle".into()));
             }
             let page = self.db.page(next)?;
             next = u32::from_be_bytes([page[0], page[1], page[2], page[3]]);

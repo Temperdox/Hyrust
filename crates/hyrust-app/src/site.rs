@@ -382,6 +382,9 @@ pub struct Site {
     rx: mpsc::Receiver<Msg>,
     /// There is someone to keep favourites and a profile for.
     someone: bool,
+    /// When the followed feed was last looked at, as it was before this
+    /// visit to Home marked it seen: what came since is "new" this visit.
+    seen_before: u64,
     page: Page,
     back: Vec<Page>,
     suggest: Suggest,
@@ -561,6 +564,7 @@ impl Site {
             tx,
             rx,
             someone,
+            seen_before: 0,
             page: Page::Posts,
             back: Vec::new(),
             query,
@@ -753,6 +757,7 @@ impl Site {
             Page::Home | Page::Posts | Page::Favourites | Page::Collection(_) => {
                 // the feed looked at: what is new now is not new next time
                 if page == Page::Home && self.signed() {
+                    self.seen_before = self.account.as_ref().map_or(0, |a| a.profile.follows_seen_ms);
                     let seen = now_ms();
                     self.run(ctx, move |b| {
                         let _ = b.set_profile(&ProfilePatch { follows_seen_ms: Some(seen), ..ProfilePatch::default() });
@@ -1235,8 +1240,11 @@ impl Site {
             Do::Blacklist(tag) => {
                 if let Some(a) = &self.account {
                     let mut list = a.profile.blacklist.clone();
-                    let said = if list.contains(&tag) {
-                        list.retain(|t| *t != tag);
+                    // tags are kept lowercase, as the server keeps them
+                    let tag = tag.trim().to_lowercase();
+                    let matches = |t: &str| t == tag;
+                    let said = if list.iter().any(|t| matches(t)) {
+                        list.retain(|t| !matches(t));
                         "taken off your blacklist"
                     } else {
                         list.push(tag);
@@ -1249,8 +1257,11 @@ impl Site {
             Do::Follow(tag) => {
                 if let Some(a) = &self.account {
                     let mut list = a.profile.follows.clone();
-                    let said = if list.contains(&tag) {
-                        list.retain(|t| *t != tag);
+                    // tags are kept lowercase, as the server keeps them
+                    let tag = tag.trim().to_lowercase();
+                    let matches = |t: &str| t == tag;
+                    let said = if list.iter().any(|t| matches(t)) {
+                        list.retain(|t| !matches(t));
                         "no longer followed"
                     } else {
                         list.push(tag);
@@ -1793,7 +1804,8 @@ impl Site {
                 });
                 return;
             }
-            let fresh_since = self.account.as_ref().map_or(0, |a| a.profile.follows_seen_ms).max(now_ms().saturating_sub(86_400_000));
+            // read before entering Home moved it on to now
+            let fresh_since = self.seen_before.max(now_ms().saturating_sub(86_400_000));
             let width = ui.available_width();
             let min_cell = [150.0, 200.0, 270.0][self.layout.size.min(2)];
             let across = if self.layout.list { 1 } else { (((width - GAP) / (min_cell + GAP)).floor() as usize).max(1) };
@@ -2547,7 +2559,9 @@ impl Site {
                 });
             }
         });
-        if person.is_me {
+        // the owner on this computer runs the library: nobody to ask
+        let local = self.account.as_ref().and_then(|a| a.user.as_ref()).is_some_and(|u| u.local);
+        if person.is_me && !local {
             kit::card(ui, 14.0, |ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 ui.horizontal(|ui| {
@@ -2845,7 +2859,8 @@ impl Site {
                     self.stale = true;
                 }
                 if ui.add(Button::new("mark what is new as seen").small()).clicked() {
-                    acts.push(Do::Profile(ProfilePatch { follows_seen_ms: Some(now_ms()), ..ProfilePatch::default() }, "marked as seen"));
+                    self.seen_before = now_ms();
+                    acts.push(Do::Profile(ProfilePatch { follows_seen_ms: Some(self.seen_before), ..ProfilePatch::default() }, "marked as seen"));
                 }
             });
         });
@@ -3001,10 +3016,13 @@ impl Site {
         // a tag's
         if let Some(tag) = self.tag_menu.clone() {
             let shown = tag.replace('_', " ");
-            let followed = self.account.as_ref().is_some_and(|a| a.profile.follows.iter().any(|f| *f == tag || *f == shown));
+            let lower = tag.trim().to_lowercase();
+            let same_tag = |t: &str| t == lower;
+            let followed = self.account.as_ref().is_some_and(|a| a.profile.follows.iter().any(|f| same_tag(f)));
+            let blacklisted = self.account.as_ref().is_some_and(|a| a.profile.blacklist.iter().any(|f| same_tag(f)));
             let sections = [
                 MenuSection { title: Some(&shown), items: vec![MenuItem::new("search only this"), MenuItem::new("add to the search"), MenuItem::new("leave it out of the search")] },
-                MenuSection { title: None, items: vec![MenuItem::new(if followed { "stop following" } else { "follow" }).enabled(self.someone), MenuItem::new("blacklist").danger().enabled(self.someone)] },
+                MenuSection { title: None, items: vec![MenuItem::new(if followed { "stop following" } else { "follow" }).enabled(self.someone), MenuItem::new(if blacklisted { "take off my blacklist" } else { "blacklist" }).danger().enabled(self.someone)] },
                 MenuSection { title: None, items: vec![MenuItem::new("copy the tag")] },
             ];
             match kit::context_menu(ctx, Id::unique("site-tag-menu"), &sections) {
