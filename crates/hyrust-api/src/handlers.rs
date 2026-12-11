@@ -1920,9 +1920,10 @@ pub async fn subscription_pause(
 ) -> ApiResult<Json<SubscriptionInfo>> {
     caller.require(Permission::ImportAndDeleteFiles)?;
     let lib = Arc::clone(&state.library);
-    Ok(Json(
-        blocking(move || lib.set_subscription_paused(id, true)).await?,
-    ))
+    let info = blocking(move || lib.set_subscription_paused(id, true)).await?;
+    // its running check pauses on the scheduler's next pass
+    state.jobs.wake();
+    Ok(Json(info))
 }
 
 pub async fn subscription_resume(
@@ -1950,6 +1951,7 @@ pub async fn subscriptions_pause_all(State(state): State<SharedState>, Extension
     caller.require(Permission::ImportAndDeleteFiles)?;
     let lib = Arc::clone(&state.library);
     let ids = blocking(move || lib.pause_all_subscriptions()).await?;
+    state.jobs.wake();
     Ok(Json(serde_json::json!({ "ids": ids })))
 }
 

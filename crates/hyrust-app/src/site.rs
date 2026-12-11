@@ -981,7 +981,27 @@ impl Site {
                             got.posts.retain(|p| !crate::stream::hidden(p.id));
                             self.server_colours = got.colours;
                             if page == 0 || whole {
+                                // the post open in the viewer stays open: new
+                                // downloads at the top move it along the list,
+                                // so it is found again by its id (and kept in
+                                // its place if the new list has lost it)
+                                let open = self.viewing.and_then(|at| self.listing.posts.get(at).map(|p| (at, p.clone())));
+                                let reveal = self.reveal.and_then(|at| self.listing.posts.get(at).map(|p| p.id));
                                 (self.listing.posts, self.listing.tags) = (got.posts, got.tags);
+                                if let Some((at, post)) = open {
+                                    let now = match self.listing.posts.iter().position(|p| p.id == post.id) {
+                                        Some(i) => i,
+                                        None => {
+                                            let i = at.min(self.listing.posts.len());
+                                            self.listing.posts.insert(i, post);
+                                            i
+                                        }
+                                    };
+                                    self.viewing = Some(now);
+                                }
+                                if let Some(id) = reveal {
+                                    self.reveal = self.listing.posts.iter().position(|p| p.id == id);
+                                }
                             } else {
                                 self.listing.posts.extend(got.posts);
                             }

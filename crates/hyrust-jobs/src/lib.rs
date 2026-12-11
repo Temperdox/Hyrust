@@ -181,6 +181,10 @@ pub fn query_allowance(host: &str) -> Option<(u32, u32)> {
     ["e621.net", "e926.net"].iter().any(|d| hyrust_net::domain_matches(d, host)).then_some((300, 100))
 }
 
+/// The note on a check paused because its query or subscription was: the
+/// mark by which it is resumed with them (a check paused by hand is not).
+pub const PAUSED_WITH_SUBSCRIPTION: &str = "paused with its subscription";
+
 /// A day, in milliseconds: the window a query's daily allowance counts.
 const DAY_MS: u64 = 86_400_000;
 
@@ -488,6 +492,25 @@ impl Runner {
                 Some((p.subscription?, p.query_index?))
             })
             .collect();
+        // a check whose query or subscription was paused pauses with it, and
+        // carries on when they are resumed
+        for j in jobs.iter().filter(|j| j.kind == JobKind::Subscription && !j.state.is_final()) {
+            let Ok(p) = serde_json::from_str::<ImportJobParams>(&j.params) else { continue };
+            let (Some(sid), Some(qi)) = (p.subscription, p.query_index) else { continue };
+            let Some(sub) = subs.iter().find(|s| s.id == sid) else { continue };
+            let held = sub.paused || sub.queries.get(qi as usize).is_none_or(|q| q.paused || !q.enabled);
+            let marked = j.error.as_deref() == Some(PAUSED_WITH_SUBSCRIPTION);
+            let id = j.id;
+            if held && matches!(j.state, JobState::Running | JobState::Queued) {
+                if self.pause(id).await.is_ok() {
+                    let lib = Arc::clone(&self.lib);
+                    blocking(move || lib.update_job(id, |r| r.error = Some(PAUSED_WITH_SUBSCRIPTION.into()))).await?;
+                    self.log(id, LogLevel::Info, "pausing: its subscription or query was paused".into()).await;
+                }
+            } else if !held && j.state == JobState::Paused && marked {
+                let _ = self.resume(id).await;
+            }
+        }
         let now = now_ms();
         // files each query took over the last day, and when the oldest of
         // those checks ended (when room frees up again)
@@ -2812,6 +2835,61 @@ mod tests {
         assert_eq!((done.state, done.files), (JobState::Done, 3), "{done:?}");
         let log: Vec<String> = lib.job_log(check, 0, 200).unwrap().into_iter().map(|(_, l)| l.text).collect();
         assert!(log.iter().any(|l| l.contains("stepping aside")), "{log:?}");
+    }
+
+    /// Pausing a subscription pauses its check that is downloading, and
+    /// resuming it carries the check on to the end.
+    #[tokio::test]
+    async fn a_paused_subscription_pauses_its_running_check() {
+        use hyrust_api_types::SubscriptionBody;
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let base = fake_booru().await;
+        let host = base.trim_start_matches("http://").to_string();
+        let slow = Arc::new(Fetcher::new(NetConfig { per_domain_min_delay_ms: 250, retries: 0, ..Default::default() }).unwrap());
+        let runner = Runner::with_downloaders(Arc::clone(&lib), slow, 1, local_set(&host));
+        let sub = lib
+            .create_subscription(&SubscriptionBody {
+                name: "painter".into(),
+                gug: "local tag search".into(),
+                queries: vec![hyrust_api_types::QueryBody { text: "painter".into(), ..Default::default() }],
+                check_period_secs: 3600,
+                initial_file_limit: 0,
+                periodic_file_limit: 0,
+                paused: false,
+                params: ImportJobParams::default(),
+            })
+            .unwrap();
+        let _loop = runner.start();
+        let mut check = None;
+        for _ in 0..200 {
+            if let Some(j) = lib.subscription(sub.id).unwrap().queries[0].last_job_id
+                && lib.job(j).unwrap().done >= 1
+            {
+                check = Some(j);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let check = check.expect("the check got going");
+        lib.set_subscription_paused(sub.id, true).unwrap();
+        runner.wake();
+        let mut paused = None;
+        for _ in 0..200 {
+            let j = lib.job(check).unwrap();
+            if j.state == JobState::Paused {
+                paused = Some(j);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let paused = paused.expect("the check paused with its subscription");
+        assert_eq!(paused.error.as_deref(), Some(PAUSED_WITH_SUBSCRIPTION));
+        assert!(paused.done < 6, "it stopped before the end: {paused:?}");
+        lib.set_subscription_paused(sub.id, false).unwrap();
+        runner.wake();
+        let done = wait_final(&lib, check).await;
+        assert_eq!((done.state, done.files), (JobState::Done, 3), "{done:?}");
     }
 
     #[tokio::test]
