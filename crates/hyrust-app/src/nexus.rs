@@ -1677,23 +1677,24 @@ impl NexusPage {
             let cover_h = (cover_w * 4.0 / 3.0_f32).round();
             let cover = Rect::from_min_size(pos2(hero.left() + EDGE, hero.bottom() - (cover_h * 0.62).round()), vec2(cover_w, cover_h));
             // the room under the banner the cover and the play row reach into
-            let below = (cover.bottom() - hero.bottom()).max(PLAY_H + 10.0 + UNDER_PLAY) + 22.0;
+            let below = (cover.bottom() - hero.bottom()).max(PLAY_H + 10.0 + UNDER_GAP + PLAY_H) + 22.0;
             ui.allocate_exact_size(vec2(full, below), Sense::hover());
             self.hero(ui, &ctx, t, &mut o, hero, &hero_resp, cover);
             // the play row, beside the cover under the banner
             let row = Rect::from_min_max(pos2(cover.right() + 22.0, hero.bottom() + 6.0), pos2(hero.right() - EDGE, hero.bottom() + 6.0 + PLAY_H));
             let mut row_ui = ui.new_child(UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            self.play_row(&mut row_ui, &ctx, t, &mut o);
-            // under the play button: uninstall, when the game is on this PC
+            let play = self.play_row(&mut row_ui, &ctx, t, &mut o);
+            // under the play button, the same size: uninstall, when the game is on this PC
             if local::installed_here(&o.game).is_some() {
-                let at = Rect::from_min_size(pos2(row.left(), row.bottom() + 8.0), vec2(176.0, UNDER_PLAY - 8.0));
-                let mut under = ui.new_child(UiBuilder::new().max_rect(at).layout(egui::Layout::top_down(egui::Align::Center)));
+                let at = Rect::from_min_size(pos2(play.left(), play.bottom() + UNDER_GAP), play.size());
+                let mut under = ui.new_child(UiBuilder::new().max_rect(at).layout(egui::Layout::left_to_right(egui::Align::Center)));
                 let can = !local::busy_with(id) && local::playing(id).is_none();
-                if under
-                    .add(Button::new("Uninstall").small().icon(&kit::icon::TRASH_CAN).enabled(can))
-                    .on_hover_text("Back up the game's files and saves to storage, then remove them from this PC")
-                    .clicked()
-                {
+                let hint = if self.storage_on() {
+                    "Back up the game's files and saves to storage, then remove them from this PC"
+                } else {
+                    "Remove the game's files from this PC"
+                };
+                if uninstall_button(&mut under, t, play.width(), can).on_hover_text(hint).clicked() {
                     self.uninstall_ask = Some(o.game.clone());
                 }
             }
@@ -1848,7 +1849,9 @@ impl NexusPage {
 
     /// Play (or install, or what is happening to it), then what you have
     /// done with it.
-    fn play_row(&mut self, ui: &mut Ui, ctx: &Context, t: &Tokens, o: &mut Open) {
+    /// The play button and what sits beside it; gives back where the play
+    /// button is, for the Uninstall button under it.
+    fn play_row(&mut self, ui: &mut Ui, ctx: &Context, t: &Tokens, o: &mut Open) -> Rect {
         ui.spacing_mut().item_spacing.x = 26.0;
         let id = o.game.id;
         let here = local::installed_here(&o.game).is_some();
@@ -1872,6 +1875,7 @@ impl NexusPage {
             (None, None) => ("UPLOAD TO STORAGE".to_string(), &kit::icon::UPLOAD, true, None),
         };
         let pressed = big_button(ui, t, &label, icon, enabled, share, false);
+        let play = pressed.rect;
         let pressed = pressed.on_hover_text(match () {
             _ if here => "Launch game",
             _ if best.is_some() => "Download and unpack the latest archive from the server",
@@ -1924,6 +1928,7 @@ impl NexusPage {
         if !o.game.archives.is_empty() {
             stat(ui, t, "ARCHIVES", &format!("{}", o.game.archives.len()));
         }
+        play
     }
 
     /// Releases, local install, gallery, and description/notes.
@@ -2912,8 +2917,8 @@ impl NexusPage {
 pub(crate) const EDGE: f32 = 28.0;
 /// The play button's height.
 pub(crate) const PLAY_H: f32 = 48.0;
-/// Room under the play button for the Uninstall button.
-const UNDER_PLAY: f32 = 38.0;
+/// The gap between the play button and the Uninstall button under it.
+const UNDER_GAP: f32 = 10.0;
 
 /// The picture across the top of a game's page: its banner, else its
 /// first screenshot, else its cover (whichever is kept, not still a web
@@ -2999,6 +3004,34 @@ pub(crate) fn big_button(ui: &mut Ui, t: &Tokens, label: &str, icon: &kit::icon:
         p.rect_stroke(rect, r, egui::Stroke::new(1.0, Color32::from_white_alpha(52)), egui::StrokeKind::Inside);
     }
     let icon = kit::icon::Icon { size: 17.0, ..*icon };
+    let whole = icon.size + 10.0 + text.size().x;
+    let x = rect.center().x - whole / 2.0;
+    kit::icon::paint(&p, &icon, pos2(x + icon.size / 2.0, rect.center().y), colour);
+    p.galley(pos2(x + icon.size + 10.0, rect.center().y - text.size().y / 2.0), text, colour);
+    if enabled && resp.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// The Uninstall button under the play button: as big as it, quiet until
+/// hovered, then red.
+fn uninstall_button(ui: &mut Ui, t: &Tokens, w: f32, enabled: bool) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, PLAY_H), if enabled { Sense::click() } else { Sense::hover() });
+    let p = ui.painter_at(rect.expand(16.0));
+    let hot = ctx.animate_bool_with_time(resp.id, enabled && resp.hovered(), 0.15);
+    let r = PLAY_H / 2.0;
+    let fill = t.card_soft.lerp_to_gamma(t.danger, hot);
+    let edge = t.line.lerp_to_gamma(t.danger, hot);
+    if hot > 0.0 {
+        kit::paint::shadow(&p, rect, r, t.shadow[1]);
+    }
+    p.rect_filled(rect, r, fill);
+    p.rect_stroke(rect, r, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    let colour = if !enabled { t.muted } else { t.text_soft.lerp_to_gamma(Color32::WHITE, hot) };
+    let text = kit::text::line(&ctx, "UNINSTALL", 16.0, BOLD, colour, 1.2);
+    let icon = kit::icon::Icon { size: 17.0, ..kit::icon::TRASH_CAN };
     let whole = icon.size + 10.0 + text.size().x;
     let x = rect.center().x - whole / 2.0;
     kit::icon::paint(&p, &icon, pos2(x + icon.size / 2.0, rect.center().y), colour);
@@ -3799,18 +3832,10 @@ impl NexusPage {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let busy = local::busy_with(id);
-                        match local::playing(id) {
-                            Some(since) => {
-                                kit::chip(ui, &format!("Playing ({} min)", since.elapsed().as_secs() / 60), Chip::Active, false);
-                                ctx.request_repaint_after(Duration::from_secs(10));
-                            }
-                            None => {
-                                if ui.add(Button::new("Play").primary().icon(&kit::icon::PLAY).enabled(!busy)).clicked()
-                                    && let Err(e) = local::play(ctx, &self.client, &o.game)
-                                {
-                                    o.error = Some(e);
-                                }
-                            }
+                        // Play is the big button at the top of the page
+                        if let Some(since) = local::playing(id) {
+                            kit::chip(ui, &format!("Playing ({} min)", since.elapsed().as_secs() / 60), Chip::Active, false);
+                            ctx.request_repaint_after(Duration::from_secs(10));
                         }
                         // asks first, in the same box as the button under Play
                         if ui.add(Button::new("Uninstall").enabled(!busy && local::playing(id).is_none())).clicked() {
