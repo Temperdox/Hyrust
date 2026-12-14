@@ -257,6 +257,9 @@ pub struct SearchPage {
     raw_total: u64,
     /// Stream mode's changes as last seen (`stream::epochs`).
     stream_seen: (u64, u64),
+    /// The grid's scroll area: its own for each page, so scrolling one
+    /// page's files never moves another's.
+    grid_id: egui::Id,
     /// Thumbnails asked for and not yet answered.
     pending: HashSet<u32>,
     selected: HashSet<u32>,
@@ -333,6 +336,10 @@ impl SearchPage {
             hidden_out: 0,
             raw_total: 0,
             stream_seen: crate::stream::epochs(),
+            grid_id: {
+                static PAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                egui::Id::unique(("search-grid", PAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+            },
             pending: HashSet::new(),
             selected: HashSet::new(),
             hits: Vec::new(),
@@ -1788,7 +1795,7 @@ impl SearchPage {
             }
             let dragging = self.dragging;
             ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-            egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, cell, rows, |ui, range| {
+            egui::ScrollArea::vertical().id_salt(self.grid_id).auto_shrink(false).show_rows(ui, cell, rows, |ui, range| {
                 near_end = range.end + 2 >= rows;
                 if range.start == 0 {
                     ui.add_space(12.0 - GAP);
