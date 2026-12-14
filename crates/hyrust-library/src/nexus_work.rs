@@ -762,6 +762,18 @@ mod tests {
     }
 
     #[test]
+    fn storage_is_on_until_turned_off_and_stays_off() {
+        let (lib, dir) = lib();
+        assert!(!lib.nexus_settings().unwrap().storage_off);
+        lib.set_nexus_settings(NexusSettings { storage_off: true, ..Default::default() }).unwrap();
+        assert!(lib.nexus_settings().unwrap().storage_off);
+        // settings kept before the setting existed read as storage on
+        let old: NexusSettings = serde_json::from_str(r#"{"check_every_hours":0}"#).unwrap();
+        assert!(!old.storage_off);
+        drop(dir);
+    }
+
+    #[test]
     fn pictures_move_with_their_folder_and_folders_say_where_they_are() {
         let (lib, dir) = lib();
         let game = lib.add_game(&crate::types::GameBody { title: Some("Moss".into()), ..Default::default() }, None).unwrap();

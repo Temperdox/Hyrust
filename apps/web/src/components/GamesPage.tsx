@@ -808,6 +808,8 @@ function GameView({ id, active, onStatus, onBack }: { id: number; active: boolea
   const g = game.data;
   // where its files are, asked again whenever the game changes
   const place = useQuery({ queryKey: ["game-place", id, g?.folder, g?.updated_ms, g?.size_bytes], queryFn: () => client.gamePlace(id), enabled: !!g });
+  // whether game files are kept in storage; read as on if the settings cannot be read
+  const storageOff = useQuery({ queryKey: ["nexus-settings"], queryFn: () => client.nexusSettings(), retry: false }).data?.storage_off ?? false;
   const shown = useRef<Draft | null>(null);
   useEffect(() => {
     if (!g) return;
@@ -948,6 +950,8 @@ function GameView({ id, active, onStatus, onBack }: { id: number; active: boolea
                   Download game
                 </button>
               );
+            // storage off: games are installed from a folder or archive by the desktop app
+            if (storageOff) return <p className="muted small-note">Storage is off: install this game from the desktop app.</p>;
             if (place.data && !(place.data.assigned && place.data.exists))
               return (
                 <button className="primary" onClick={() => setUploadingFolder(true)} title="Upload the game's folder to storage">
@@ -1596,6 +1600,14 @@ function SettingsCard() {
   return (
     <div className="card games-fields">
       <h3>Server</h3>
+      <label className="row">
+        <input type="checkbox" checked={!d.storage_off} onChange={(e) => set("storage_off", !e.target.checked)} /> Keep game files in storage on the server
+      </label>
+      <p className="muted small-note">
+        {d.storage_off
+          ? "Off: for when there is no server or NAS to keep games on. The desktop app installs games straight onto the PC from a folder or archive you pick, and uninstalling deletes them there with no backup. Press Save to apply."
+          : "Games are kept in the game library on the server, installed on a PC from there, and backed up there when uninstalled. Turn this off if there is no server or NAS to keep them on."}
+      </p>
       <p className="muted small-note">
         Folders on the computer the Hyrust server runs on. Press Browse to choose one, or type its full path. Left empty, the default shown under it is used.
       </p>
@@ -1605,7 +1617,10 @@ function SettingsCard() {
           ["archives", "Archives", "Downloaded releases and backups of your copies.", d.archives_in_use],
           ["images", "Cover images", "Covers, banners and screenshots; changed, the pictures kept move there.", d.images_in_use],
         ] as const
-      ).map(([k, label, said, inUse]) => (
+      )
+        // with storage off, only the pictures' folder is still used
+        .filter(([k]) => !d.storage_off || k === "images")
+        .map(([k, label, said, inUse]) => (
         <div key={k}>
           <label className="games-label">
             {label}

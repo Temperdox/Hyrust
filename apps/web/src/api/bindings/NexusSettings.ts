@@ -10,6 +10,13 @@ export type NexusSettings = {
  */
 check_every_hours: number, 
 /**
+ * No game files are kept in storage on the server (someone with no
+ * server or NAS for them): games are installed straight onto a PC
+ * from a folder or archive there, and uninstalled with no backup.
+ * Off (storage used) unless chosen.
+ */
+storage_off: boolean, 
+/**
  * An itch.io API key (itch.io > settings > API keys), for the
  * uploads of games you own. Never sent back: `itch_key_saved` says
  * whether one is kept, and an empty one sent leaves it as it is.

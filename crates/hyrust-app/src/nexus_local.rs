@@ -112,6 +112,8 @@ enum Work {
     Copy { game: Game },
     Uninstall { game: Game },
     UploadToNas { game: Game, source: PathBuf, version: String, replace: bool },
+    InstallFrom { game: Game, source: PathBuf, version: String },
+    Remove { game: Game },
 }
 
 #[derive(Default)]
@@ -203,6 +205,19 @@ pub fn uninstall(ctx: &Context, client: &Client, game: &Game) {
     add(ctx, client, game, "uninstall", Work::Uninstall { game: game.clone() });
 }
 
+/// Install from a folder or archive on this PC, with no copy kept in
+/// storage (storage is off): a folder is copied into the games folder
+/// (or used where it is when it is in it already), an archive unpacked.
+pub fn install_from(ctx: &Context, client: &Client, game: &Game, source: PathBuf, version: String) {
+    add(ctx, client, game, "install", Work::InstallFrom { game: game.clone(), source, version });
+}
+
+/// Uninstall with storage off: the game's folder is deleted here, with no
+/// backup sent anywhere first.
+pub fn remove_here(ctx: &Context, client: &Client, game: &Game) {
+    add(ctx, client, game, "uninstall", Work::Remove { game: game.clone() });
+}
+
 /// Upload a local folder, or auto-unpack a `.zip` / `.7z` / `.rar` archive,
 /// directly into the game's NAS library folder in the background.
 pub fn upload_to_nas(ctx: &Context, client: &Client, game: &Game, source: PathBuf, version: String, replace: bool) {
@@ -264,6 +279,8 @@ fn worker() {
             Work::Copy { game } => run_copy(&client, &game, &mut p),
             Work::Uninstall { game } => run_uninstall(&client, &game, &mut p),
             Work::UploadToNas { game, source, version, replace } => run_upload_to_nas(&client, &game, &source, &version, replace, &mut p),
+            Work::InstallFrom { game, source, version } => run_install_from(&client, &game, &source, &version, &mut p),
+            Work::Remove { game } => run_remove(&client, &game, &mut p),
         };
         let mut i = lock();
         if let Some(j) = i.jobs.iter_mut().find(|j| j.id == id) {
@@ -854,6 +871,77 @@ impl<R: Read> Read for Counted<R> {
     }
 }
 
+/// Delete an installed game's folder, which [`deletable`] allowed, and the
+/// folders it was in that it leaves empty inside the games folder.
+fn delete_game_folder(folder: &Path, root: &Path) -> Result<(), String> {
+    fs::remove_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let mut up = folder.parent().map(Path::to_path_buf);
+    while let Some(dir) = up.filter(|d| deletable(d, root)) {
+        if fs::remove_dir(&dir).is_err() {
+            break;
+        }
+        up = dir.parent().map(Path::to_path_buf);
+    }
+    Ok(())
+}
+
+fn run_install_from(client: &Client, game: &Game, source: &Path, version: &str, p: &mut Progress) -> Result<String, String> {
+    let root = games_root()?;
+    let folder = if source.is_dir() && deletable(source, &root) {
+        // already in the games folder: used where it is
+        source.to_path_buf()
+    } else {
+        let dest = free_folder(&root, &folder_name(&game.title));
+        let done = if source.is_dir() {
+            let files = files_under(source);
+            if files.is_empty() {
+                return Err("that folder is empty".into());
+            }
+            p.step("copying", 0, files.iter().map(|f| f.2).sum());
+            fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+            files.iter().try_for_each(|(path, rel, _)| {
+                let rel = safe_rel(rel).ok_or_else(|| format!("a file name that cannot be copied: {rel}"))?;
+                let mut from = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                write_entry(&dest, &rel, &mut from, p)
+            })
+        } else {
+            unpack(source, &dest, p)
+        };
+        if let Err(e) = done {
+            // half an install is no install
+            if deletable(&dest, &root) {
+                let _ = fs::remove_dir_all(&dest);
+            }
+            return Err(e);
+        }
+        single_top(&dest)
+    };
+    let saves = find_saves(&folder);
+    let install = GameInstall { version: version.to_string(), folder: folder.to_string_lossy().into_owned(), pc: this_pc(), saves, at_ms: now_ms() };
+    client.set_game_install(game.id, &GameInstallBody { install: Some(install), set_your_version: !version.is_empty() }).map_err(|e| e.to_string())?;
+    Ok(format!("installed in {}", folder.display()))
+}
+
+fn run_remove(client: &Client, game: &Game, p: &mut Progress) -> Result<String, String> {
+    let root = games_root()?;
+    let install = installed_here(game).ok_or("it is not installed on this PC")?.clone();
+    let folder = PathBuf::from(&install.folder);
+    let mut left = None;
+    if folder.is_dir() {
+        if deletable(&folder, &root) {
+            p.step("deleting the game here", 0, 0);
+            delete_game_folder(&folder, &root)?;
+        } else {
+            left = Some(folder.display().to_string());
+        }
+    }
+    client.set_game_install(game.id, &GameInstallBody { install: None, set_your_version: false }).map_err(|e| e.to_string())?;
+    Ok(match left {
+        None => "removed from this PC; save folders outside the game's folder were kept".into(),
+        Some(f) => format!("marked uninstalled; {f} is outside the games folder, so it was left in place"),
+    })
+}
+
 fn run_uninstall(client: &Client, game: &Game, p: &mut Progress) -> Result<String, String> {
     let root = games_root()?;
     let install = installed_here(game).ok_or("it is not installed on this PC")?.clone();
@@ -908,15 +996,7 @@ fn run_uninstall(client: &Client, game: &Game, p: &mut Progress) -> Result<Strin
     p.step("deleting the game here", 0, 0);
     let mut left = Vec::new();
     if deletable(&folder, &root) {
-        fs::remove_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        // the folders it was in, now empty, inside the games folder
-        let mut up = folder.parent().map(Path::to_path_buf);
-        while let Some(dir) = up.filter(|d| deletable(d, &root)) {
-            if fs::remove_dir(&dir).is_err() {
-                break;
-            }
-            up = dir.parent().map(Path::to_path_buf);
-        }
+        delete_game_folder(&folder, &root)?;
     } else {
         left.push(folder.display().to_string());
     }

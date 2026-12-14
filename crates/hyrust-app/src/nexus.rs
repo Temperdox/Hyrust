@@ -325,6 +325,7 @@ struct SettingsDraft {
     images: String,
     ollama: String,
     model: String,
+    storage_off: bool,
 }
 
 fn settings_draft(s: &NexusSettings) -> SettingsDraft {
@@ -337,6 +338,7 @@ fn settings_draft(s: &NexusSettings) -> SettingsDraft {
         images: s.images.clone(),
         ollama: s.ollama.clone(),
         model: s.ollama_model.clone(),
+        storage_off: s.storage_off,
     }
 }
 
@@ -365,11 +367,19 @@ struct UploadDialog {
     picking: bool,
     version: String,
     replace: bool,
+    /// Install on this PC from what is picked, keeping nothing in storage
+    /// (storage is off), in place of uploading it.
+    here: bool,
 }
 
 impl UploadDialog {
     fn new(version: String) -> Self {
-        Self { path: None, info: None, inspecting: false, picking: false, version, replace: true }
+        Self { path: None, info: None, inspecting: false, picking: false, version, replace: true, here: false }
+    }
+
+    /// The same box, to install on this PC.
+    fn install_here(version: String) -> Self {
+        Self { here: true, ..Self::new(version) }
     }
 }
 
@@ -514,6 +524,7 @@ enum Where {
 enum CardAct {
     Uninstall,
     Upload,
+    InstallFrom,
     Edit,
     OpenLocal,
 }
@@ -603,6 +614,7 @@ pub struct NexusPage {
     settings: Option<NexusSettings>,
     settings_draft: SettingsDraft,
     settings_asked: bool,
+    sharing_asked: bool,
     /// Where games go on this PC, as typed.
     games_folder: String,
     /// What the last press said, and whether it went wrong.
@@ -655,6 +667,7 @@ impl NexusPage {
             settings: None,
             settings_draft: SettingsDraft::default(),
             settings_asked: false,
+            sharing_asked: false,
             games_folder: local::settings().games,
             said: None,
             local_seen: HashMap::new(),
@@ -767,6 +780,12 @@ impl NexusPage {
 
     pub fn on_downloads(&self) -> bool {
         self.downloads_view
+    }
+
+    /// Whether game files are kept in storage on the server (the setting
+    /// "Keep game files in storage"); taken as on until the settings are read.
+    fn storage_on(&self) -> bool {
+        self.settings.as_ref().is_none_or(|s| !s.storage_off)
     }
 
     /// Opens a game's page (from a notice or the downloads panel).
@@ -1251,6 +1270,11 @@ impl NexusPage {
     pub fn ui(&mut self, ui: &mut Ui, space: Rect) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
+        // the settings say whether storage is used, which every page needs
+        if !self.settings_asked {
+            self.settings_asked = true;
+            self.run(&ctx, |c| Msg::Settings(c.nexus_settings().map_err(|e| e.to_string())));
+        }
         let t = kit::tokens(&ctx);
         // a search runs a moment after typing stops
         if let Some(at) = self.typed_at {
@@ -1833,6 +1857,7 @@ impl NexusPage {
         // a folder the server says is gone cannot be downloaded
         let has_nas_folder = !o.game.folder.trim().is_empty() && o.place.as_ref().is_none_or(|p| p.exists);
         let can_install = best.is_some() || has_nas_folder;
+        let storage = self.storage_on();
         let (label, icon, enabled, share) = match (&job, local::playing(id)) {
             (_, Some(since)) => (format!("PLAYING \u{b7} {} MIN", since.elapsed().as_secs() / 60), &kit::icon::PLAY, false, None),
             (Some(j), _) => {
@@ -1843,6 +1868,7 @@ impl NexusPage {
             }
             (None, None) if here => ("PLAY".to_string(), &kit::icon::PLAY, true, None),
             (None, None) if can_install => ("DOWNLOAD GAME".to_string(), &kit::icon::DOWNLOAD, true, None),
+            (None, None) if !storage => ("INSTALL GAME".to_string(), &kit::icon::DOWNLOAD, true, None),
             (None, None) => ("UPLOAD TO STORAGE".to_string(), &kit::icon::UPLOAD, true, None),
         };
         let pressed = big_button(ui, t, &label, icon, enabled, share, false);
@@ -1850,6 +1876,7 @@ impl NexusPage {
             _ if here => "Launch game",
             _ if best.is_some() => "Download and unpack the latest archive from the server",
             _ if has_nas_folder => "Copy the game's folder from the game library to this PC",
+            _ if !storage => "Install the game on this PC from its folder, or a .zip, .7z or .rar archive",
             _ => "Upload the game's files to storage: a folder, or a .zip, .7z or .rar archive",
         });
         if pressed.clicked() {
@@ -1867,6 +1894,8 @@ impl NexusPage {
                     Ok(()) => local::copy_from_nas(ctx, &self.client, &o.game),
                     Err(e) => o.error = Some(e),
                 }
+            } else if !storage {
+                o.uploading = Some(UploadDialog::install_here(o.game.version.clone()));
             } else {
                 o.uploading = Some(UploadDialog::new(o.game.version.clone()));
             }
@@ -2266,16 +2295,24 @@ impl NexusPage {
         let mut pick_archive = false;
         let mut dropped_path: Option<std::path::PathBuf> = None;
 
-        let (_, dismissed) = kit::dialog(ctx, Id::unique("nexus-upload-nas"), 540.0, "Add game files", |ui| {
+        let here = u.here;
+        let games = local::settings().games;
+        let (_, dismissed) = kit::dialog(ctx, Id::unique("nexus-upload-nas"), 540.0, if here { "Install game" } else { "Add game files" }, |ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
-            let into = if !existing_folder.is_empty() {
+            let into = if here {
+                if games.is_empty() { "the games folder (set it in Nexus settings first)".to_string() } else { format!("a new folder in {games}") }
+            } else if !existing_folder.is_empty() {
                 existing_folder.clone()
             } else if !library.is_empty() {
                 format!("a new folder in {library}")
             } else {
                 "the game library".to_string()
             };
-            kit::paragraph(ui, &format!("Drop a game folder or a .zip, .7z or .rar archive below. Archives are unpacked into {into}."));
+            if here {
+                kit::paragraph(ui, &format!("Drop the game's folder or a .zip, .7z or .rar archive below. It is copied or unpacked into {into}; a folder already in the games folder is used where it is."));
+            } else {
+                kit::paragraph(ui, &format!("Drop a game folder or a .zip, .7z or .rar archive below. Archives are unpacked into {into}."));
+            }
 
             // Interactive drag-and-drop zone: click to open Windows Explorer folder picker.
             let drop_w = ui.available_width();
@@ -2322,7 +2359,7 @@ impl NexusPage {
                         t.accent,
                     ),
                     Some(Ok(local::UploadSourceInfo::Archive { label, bytes })) => (
-                        format!("{label} \u{b7} {} \u{b7} Unpacked on upload", size(*bytes)),
+                        format!("{label} \u{b7} {} \u{b7} Unpacked on {}", size(*bytes), if here { "install" } else { "upload" }),
                         t.accent,
                     ),
                     Some(Err(e)) => (e.clone(), t.danger),
@@ -2367,7 +2404,7 @@ impl NexusPage {
                 kit::labelled_field(ui, "Version (optional)", Field::new(&mut u.version).hint("e.g. v1.2").width(180.0));
             });
 
-            if !existing_folder.is_empty() {
+            if !here && !existing_folder.is_empty() {
                 kit::checkbox(ui, &mut u.replace, "Replace the files already there");
                 note(ui, &format!("Into {existing_folder}"), t);
             }
@@ -2375,7 +2412,8 @@ impl NexusPage {
             let ready = u.path.is_some() && matches!(u.info, Some(Ok(_))) && !u.inspecting && !local::busy_with(id);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if ui.add(Button::new("Upload").primary().icon(&kit::icon::UPLOAD).enabled(ready)).clicked() {
+                let go = if here { Button::new("Install").primary().icon(&kit::icon::DOWNLOAD) } else { Button::new("Upload").primary().icon(&kit::icon::UPLOAD) };
+                if ui.add(go.enabled(ready)).clicked() {
                     start_upload = true;
                 }
                 if ui.add(Button::new("Cancel")).clicked() {
@@ -2396,6 +2434,13 @@ impl NexusPage {
         } else if pick_archive {
             u.picking = true;
             self.pick_upload(ctx, id, false);
+        }
+        if start_upload && here && let Some(path) = u.path.clone() {
+            match install_check() {
+                Ok(()) => local::install_from(ctx, &self.client, &o.game, path, u.version.trim().to_string()),
+                Err(e) => o.error = Some(e),
+            }
+            return;
         }
         if start_upload && let Some(path) = u.path.clone() {
             local::upload_to_nas(ctx, &self.client, &o.game, path, u.version.trim().to_string(), u.replace);
@@ -2540,8 +2585,13 @@ impl NexusPage {
             Some(a) => local::install(ctx, &self.client, &game, &a),
             None if !game.folder.trim().is_empty() => local::copy_from_nas(ctx, &self.client, &game),
             None => {
+                let storage = self.storage_on();
                 let mut o = open_of(game);
-                o.error = Some("No game files yet. Click Upload to storage to add a folder or archive.".into());
+                if storage {
+                    o.error = Some("No game files yet. Click Upload to storage to add a folder or archive.".into());
+                } else {
+                    o.uploading = Some(UploadDialog::install_here(o.game.version.clone()));
+                }
                 self.open = Some(o);
             }
         }
@@ -2732,17 +2782,24 @@ impl NexusPage {
     fn uninstall_dialog(&mut self, ctx: &Context) {
         let Some(game) = self.uninstall_ask.take() else { return };
         let head = format!("Uninstall \u{201c}{}\u{201d}?", game.title);
+        let storage = self.storage_on();
         let ((yes, no), dismissed) = kit::dialog(ctx, Id::unique("nexus-uninstall"), 440.0, &head, |ui| {
-            kit::paragraph(ui, "The game's folder and its saves are zipped, uploaded to storage and checked there, then removed from this PC. Install it again any time to carry on.");
+            if storage {
+                kit::paragraph(ui, "The game's folder and its saves are zipped, uploaded to storage and checked there, then removed from this PC. Install it again any time to carry on.");
+            } else {
+                kit::paragraph(ui, "The game's folder is deleted from this PC. Storage is off, so nothing is backed up first: saves inside the game's folder go with it. Save folders elsewhere (Ren'Py's, Unity's) are kept.");
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let yes = ui.add(Button::new("Back up & uninstall").danger()).clicked();
+                let yes = ui.add(Button::new(if storage { "Back up & uninstall" } else { "Uninstall" }).danger()).clicked();
                 (yes, ui.add(Button::new("Cancel")).clicked())
             })
             .inner
         });
-        if yes {
+        if yes && storage {
             local::uninstall(ctx, &self.client, &game);
+        } else if yes {
+            local::remove_here(ctx, &self.client, &game);
         } else if !(no || dismissed) {
             self.uninstall_ask = Some(game);
         }
@@ -2763,6 +2820,7 @@ impl NexusPage {
             Install,
             Uninstall,
             Upload,
+            InstallFrom,
             Edit,
             Refetch,
             Local,
@@ -2774,7 +2832,11 @@ impl NexusPage {
         } else if stored {
             lines.push((Line::Install, MenuItem::new("Install game").icon(&kit::icon::DOWNLOAD).enabled(!busy)));
         }
-        lines.push((Line::Upload, MenuItem::new(if stored { "Add files to storage\u{2026}" } else { "Add to storage\u{2026}" }).icon(&kit::icon::UPLOAD).enabled(!busy)));
+        if self.storage_on() {
+            lines.push((Line::Upload, MenuItem::new(if stored { "Add files to storage\u{2026}" } else { "Add to storage\u{2026}" }).icon(&kit::icon::UPLOAD).enabled(!busy)));
+        } else if !here && !stored {
+            lines.push((Line::InstallFrom, MenuItem::new("Install from a folder or archive\u{2026}").icon(&kit::icon::DOWNLOAD).enabled(!busy)));
+        }
         let mut more: Vec<(Line, MenuItem)> = vec![
             (Line::Edit, MenuItem::new("Edit game").icon(&kit::icon::EDIT)),
             (Line::Refetch, MenuItem::new("Refresh metadata").icon(&kit::icon::REFRESH)),
@@ -2811,6 +2873,7 @@ impl NexusPage {
                 let act = match line {
                     Line::Uninstall => CardAct::Uninstall,
                     Line::Upload => CardAct::Upload,
+                    Line::InstallFrom => CardAct::InstallFrom,
                     Line::Edit => CardAct::Edit,
                     _ => CardAct::OpenLocal,
                 };
@@ -2831,12 +2894,12 @@ impl NexusPage {
                 }
                 None => self.error = Some(format!("{} is not installed on this PC.", game.title)),
             },
-            CardAct::Upload | CardAct::Edit => {
+            CardAct::Upload | CardAct::InstallFrom | CardAct::Edit => {
                 let mut o = open_of(game);
-                if act == CardAct::Upload {
-                    o.uploading = Some(UploadDialog::new(o.game.version.clone()));
-                } else {
-                    o.editing = true;
+                match act {
+                    CardAct::Upload => o.uploading = Some(UploadDialog::new(o.game.version.clone())),
+                    CardAct::InstallFrom => o.uploading = Some(UploadDialog::install_here(o.game.version.clone())),
+                    _ => o.editing = true,
                 }
                 (self.downloads_view, self.settings_view) = (false, false);
                 self.open = Some(o);
@@ -3574,6 +3637,7 @@ impl NexusPage {
     // ------------------------------------------------------------ game page: updates
 
     fn updates_card(&mut self, ui: &mut Ui, ctx: &Context, t: &Tokens, o: &mut Open, width: f32) {
+        let storage = self.storage_on();
         let id = o.game.id;
         let running: Vec<NexusTask> = self.tasks.iter().filter(|k| k.games.contains(&id) && matches!(k.state, NexusTaskState::Queued | NexusTaskState::Running | NexusTaskState::Waiting)).cloned().collect();
         kit::card(ui, 16.0, |ui| {
@@ -3647,6 +3711,10 @@ impl NexusPage {
                 kit::say(ui, "Game files", 13.0, SEMIBOLD, t.text);
             });
             match o.place.clone() {
+                _ if !storage && !o.game.folder.trim().is_empty() && o.place.as_ref().is_some_and(|p| p.exists) => {
+                    note(ui, "Storage is off; this game still has a folder in the game library.", t)
+                }
+                _ if !storage => note(ui, "Storage is off: games install on this PC from a folder or archive you pick, and nothing is kept on the server.", t),
                 None => note(ui, "Looking for the game's files\u{2026}", t),
                 Some(p) if p.exists => {
                     let sized = if o.game.size_bytes > 0 { format!(" ({})", size(o.game.size_bytes)) } else { String::new() };
@@ -3656,7 +3724,7 @@ impl NexusPage {
                 Some(p) if o.game.archives.is_empty() => note(ui, &format!("No game files in {} yet.", p.library), t),
                 Some(_) => {}
             }
-            if let Some(p) = o.place.clone().filter(|p| p.assigned) {
+            if let Some(p) = o.place.clone().filter(|p| p.assigned && storage) {
                 let busy = local::busy_with(id);
                 if ui
                     .add(Button::new(&format!("Re-upload to {}", p.path)).small().icon(&kit::icon::UPLOAD).enabled(!busy))
@@ -3744,21 +3812,11 @@ impl NexusPage {
                                 }
                             }
                         }
-                        if o.confirm.as_deref() == Some("uninstall") {
-                            if ui.add(Button::new("Backup & Uninstall").danger()).clicked() {
-                                local::uninstall(ctx, &self.client, &o.game);
-                                o.confirm = None;
-                            }
-                            if ui.add(Button::new("Cancel").small()).clicked() {
-                                o.confirm = None;
-                            }
-                        } else if ui.add(Button::new("Uninstall").enabled(!busy && local::playing(id).is_none())).on_hover_text("Backs up the game's files and saves to the server before removing them here").clicked() {
-                            o.confirm = Some("uninstall".into());
+                        // asks first, in the same box as the button under Play
+                        if ui.add(Button::new("Uninstall").enabled(!busy && local::playing(id).is_none())).clicked() {
+                            self.uninstall_ask = Some(o.game.clone());
                         }
                     });
-                    if o.confirm.as_deref() == Some("uninstall") {
-                        note(ui, "Zips the game folder and saves, uploads and checks the backup on the server, then removes the copy on this PC.", t);
-                    }
                 }
                 None => {
                     if let Some(other) = &o.game.install {
@@ -3782,9 +3840,8 @@ impl NexusPage {
 
     fn settings_page(&mut self, ui: &mut Ui, t: &Tokens) {
         let ctx = ui.ctx().clone();
-        if !self.settings_asked {
-            self.settings_asked = true;
-            self.run(&ctx, |c| Msg::Settings(c.nexus_settings().map_err(|e| e.to_string())));
+        if !self.sharing_asked {
+            self.sharing_asked = true;
             self.run(&ctx, |c| Msg::Sharing(c.nexus_sharing().map_err(|e| e.to_string()), false));
         }
         ui.add_space(10.0);
@@ -4053,13 +4110,27 @@ impl NexusPage {
         kit::card(ui, 16.0, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             kit::say(ui, "Server", 14.0, BOLD, t.text);
+            let mut keep = !d.storage_off;
+            kit::checkbox(ui, &mut keep, "Keep game files in storage on the server");
+            d.storage_off = !keep;
+            if d.storage_off {
+                note(ui, "Off: for when there is no server or NAS to keep games on. Games are installed straight onto this PC from a folder or archive you pick, and uninstalling deletes them here with no backup. Press Save to apply.", t);
+            } else {
+                note(ui, "Games are kept in the game library on the server, installed on a PC from there, and backed up there when uninstalled. Turn this off if there is no server or NAS to keep them on.", t);
+            }
+            ui.separator();
             note(ui, "Folders on the computer the Hyrust server runs on. Press Browse to choose one, or type its full path. Left empty, the default shown under it is used.", t);
+            let storage_off = d.storage_off;
             let rows: [(Where, &str, &mut String, &str, String); 3] = [
                 (Where::Library, "Game library", &mut d.library, &kept.library_in_use, format!("The games' files, one folder each. In use: {}", kept.library_in_use)),
                 (Where::Archives, "Archives", &mut d.archives, &kept.archives_in_use, format!("Downloaded releases and backups of your copies. In use: {}", kept.archives_in_use)),
                 (Where::Images, "Cover images", &mut d.images, &kept.images_in_use, format!("Covers, banners and screenshots; changed, the pictures kept move there. In use: {}", kept.images_in_use)),
             ];
             for (which, label, value, in_use, said) in rows {
+                // with storage off, only the pictures' folder is still used
+                if storage_off && which != Where::Images {
+                    continue;
+                }
                 if path_row(ui, label, value, in_use, w - 110.0, |_| {}) {
                     let start = if value.trim().is_empty() { in_use.to_string() } else { value.trim().to_string() };
                     browse = Some((which, start));
@@ -4096,6 +4167,7 @@ impl NexusPage {
                 images: d.images.trim().to_string(),
                 ollama: d.ollama.trim().to_string(),
                 ollama_model: d.model.trim().to_string(),
+                storage_off: d.storage_off,
                 ..Default::default()
             };
             self.run(ctx, move |c| Msg::Settings(c.set_nexus_settings(&body).map_err(|e| e.to_string())));
