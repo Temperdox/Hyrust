@@ -116,6 +116,13 @@ fn trusted(server: &str) -> Option<String> {
     TRUSTED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(o, _)| *o == at).map(|(_, f)| f.clone())
 }
 
+/// A path segment with everything but unreserved characters escaped.
+fn segment(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
 impl Client {
     /// `server` is the daemon's root, e.g. `http://127.0.0.1:8787`. For a
     /// daemon with a self-signed certificate: one [`trust`]ed for this
@@ -262,6 +269,211 @@ impl Client {
     fn post_empty<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let res = self.auth(self.http.post(self.url(path))).send()?;
         Ok(Self::check(res)?.json()?)
+    }
+
+    // Nexus, the game library
+
+    pub fn games(&self, search: &hyrust_api_types::GameSearch) -> Result<hyrust_api_types::GameList> {
+        self.post_json("/nexus/search", search)
+    }
+
+    pub fn game(&self, id: u64) -> Result<hyrust_api_types::Game> {
+        self.get_json(&format!("/nexus/games/{id}"), &[])
+    }
+
+    /// Where a game's files are in the game library, and whether they are there.
+    pub fn game_place(&self, id: u64) -> Result<hyrust_api_types::GameFolder> {
+        self.get_json(&format!("/nexus/games/{id}/place"), &[])
+    }
+
+    pub fn add_game(&self, body: &hyrust_api_types::GameBody) -> Result<hyrust_api_types::Game> {
+        self.post_json("/nexus/games", body)
+    }
+
+    pub fn edit_game(&self, id: u64, body: &hyrust_api_types::GameBody, client: Option<&str>) -> Result<hyrust_api_types::Game> {
+        let res = self.auth(self.http.patch(self.url(&format!("/nexus/games/{id}{}", client_query(client)))).json(body)).send()?;
+        Ok(Self::check(res)?.json()?)
+    }
+
+    pub fn delete_game(&self, id: u64) -> Result<DeletedResponse> {
+        self.delete_json(&format!("/nexus/games/{id}"))
+    }
+
+    /// A new cover for a game, from a picture's bytes.
+    pub fn set_game_cover(&self, id: u64, bytes: Vec<u8>) -> Result<hyrust_api_types::Game> {
+        let res = self.auth(self.http.put(self.url(&format!("/nexus/games/{id}/cover"))).body(bytes)).send()?;
+        Ok(Self::check(res)?.json()?)
+    }
+
+    /// A new banner (the wide picture across the top of its page) for a
+    /// game, from a picture's bytes.
+    pub fn set_game_banner(&self, id: u64, bytes: Vec<u8>) -> Result<hyrust_api_types::Game> {
+        let res = self.auth(self.http.put(self.url(&format!("/nexus/games/{id}/banner"))).body(bytes)).send()?;
+        Ok(Self::check(res)?.json()?)
+    }
+
+    /// A game added from its page's address, and its page read.
+    pub fn add_game_from_url(&self, url: &str) -> Result<hyrust_api_types::GameFromUrl> {
+        self.post_json("/nexus/games/from-url", &hyrust_api_types::GameFromUrlBody { url: url.to_string() })
+    }
+
+    /// Every picture kept for a game, newest first, by name.
+    pub fn game_pictures(&self, id: u64) -> Result<Vec<String>> {
+        self.get_json(&format!("/nexus/games/{id}/pictures"), &[])
+    }
+
+    /// A game's cover or banner set from a kept picture or a web address.
+    pub fn set_game_picture_from(&self, id: u64, body: &hyrust_api_types::GamePictureBody) -> Result<hyrust_api_types::Game> {
+        self.post_json(&format!("/nexus/games/{id}/picture"), body)
+    }
+
+    /// A picture added to a game's gallery.
+    pub fn add_game_screenshot(&self, id: u64, bytes: Vec<u8>) -> Result<hyrust_api_types::Game> {
+        let res = self.auth(self.http.put(self.url(&format!("/nexus/games/{id}/screenshots"))).body(bytes)).send()?;
+        Ok(Self::check(res)?.json()?)
+    }
+
+    /// A picture taken out of a game's gallery.
+    pub fn remove_game_screenshot(&self, id: u64, name: &str) -> Result<hyrust_api_types::Game> {
+        let res = self.auth(self.http.delete(self.url(&format!("/nexus/games/{id}/screenshots/{}", segment(name))))).send()?;
+        Ok(Self::check(res)?.json()?)
+    }
+
+    /// Tags on games, most used first, narrowed to those like `like`.
+    pub fn game_tags(&self, like: &str, limit: usize) -> Result<Vec<hyrust_api_types::GameTag>> {
+        self.get_json("/nexus/tags", &[("like", like.to_string()), ("limit", limit.to_string())])
+    }
+
+    /// A cover or screenshot Nexus keeps, by its name.
+    pub fn game_image(&self, name: &str) -> Result<Vec<u8>> {
+        self.get_bytes(&format!("/nexus/images/{name}"))
+    }
+
+    /// Who, on the booru, sees the game library and which marks.
+    pub fn nexus_sharing(&self) -> Result<hyrust_api_types::NexusSharing> {
+        self.get_json("/nexus/sharing", &[])
+    }
+
+    pub fn set_nexus_sharing(&self, body: &hyrust_api_types::NexusSharing) -> Result<hyrust_api_types::NexusSharing> {
+        self.put_json("/nexus/sharing", body)
+    }
+
+    /// Approved accounts whose name has `like` in it, to name in the
+    /// sharing lists.
+    pub fn nexus_people(&self, like: &str) -> Result<Vec<hyrust_api_types::Person>> {
+        self.get_json("/nexus/people", &[("like", like.to_string())])
+    }
+
+    /// Which of these source pages a game here has already.
+    pub fn games_having(&self, urls: &[String]) -> Result<Vec<String>> {
+        self.post_json("/nexus/games/have", &urls)
+    }
+
+    /// Keep a game from someone else's library in this one.
+    pub fn take_game(&self, game: &hyrust_api_types::SharedGame) -> Result<hyrust_api_types::TakenGame> {
+        self.post_json("/nexus/games/take", game)
+    }
+
+    pub fn import_gamevault(&self, body: &hyrust_api_types::GameVaultImportBody) -> Result<hyrust_api_types::GameVaultImport> {
+        self.post_json("/nexus/import/gamevault", body)
+    }
+
+    pub fn nexus_settings(&self) -> Result<hyrust_api_types::NexusSettings> {
+        self.get_json("/nexus/settings", &[])
+    }
+
+    pub fn set_nexus_settings(&self, body: &hyrust_api_types::NexusSettings) -> Result<hyrust_api_types::NexusSettings> {
+        self.put_json("/nexus/settings", body)
+    }
+
+    /// Read these games' sites for new releases (every game with a site
+    /// when empty).
+    pub fn nexus_check(&self, games: Vec<u64>) -> Result<hyrust_api_types::NexusTask> {
+        self.post_json("/nexus/check", &hyrust_api_types::NexusCheckBody { games, refetch: false })
+    }
+
+    /// Re-read these games' source pages and refresh metadata, cover, banner,
+    /// and screenshots.
+    pub fn nexus_refetch(&self, games: Vec<u64>) -> Result<hyrust_api_types::NexusTask> {
+        self.post_json("/nexus/check", &hyrust_api_types::NexusCheckBody { games, refetch: true })
+    }
+
+    pub fn nexus_tasks(&self) -> Result<hyrust_api_types::NexusTasks> {
+        self.get_json("/nexus/tasks", &[])
+    }
+
+    /// `pause`, `resume`, `cancel` or `first`.
+    pub fn nexus_task(&self, id: u64, what: &str) -> Result<Option<hyrust_api_types::NexusTask>> {
+        self.post_empty(&format!("/nexus/tasks/{id}/{}", segment(what)))
+    }
+
+    pub fn remove_nexus_task(&self, id: u64) -> Result<DeletedResponse> {
+        self.delete_json(&format!("/nexus/tasks/{id}"))
+    }
+
+    /// Fetch one of a release's links to the NAS.
+    pub fn nexus_download(&self, game: u64, version: &str, url: &str) -> Result<hyrust_api_types::NexusTask> {
+        self.post_json(&format!("/nexus/games/{game}/download"), &hyrust_api_types::NexusDownloadBody { version: version.to_string(), url: url.to_string() })
+    }
+
+    /// One of a game's archives, from `start` on, as it comes.
+    pub fn game_archive_from(&self, game: u64, name: &str, start: u64) -> Result<Box<dyn std::io::Read + Send>> {
+        self.long().bytes_from(&format!("/nexus/games/{game}/archives/{}", segment(name)), start)
+    }
+
+    /// Give the server a file as one of the game's archives: `kind` is
+    /// `release` or `your-copy`. Streamed from `body` (`len` bytes).
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_game_archive(&self, game: u64, name: &str, version: &str, kind: &str, from: &str, body: impl std::io::Read + Send + 'static, len: u64) -> Result<hyrust_api_types::Game> {
+        let req = self
+            .http
+            .put(self.url(&format!("/nexus/games/{game}/archives")))
+            .query(&[("name", name), ("version", version), ("kind", kind), ("from", from)])
+            .body(reqwest::blocking::Body::sized(body, len));
+        let res = self.long().auth(req).send()?;
+        Ok(Self::check(res)?.json()?)
+    }
+
+    pub fn delete_game_archive(&self, game: u64, name: &str) -> Result<hyrust_api_types::Game> {
+        self.delete_json(&format!("/nexus/games/{game}/archives/{}", segment(name)))
+    }
+
+    /// Where the game is installed on this PC (`None`: uninstalled).
+    pub fn set_game_install(&self, game: u64, body: &hyrust_api_types::GameInstallBody) -> Result<hyrust_api_types::Game> {
+        self.put_json(&format!("/nexus/games/{game}/install"), body)
+    }
+
+    pub fn game_played(&self, game: u64, seconds: u64) -> Result<hyrust_api_types::Game> {
+        self.post_json(&format!("/nexus/games/{game}/played"), &hyrust_api_types::GamePlayedBody { seconds })
+    }
+
+    /// The game's folder in the game library on the server, file by file.
+    pub fn game_folder(&self, game: u64) -> Result<Vec<hyrust_api_types::GameFolderFile>> {
+        self.get_json(&format!("/nexus/games/{game}/folder"), &[])
+    }
+
+    /// One file of that folder (its path as the list gave it), from `start` on.
+    pub fn game_folder_file_from(&self, game: u64, path: &str, start: u64) -> Result<Box<dyn std::io::Read + Send>> {
+        let rel: Vec<String> = path.split('/').map(segment).collect();
+        self.long().bytes_from(&format!("/nexus/games/{game}/folder/{}", rel.join("/")), start)
+    }
+
+    /// Upload a framed multi-file bundle (`HYRF01\0\0`) directly into the game's NAS library folder.
+    pub fn put_game_folder(&self, game: u64, version: &str, replace: bool, body: impl std::io::Read + Send + 'static, len: u64) -> Result<hyrust_api_types::Game> {
+        let rep = if replace { "true" } else { "false" };
+        let req = self
+            .http
+            .put(self.url(&format!("/nexus/games/{game}/folder")))
+            .query(&[("version", version), ("replace", rep)])
+            .body(reqwest::blocking::Body::sized(body, len));
+        let res = self.long().auth(req).send()?;
+        Ok(Self::check(res)?.json()?)
+    }
+
+    /// The same client for a transfer of many gigabytes: a day before it is
+    /// given up, not the usual ten minutes.
+    fn long(&self) -> Self {
+        self.within(Duration::from_secs(24 * 3600))
     }
 
     // Pages

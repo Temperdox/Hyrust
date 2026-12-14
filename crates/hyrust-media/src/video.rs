@@ -148,6 +148,15 @@ impl VideoTools {
         Ok(image::load_from_memory(&png)?)
     }
 
+    /// A still picture ffmpeg can read and this crate cannot (AVIF), as a
+    /// JPEG at quality 90.
+    pub fn still_as_jpeg(&self, path: &Path) -> Result<Vec<u8>> {
+        let picture = self.frame(path, 0)?;
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&image::DynamicImage::ImageRgb8(picture.to_rgb8()))?;
+        Ok(out)
+    }
+
     /// The thumbnail frame of a video, with what the probe learned.
     pub fn thumbnail_frame(&self, path: &Path) -> Result<(image::DynamicImage, ProbeInfo)> {
         let info = self.probe(path).unwrap_or_default();

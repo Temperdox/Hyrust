@@ -22,15 +22,6 @@ use crate::suggest::{Sep, Suggest};
 use crate::search::commas;
 use crate::stats::{Date, date};
 
-/// What a key may see: a key has no role (it is a bot, never staff);
-/// this says whose content rules apply to it.
-const SEES: [(SeesLevel, &str, &str); 4] = [
-    (SeesLevel::Users, "what users see", "the content rules for users apply: a public viewer, a friend's script"),
-    (SeesLevel::Guests, "what guests see", "the rules for guests apply too: the least"),
-    (SeesLevel::Staff, "what staff see", "the rules for users do not apply"),
-    (SeesLevel::Everything, "everything", "only a rule naming the key applies: a tagger, a curator"),
-];
-
 /// The permissions as the pages word them.
 pub fn permission_labels() -> Vec<(Permission, &'static str, &'static str)> {
     PERMISSIONS.iter().map(|p| (p.id, p.label, p.detail)).collect()
@@ -52,47 +43,54 @@ struct Perm {
 const PERMISSIONS: [Perm; 14] = [
     Perm {
         id: Permission::SearchForAndFetchFiles,
-        label: "search and view files",
-        detail: "Search, read tags and details, look at thumbnails and files.",
+        label: "Can view files",
+        detail: "Search the library and open files, thumbnails and tags.",
         mcp: "search_files, get_file, get_thumbnail, get_file_image, tag_summary, autocomplete_tags, library_stats, list_services",
     },
-    Perm { id: Permission::EditFileTags, label: "edit tags", detail: "Add and remove tags on any tag service.", mcp: "add_tags, remove_tags, tagging_rules" },
+    Perm { id: Permission::EditFileTags, label: "Can edit tags", detail: "Add and remove tags.", mcp: "add_tags, remove_tags, tagging_rules" },
     Perm {
         id: Permission::ImportAndDeleteFiles,
-        label: "import and delete files",
-        detail: "Archive, inbox, trash, restore and permanently delete files; queue downloads and gallery searches; read jobs and subscriptions.",
+        label: "Can import and delete files",
+        detail: "Download and import files, run downloads, and archive, trash or delete files for good.",
         mcp: "archive_files, inbox_files, trash_files, restore_files, purge_files, discard_files, download_urls, gallery_search, list_downloaders, list_jobs, job_items, list_subscriptions",
     },
-    Perm { id: Permission::ImportAndEditUrls, label: "edit urls", detail: "Attach and remove known urls (Hydrus API compatibility).", mcp: "" },
-    Perm { id: Permission::EditFileNotes, label: "edit notes", detail: "Add and remove notes.", mcp: "" },
-    Perm { id: Permission::EditFileRatings, label: "edit ratings", detail: "Set ratings.", mcp: "" },
-    Perm { id: Permission::EditFileRelationships, label: "edit relationships", detail: "Duplicates and alternates.", mcp: "" },
-    Perm { id: Permission::EditFileTimes, label: "edit times", detail: "Change import and modified times.", mcp: "" },
-    Perm { id: Permission::ManagePages, label: "manage pages", detail: "Hydrus API page control.", mcp: "" },
-    Perm {
-        id: Permission::ManageCookiesAndHeaders,
-        label: "cookies, headers and network",
-        detail: "Network routes, FlareSolverr, per-domain login cookies and headers: the settings page and the companion extension.",
-        mcp: "",
-    },
-    Perm { id: Permission::ManageDatabase, label: "manage database", detail: "Maintenance such as rebuilding the index. Powerful; agents rarely need it.", mcp: "" },
-    Perm { id: Permission::ManagePopups, label: "manage popups", detail: "Hydrus API compatibility.", mcp: "" },
-    Perm { id: Permission::CommitPending, label: "commit pending", detail: "Hydrus API compatibility.", mcp: "" },
-    Perm { id: Permission::SeeLocalFilePaths, label: "see file paths", detail: "Reveal where files live on disk.", mcp: "" },
-];
-
-/// A named set of permissions; `None` is every one of them.
-const PRESETS: [(&str, &str, Option<&[Permission]>); 4] = [
-    ("viewer", "read only: can look but not change anything", Some(&[Permission::SearchForAndFetchFiles])),
-    ("tagger", "reads files and fixes tags, cannot delete", Some(&[Permission::SearchForAndFetchFiles, Permission::EditFileTags])),
-    ("curator", "reads tags and trashes what slipped past, cannot change tags", Some(&[Permission::SearchForAndFetchFiles, Permission::ImportAndDeleteFiles])),
-    ("everything", "all permissions, like the web UI itself", None),
+    Perm { id: Permission::ImportAndEditUrls, label: "Can edit file addresses", detail: "Add and remove the web addresses files came from.", mcp: "" },
+    Perm { id: Permission::EditFileNotes, label: "Can edit notes", detail: "Add and remove notes on files.", mcp: "" },
+    Perm { id: Permission::EditFileRatings, label: "Can rate files", detail: "Set and change ratings.", mcp: "" },
+    Perm { id: Permission::EditFileRelationships, label: "Can mark duplicates", detail: "Mark files as duplicates or alternates of each other.", mcp: "" },
+    Perm { id: Permission::EditFileTimes, label: "Can change file dates", detail: "Change when a file was imported or modified.", mcp: "" },
+    Perm { id: Permission::ManagePages, label: "Can manage tabs", detail: "Open, close and change the library's tabs.", mcp: "" },
+    Perm { id: Permission::ManageCookiesAndHeaders, label: "Can change network settings", detail: "Routes, site logins and cookies.", mcp: "" },
+    Perm { id: Permission::ManageDatabase, label: "Can run maintenance", detail: "Rebuild the search index and other repairs.", mcp: "" },
+    Perm { id: Permission::ManagePopups, label: "Can manage popups", detail: "Only used by Hydrus programs.", mcp: "" },
+    Perm { id: Permission::CommitPending, label: "Can commit pending tags", detail: "Only used by Hydrus programs.", mcp: "" },
+    Perm { id: Permission::SeeLocalFilePaths, label: "Can see where files are stored", detail: "Show each file's location on the server's disk.", mcp: "" },
 ];
 
 const SCOPES: [&str; 4] = ["users and guests (everyone but staff)", "everyone except admins and the owner", "guests (browsing the booru signed out)", "specific keys"];
 
-fn preset(at: usize) -> Vec<Permission> {
-    PRESETS[at].2.map_or_else(|| PERMISSIONS.iter().map(|p| p.id).collect(), <[Permission]>::to_vec)
+/// The field under "Can view files": a search the key's files must
+/// match. Kept as the key's hidden list with each term's sign turned
+/// over: "source:e621" hides every file without it, "-rating:explicit"
+/// every file with it. Old keys' hidden tags read back as exclusions.
+pub fn hide_of(text: &str) -> Vec<String> {
+    tags_of(text).into_iter().map(|t| t.strip_prefix('-').map_or_else(|| format!("-{t}"), str::to_string)).collect()
+}
+
+/// [`hide_of`] turned back into the field's text.
+pub fn view_of(hide: &[String]) -> String {
+    let terms: Vec<String> = hide.iter().map(|t| t.strip_prefix('-').map_or_else(|| format!("-{t}"), str::to_string)).collect();
+    words_of(&terms)
+}
+
+/// What a key is shown, as a chip in its card.
+fn sees_chip(level: SeesLevel) -> Option<&'static str> {
+    match level {
+        SeesLevel::Everything => None,
+        SeesLevel::Staff => Some("Also follows the content rules for staff"),
+        SeesLevel::Users => Some("Also follows the content rules for signed-in users"),
+        SeesLevel::Guests => Some("Also follows the content rules for guests"),
+    }
 }
 
 /// The words of a field as tags (spaces back for underscores), each once.
@@ -169,12 +167,9 @@ pub struct KeysPage {
     rx: mpsc::Receiver<Msg>,
     keys: Option<Vec<AccessKeyInfo>>,
     name: String,
-    /// What the new key may see: which of `SEES`, and tags of its own to
-    /// hide, as typed.
-    sees: usize,
-    hide: String,
-    /// The key whose hidden tags are being edited, and the text.
-    hiding: Option<(String, String)>,
+    /// Which files the new key may view: a search, as typed; empty for
+    /// every file.
+    view: String,
     perms: Vec<Permission>,
     /// The key just made and who it is for: shown until it is put away.
     created: Option<(String, String)>,
@@ -183,8 +178,10 @@ pub struct KeysPage {
     confirm_revoke: Option<String>,
     /// The key whose regenerating is being confirmed.
     confirm_regen: Option<String>,
-    /// The key whose permissions are being changed, and them as ticked.
-    editing: Option<(String, Vec<Permission>)>,
+    /// The key whose permissions are being changed: them as switched,
+    /// which files it may view as typed, and whose content rules it
+    /// follows as well.
+    editing: Option<(String, Vec<Permission>, String, SeesLevel)>,
     /// What the last copy said.
     copied: Option<String>,
     content: Vec<ContentDraft>,
@@ -214,10 +211,8 @@ impl KeysPage {
             rx,
             keys: None,
             name: String::new(),
-            sees: 0,
-            hide: String::new(),
-            hiding: None,
-            perms: preset(1),
+            view: String::new(),
+            perms: vec![Permission::SearchForAndFetchFiles],
             created: None,
             error: None,
             busy: false,
@@ -281,7 +276,7 @@ impl KeysPage {
                         Ok(made) => {
                             self.created = Some(made);
                             self.name.clear();
-                            self.hide.clear();
+                            self.view.clear();
                             self.error = None;
                         }
                         Err(e) => self.error = Some(e),
@@ -373,76 +368,15 @@ impl KeysPage {
         kit::card(ui, 16.0, |ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
             kit::say(ui, "new agent key", 14.0, BOLD, t.text);
-            note(
-                ui,
-                "Give each AI agent, script or Hydrus client its own key. The daemon checks the key's permissions on every request, and the MCP server only offers the tools the key allows, so a tagging agent cannot delete and a curating agent cannot retag.",
-                t,
-            );
+            note(ui, "Give each program its own key. It can only do what you switch on below.", t);
             let width = ui.available_width();
-            kit::labelled_field(ui, "name", Field::new(&mut self.name).hint("e.g. tag fixer, trash patrol").width(width));
-            // what it may see: a key has no role, it is never staff
-            let levels: Vec<String> = SEES.iter().map(|(_, label, detail)| format!("{label}: {detail}")).collect();
-            let levels: Vec<&str> = levels.iter().map(String::as_str).collect();
-            kit::labelled(ui, "what it may see", |ui| kit::select(ui, "keys-new-sees", &mut self.sees, &levels, width));
-            kit::labelled_field(ui, "never show it files tagged (optional, commas between)", Field::new(&mut self.hide).hint("e.g. private, rating:explicit").width(width));
-            kit::say(ui, "what it may do", 12.5, SEMIBOLD, t.text_soft);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                for (i, (name, blurb, _)) in PRESETS.iter().enumerate() {
-                    let mut want = preset(i);
-                    want.sort();
-                    let mut have = self.perms.clone();
-                    have.sort();
-                    let response = chip(ui, name, if want == have { Chip::Active } else { Chip::Plain }, true, t);
-                    kit::tooltip(ui, &response, blurb);
-                    if response.clicked() {
-                        self.perms = preset(i);
-                    }
-                }
-            });
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
-                for p in &PERMISSIONS {
-                    let on = self.perms.contains(&p.id);
-                    let frame = egui::Frame::NONE
-                        .fill(if on { t.select_soft() } else { t.card_soft })
-                        .stroke(Stroke::new(1.0, if on { t.select() } else { t.line }))
-                        .corner_radius(corner(10.0))
-                        .inner_margin(Margin::symmetric(12, 8));
-                    let out = frame.show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            let mut shown = on;
-                            kit::checkbox(ui, &mut shown, "");
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                kit::say(ui, p.label, 12.5, BOLD, t.text);
-                                wrapped(ui, p.detail, 12.0, t.text_soft);
-                                if !p.mcp.is_empty() {
-                                    mono_block(ui, &format!("MCP tools: {}", p.mcp), 11.0, t.muted, false);
-                                }
-                            });
-                        });
-                    });
-                    // the whole row is the checkbox's label
-                    let response = ui.interact(out.response.rect, Id::unique(("keys-perm", p.label)), Sense::click());
-                    if response.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if response.clicked() {
-                        match self.perms.iter().position(|x| *x == p.id) {
-                            Some(at) => drop(self.perms.remove(at)),
-                            None => self.perms.push(p.id),
-                        }
-                    }
-                }
-            });
+            kit::labelled_field(ui, "name", Field::new(&mut self.name).hint("e.g. ComfyUI, tag fixer").width(width));
+            permission_rows(ui, "new", &mut self.perms, Some(&mut self.view), &mut self.suggest, t);
             if ui.add(Button::new("create key").primary().enabled(!self.perms.is_empty() && !self.busy)).clicked() {
                 let name = if self.name.trim().is_empty() { "agent".to_string() } else { self.name.trim().to_string() };
                 // the server reads permissions by the names serde gives them
                 let permissions = self.perms.iter().filter_map(|p| serde_json::to_value(p).ok()?.as_str().map(str::to_string)).collect();
-                let sees = Sees { level: SEES[self.sees.min(SEES.len() - 1)].0, hide: typed_tags(&self.hide) };
+                let sees = Sees { level: SeesLevel::Everything, hide: hide_of(&self.view) };
                 let body = CreateKeyBody { name: name.clone(), permissions, role: Some(sees.level.role()), sees: Some(sees) };
                 self.busy = true;
                 // the list is read again once the key is there to be listed
@@ -633,9 +567,9 @@ impl KeysPage {
                                 if ui.add(Button::new("regenerate").small()).clicked() {
                                     self.confirm_regen = Some(k.key_prefix.clone());
                                 }
-                                let editing = self.editing.as_ref().is_some_and(|(p, _)| *p == k.key_prefix);
+                                let editing = self.editing.as_ref().is_some_and(|(p, ..)| *p == k.key_prefix);
                                 if !editing && ui.add(Button::new("edit permissions").small()).clicked() {
-                                    self.editing = Some((k.key_prefix.clone(), k.permissions.clone()));
+                                    self.editing = Some((k.key_prefix.clone(), k.permissions.clone(), view_of(&k.sees.hide), k.sees.level));
                                 }
                                 if ui.add(Button::new("copy key").small()).clicked() {
                                     copy = Some((k.key_prefix.clone(), k.name.clone()));
@@ -649,67 +583,31 @@ impl KeysPage {
                                 let response = chip(ui, &format!("acts as {}", role.name()), Chip::Warn, false, t);
                                 kit::tooltip(ui, &response, "This key is from before keys were bots. It still manages the library as it did then. A bot only does what it is allowed below, and is never staff.");
                             }
-                            // a key of its own: what it may see. (One that acts
-                            // as an account sees what the account does.)
-                            if k.account.is_none() {
-                                let names: Vec<String> = SEES.iter().map(|r| format!("sees {}", r.1)).collect();
-                                let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                                let mut at = SEES.iter().position(|r| r.0 == k.sees.level).unwrap_or(0);
-                                if kit::select(ui, &format!("keys-sees-{}", k.key_prefix), &mut at, &names, 190.0) {
-                                    sees = Some((k.key_prefix.clone(), Sees { level: SEES[at].0, hide: k.sees.hide.clone() }));
-                                }
-                            }
                         });
                     });
-                    // its own hidden tags
-                    if k.account.is_none() {
-                        let editing = self.hiding.as_ref().is_some_and(|(p, _)| *p == k.key_prefix);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            if editing {
-                                let (_, text) = self.hiding.as_mut().expect("checked above");
-                                kit::say(ui, "never shown files tagged", 12.0, REGULAR, t.text_soft);
-                                Field::new(text).hint("tags, commas between; empty for none").width((ui.available_width() - 130.0).max(120.0)).show(ui);
-                                if ui.add(Button::new("save").small().primary()).clicked() {
-                                    let (_, text) = self.hiding.take().expect("checked above");
-                                    sees = Some((k.key_prefix.clone(), Sees { level: k.sees.level, hide: typed_tags(&text) }));
-                                } else if ui.add(Button::new("cancel").small().link()).clicked() {
-                                    self.hiding = None;
-                                }
-                            } else {
-                                let said = if k.sees.hide.is_empty() { "no hidden tags of its own".to_string() } else { format!("never shown files tagged: {}", k.sees.hide.join(", ")) };
-                                kit::say(ui, &said, 12.0, REGULAR, if k.sees.hide.is_empty() { t.muted } else { t.text_soft });
-                                if ui.add(Button::new("change").small().link()).clicked() {
-                                    self.hiding = Some((k.key_prefix.clone(), k.sees.hide.join(", ")));
-                                }
-                            }
-                        });
-                    }
-                    // its permissions being changed: every one, ticked as it is
-                    if let Some((_, perms)) = self.editing.as_mut().filter(|(p, _)| *p == k.key_prefix) {
+                    // its permissions being changed: every one, switched as it is
+                    if let Some((_, perms, view, level)) = self.editing.as_mut().filter(|(p, ..)| *p == k.key_prefix) {
                         let mut close = false;
-                        ui.scope(|ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            kit::say(ui, "what it may do", 12.5, BOLD, t.text_soft);
-                            for p in &PERMISSIONS {
-                                let mut on = perms.contains(&p.id);
-                                if kit::checkbox(ui, &mut on, p.label).changed() {
-                                    if on {
-                                        perms.push(p.id);
-                                    } else {
-                                        perms.retain(|x| *x != p.id);
-                                    }
+                        // one acting as an account views what the account does
+                        let own = k.account.is_none();
+                        permission_rows(ui, &k.key_prefix, perms, own.then_some(view), &mut self.suggest, t);
+                        if own && let Some(said) = sees_chip(*level) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                kit::say(ui, said, 12.0, REGULAR, t.text_soft);
+                                if ui.add(Button::new("stop").small().link()).clicked() {
+                                    *level = SeesLevel::Everything;
                                 }
-                                ui.horizontal(|ui| {
-                                    ui.add_space(26.0);
-                                    note(ui, p.detail, t);
-                                });
-                            }
-                        });
+                            });
+                        }
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             if ui.add(Button::new("save permissions").small().primary()).clicked() {
                                 set_perms = Some((k.key_prefix.clone(), perms.clone()));
+                                let now = Sees { level: *level, hide: hide_of(view) };
+                                if own && now != k.sees {
+                                    sees = Some((k.key_prefix.clone(), now));
+                                }
                                 close = true;
                             }
                             if ui.add(Button::new("cancel").small().link()).clicked() {
@@ -724,13 +622,19 @@ impl KeysPage {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                         if k.permissions.is_empty() {
-                            chip(ui, "no permissions", Chip::Muted, false, t);
-                        } else if k.permissions.len() >= PERMISSIONS.len() {
-                            chip(ui, "everything", Chip::Warn, false, t);
-                        } else {
-                            for p in PERMISSIONS.iter().filter(|p| k.permissions.contains(&p.id)) {
-                                chip(ui, p.label, Chip::Plain, false, t);
-                            }
+                            chip(ui, "Can do nothing", Chip::Muted, false, t);
+                        }
+                        for p in PERMISSIONS.iter().filter(|p| k.permissions.contains(&p.id)) {
+                            // which files, beside the right to view them
+                            let label = if p.id == Permission::SearchForAndFetchFiles && k.account.is_none() && !k.sees.hide.is_empty() {
+                                format!("{}: {}", p.label, view_of(&k.sees.hide))
+                            } else {
+                                p.label.to_string()
+                            };
+                            chip(ui, &label, Chip::Plain, false, t);
+                        }
+                        if k.account.is_none() && let Some(said) = sees_chip(k.sees.level) {
+                            chip(ui, said, Chip::Muted, false, t);
                         }
                     });
                 });
@@ -1123,6 +1027,85 @@ fn rule_foot(ui: &mut Ui, dirty: bool, busy: bool) -> (bool, bool, bool) {
     .inner
 }
 
+/// The permissions as Discord lists them: one row each, what it lets the
+/// key do, one line on what that means, and a switch; the whole row
+/// flips it. Under "Can view files", when on, which files: a search with
+/// the tag suggestions (`view`, absent for a key acting as an account).
+/// True when anything changed.
+fn permission_rows(ui: &mut Ui, key: &str, perms: &mut Vec<Permission>, view: Option<&mut String>, suggest: &mut Suggest, t: &Tokens) -> bool {
+    let mut changed = false;
+    let mut view = view;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        for p in &PERMISSIONS {
+            let mut on = perms.contains(&p.id);
+            if switch_row(ui, (key, p.label), p.label, p.detail, p.mcp, &mut on, t) {
+                changed = true;
+                if on {
+                    perms.push(p.id);
+                } else {
+                    perms.retain(|x| *x != p.id);
+                }
+            }
+            if p.id == Permission::SearchForAndFetchFiles && on && let Some(text) = view.as_deref_mut() {
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        let width = ui.available_width();
+                        let r = kit::labelled_field(
+                            ui,
+                            "which files (empty: every file)",
+                            Field::new(text).hint("e.g. source:e621 -rating:explicit species:*").width(width).id(Id::unique(("keys-view", key))),
+                        );
+                        changed |= suggest.under(ui.ctx(), &r, text, Sep::Space, true) | r.changed();
+                        note(ui, "Tags it must have. Put - in front of a tag it must not have. * matches anything, e.g. species:*. Spaces between tags, underscores inside one.", t);
+                    });
+                });
+            }
+        }
+    });
+    changed
+}
+
+fn switch_row(ui: &mut Ui, id: (&str, &str), label: &str, detail: &str, mcp: &str, on: &mut bool, t: &Tokens) -> bool {
+    let frame = egui::Frame::NONE
+        .fill(t.card_soft)
+        .stroke(Stroke::new(1.0, if *on { t.select() } else { t.line }))
+        .corner_radius(corner(10.0))
+        .inner_margin(Margin::symmetric(12, 10));
+    let out = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let words = (ui.available_width() - 38.0 - 12.0).max(80.0);
+            ui.allocate_ui_with_layout(vec2(words, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(words);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                kit::say(ui, label, 13.0, BOLD, t.text);
+                wrapped(ui, detail, 12.0, t.text_soft);
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // drawn as it is; the row above takes the click
+                let mut shown = *on;
+                kit::booru::switch(ui, &mut shown);
+            });
+        });
+    });
+    let response = ui.interact(out.response.rect, Id::unique(("keys-row", id.0, id.1)), Sense::click());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if !mcp.is_empty() {
+        kit::tooltip(ui, &response, &format!("MCP tools: {mcp}"));
+    }
+    if response.clicked() {
+        *on = !*on;
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1139,7 +1122,15 @@ mod tests {
         for p in Permission::ALL {
             assert_eq!(PERMISSIONS.iter().filter(|x| x.id == p).count(), 1, "{p:?}");
         }
-        assert_eq!(preset(3).len(), Permission::ALL.len());
-        assert_eq!(preset(1), vec![Permission::SearchForAndFetchFiles, Permission::EditFileTags]);
+        assert!(PERMISSIONS.iter().all(|p| p.label.starts_with("Can ")), "worded as what the key can do");
+    }
+
+    #[test]
+    fn which_files_is_kept_as_the_hidden_list_turned_over() {
+        assert_eq!(hide_of("source:e621 -rating:explicit species:* -red_fox"), vec!["-source:e621", "rating:explicit", "-species:*", "red fox"]);
+        assert_eq!(view_of(&hide_of("source:e621 -rating:explicit species:* -red_fox")), "source:e621 -rating:explicit species:* -red_fox");
+        // an old key's hidden tags read back as exclusions
+        assert_eq!(view_of(&["private".to_string()]), "-private");
+        assert!(hide_of("  ").is_empty());
     }
 }

@@ -1,0 +1,25 @@
+[package]
+name = "hyrust-nexus"
+description = "Nexus's work on the server: reading game sites for new releases and download links, and downloading release archives to the NAS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hyrust-core = { workspace = true }
+hyrust-api-types = { workspace = true }
+hyrust-library = { workspace = true }
+hyrust-net = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+regex = { workspace = true }
+scraper = { workspace = true }
+html-escape = { workspace = true }
+url = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+axum = { workspace = true }

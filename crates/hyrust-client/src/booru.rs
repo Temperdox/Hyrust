@@ -386,6 +386,47 @@ impl Booru {
         self.send(reqwest::Method::POST, &format!("/api/messages/{user}"), Some(serde_json::to_value(hyrust_api_types::NewMessage { body: body.to_string() }).unwrap_or_default()))
     }
 
+    /// One's friends and the requests waiting.
+    pub fn friends(&self) -> Result<hyrust_api_types::FriendsInfo> {
+        self.inner.get_json("/api/friends", &[])
+    }
+
+    /// Ask someone to be friends, or accept their request: whether you
+    /// are friends now.
+    pub fn befriend(&self, user: u32) -> Result<bool> {
+        let said: serde_json::Value = self.send(reqwest::Method::POST, &format!("/api/friends/{user}"), None)?;
+        Ok(said["friends"].as_bool().unwrap_or(false))
+    }
+
+    /// Unfriend, decline or withdraw.
+    pub fn unfriend(&self, user: u32) -> Result<()> {
+        let res = self.inner.auth(self.inner.http.delete(self.inner.url(&format!("/api/friends/{user}")))).send()?;
+        Client::check(res).map(drop)
+    }
+
+    /// Approved accounts whose name has `like` in it.
+    pub fn people(&self, like: &str) -> Result<Vec<hyrust_api_types::Person>> {
+        self.inner.get_json("/api/people", &[("like", like.to_string())])
+    }
+
+    /// What of the owner's game library this account sees.
+    pub fn games_access(&self) -> Result<hyrust_api_types::GamesAccess> {
+        self.inner.get_json("/api/games/access", &[])
+    }
+
+    pub fn shared_games(&self, search: &hyrust_api_types::GameSearch) -> Result<hyrust_api_types::SharedGameList> {
+        self.send(reqwest::Method::POST, "/api/games/search", Some(serde_json::to_value(search).unwrap_or_default()))
+    }
+
+    pub fn shared_game(&self, id: u64) -> Result<hyrust_api_types::SharedGame> {
+        self.inner.get_json(&format!("/api/games/{id}"), &[])
+    }
+
+    /// A shared game's picture, by its name.
+    pub fn shared_game_image(&self, name: &str) -> Result<Vec<u8>> {
+        self.inner.get_bytes(&format!("/api/games/images/{}", crate::segment(name)))
+    }
+
     pub fn set_profile(&self, patch: &ProfilePatch) -> Result<UserProfile> {
         self.send(reqwest::Method::PATCH, "/api/me/profile", Some(serde_json::to_value(patch).unwrap_or_default()))
     }

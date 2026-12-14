@@ -30,6 +30,13 @@ eframe = "=0.38.0"
 # expected in the folder FFMPEG_DIR names; see docs/ARCHITECTURE.md.
 ffmpeg-next = { version = "=9.1.0", optional = true, default-features = false, features = ["codec", "format", "software-resampling", "software-scaling"] }
 cpal = { version = "0.18", optional = true }
+# Nexus installs (src/nexus_local.rs): unpacking a game's archive, and
+# packing "your copy" on uninstall. See docs/ARCHITECTURE.md "Dependency
+# policy" (Nexus archives) for the audit.
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2", "deflate64", "lzma"] }
+sevenz-rust2 = { version = "=0.28.0", default-features = false, features = ["util"] }
+unrar = "=0.5.8"
+sha2 = { workspace = true }
 
 [features]
 video = ["dep:ffmpeg-next", "dep:cpal"]

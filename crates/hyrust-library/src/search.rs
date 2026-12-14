@@ -107,12 +107,27 @@ impl Library {
         descending: bool,
         seed: Option<u64>,
     ) -> Result<Vec<FileId>> {
+        self.order_first(matches, sort, descending, seed, None)
+    }
+
+    /// The first `want` files of [`Self::order`] (all for `None`): a
+    /// numeric sort then reads only as far as it needs (see
+    /// `ReadTxn::ordered_ids_first`). The others are cheap either way.
+    pub fn order_first(
+        &self,
+        matches: &RoaringBitmap,
+        sort: SortField,
+        descending: bool,
+        seed: Option<u64>,
+        want: Option<usize>,
+    ) -> Result<Vec<FileId>> {
+        let want = want.unwrap_or(usize::MAX);
         Ok(match sort {
             SortField::Id => {
                 if descending {
-                    matches.iter().rev().map(FileId::new).collect()
+                    matches.iter().rev().take(want).map(FileId::new).collect()
                 } else {
-                    matches.iter().map(FileId::new).collect()
+                    matches.iter().take(want).map(FileId::new).collect()
                 }
             }
             SortField::Random => {
@@ -121,12 +136,17 @@ impl Library {
                     .iter()
                     .map(|id| (splitmix(seed ^ id as u64), id))
                     .collect();
+                // only the first `want` need to be in order
+                if want < v.len() {
+                    v.select_nth_unstable(want);
+                    v.truncate(want);
+                }
                 v.sort_unstable();
                 v.into_iter().map(|(_, id)| FileId::new(id)).collect()
             }
             other => {
                 let field = numeric(other).expect("numeric sort");
-                self.store.read()?.ordered_ids(field, descending, matches)?
+                self.store.read()?.ordered_ids_first(field, descending, matches, Some(want))?
             }
         })
     }
@@ -159,7 +179,8 @@ impl Library {
         }
         let total = matches.len();
         let limit = req.limit.clamp(1, 10_000);
-        let ordered = self.order(&matches, req.sort, req.descending, req.seed)?;
+        // only as many as this page reaches: the total is the match set's
+        let ordered = self.order_first(&matches, req.sort, req.descending, req.seed, Some(req.offset.saturating_add(limit)))?;
         let ids: Vec<u32> = ordered
             .into_iter()
             .skip(req.offset)

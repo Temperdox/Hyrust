@@ -62,7 +62,7 @@ fn kind_name(kind: FolderKind) -> Option<&'static str> {
 
 /// `FolderPicker`: the server's folders. A press opens a folder; the
 /// folder shown is the one picked.
-struct Picker {
+pub(crate) struct Picker {
     which: u8,
     path: String,
     typed: String,
@@ -74,8 +74,13 @@ struct Picker {
 }
 
 impl Picker {
-    fn new(which: u8, start: &str) -> Self {
+    pub(crate) fn new(which: u8, start: &str) -> Self {
         Self { which, path: start.to_string(), typed: start.to_string(), listing: None, asked: None, fresh: false }
+    }
+
+    /// The folder the server last listed, when it could be read.
+    pub(crate) fn shown(&self) -> Option<&str> {
+        self.listing.as_ref().and_then(|l| l.as_ref().ok()).map(|l| l.path.as_str()).filter(|p| !p.is_empty())
     }
 
     fn go(&mut self, path: String) {
@@ -83,7 +88,7 @@ impl Picker {
         self.path = path;
     }
 
-    fn take(&mut self, path: String, result: Result<FolderListing, String>) {
+    pub(crate) fn take(&mut self, path: String, result: Result<FolderListing, String>) {
         if self.asked.as_deref() == Some(&path) && self.path == path {
             (self.listing, self.fresh) = (Some(result), true);
         }
@@ -91,7 +96,7 @@ impl Picker {
 
     /// Draws the picker. Gives the path to ask the server for, if one is
     /// due, and the folder picked, when its listing has just come.
-    fn ui(&mut self, ui: &mut Ui, t: &Tokens, want: FolderKind, compact: bool) -> (Option<String>, Option<(String, FolderKind)>) {
+    pub(crate) fn ui(&mut self, ui: &mut Ui, t: &Tokens, want: FolderKind, compact: bool) -> (Option<String>, Option<(String, FolderKind)>) {
         let ask = (self.asked.as_deref() != Some(&self.path)).then(|| {
             self.asked = Some(self.path.clone());
             self.path.clone()

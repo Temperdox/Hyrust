@@ -1,81 +1,77 @@
 import ListInput from "./ListInput";
 import TagListInput from "./TagListInput";
 import Select from "./Select";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AccessKeyInfo } from "../api/bindings/AccessKeyInfo";
 import ConfirmDialog from "./ConfirmDialog";
 import type { ContentRule } from "../api/bindings/ContentRule";
 import type { TaggingRule } from "../api/bindings/TaggingRule";
 import type { Permission } from "../api/bindings/Permission";
-import type { Role } from "../api/bindings/Role";
 import type { RuleScope } from "../api/bindings/RuleScope";
 import { useClient } from "../api/context";
 
-const ROLES: { id: Role; label: string; detail: string }[] = [
-  { id: "user", label: "user", detail: "content rules for users apply: a friend, a public viewer" },
-  { id: "moderator", label: "moderator", detail: "staff: rules for users do not apply" },
-  { id: "admin", label: "admin", detail: "sees everything; only rules naming the key apply" },
-];
 
 /// Access keys double as agent identities: every MCP server, script or
 /// Hydrus-compatible client holds one key, and the key's permissions bound
 /// what it may do. The key itself is shown once, at creation.
 
+/// The permissions as Discord words them: what each lets the key do.
 export const PERMISSIONS: { id: Permission; label: string; detail: string; mcp?: string }[] = [
   {
     id: "search_for_and_fetch_files",
-    label: "search and view files",
-    detail: "Search, read tags and details, look at thumbnails and files.",
+    label: "Can view files",
+    detail: "Search the library and open files, thumbnails and tags.",
     mcp: "search_files, get_file, get_thumbnail, get_file_image, tag_summary, autocomplete_tags, library_stats, list_services",
   },
-  {
-    id: "edit_file_tags",
-    label: "edit tags",
-    detail: "Add and remove tags on any tag service.",
-    mcp: "add_tags, remove_tags, tagging_rules",
-  },
+  { id: "edit_file_tags", label: "Can edit tags", detail: "Add and remove tags.", mcp: "add_tags, remove_tags, tagging_rules" },
   {
     id: "import_and_delete_files",
-    label: "import and delete files",
-    detail: "Archive, inbox, trash, restore and permanently delete files; queue downloads and gallery searches; read jobs and subscriptions.",
+    label: "Can import and delete files",
+    detail: "Download and import files, run downloads, and archive, trash or delete files for good.",
     mcp: "archive_files, inbox_files, trash_files, restore_files, purge_files, discard_files, download_urls, gallery_search, list_downloaders, list_jobs, job_items, list_subscriptions",
   },
-  { id: "import_and_edit_urls", label: "edit urls", detail: "Attach and remove known urls (Hydrus API compatibility)." },
-  { id: "edit_file_notes", label: "edit notes", detail: "Add and remove notes." },
-  { id: "edit_file_ratings", label: "edit ratings", detail: "Set ratings." },
-  { id: "edit_file_relationships", label: "edit relationships", detail: "Duplicates and alternates." },
-  { id: "edit_file_times", label: "edit times", detail: "Change import and modified times." },
-  { id: "manage_pages", label: "manage pages", detail: "Hydrus API page control." },
-  {
-    id: "manage_cookies_and_headers",
-    label: "cookies, headers and network",
-    detail: "Network routes, FlareSolverr, per-domain login cookies and headers: the settings page and the companion extension.",
-  },
-  { id: "manage_database", label: "manage database", detail: "Maintenance such as rebuilding the index. Powerful; agents rarely need it." },
-  { id: "manage_popups", label: "manage popups", detail: "Hydrus API compatibility." },
-  { id: "commit_pending", label: "commit pending", detail: "Hydrus API compatibility." },
-  { id: "see_local_file_paths", label: "see file paths", detail: "Reveal where files live on disk." },
+  { id: "import_and_edit_urls", label: "Can edit file addresses", detail: "Add and remove the web addresses files came from." },
+  { id: "edit_file_notes", label: "Can edit notes", detail: "Add and remove notes on files." },
+  { id: "edit_file_ratings", label: "Can rate files", detail: "Set and change ratings." },
+  { id: "edit_file_relationships", label: "Can mark duplicates", detail: "Mark files as duplicates or alternates of each other." },
+  { id: "edit_file_times", label: "Can change file dates", detail: "Change when a file was imported or modified." },
+  { id: "manage_pages", label: "Can manage tabs", detail: "Open, close and change the library's tabs." },
+  { id: "manage_cookies_and_headers", label: "Can change network settings", detail: "Routes, site logins and cookies." },
+  { id: "manage_database", label: "Can run maintenance", detail: "Rebuild the search index and other repairs." },
+  { id: "manage_popups", label: "Can manage popups", detail: "Only used by Hydrus programs." },
+  { id: "commit_pending", label: "Can commit pending tags", detail: "Only used by Hydrus programs." },
+  { id: "see_local_file_paths", label: "Can see where files are stored", detail: "Show each file's location on the server's disk." },
 ];
 
-const PRESETS: { name: string; blurb: string; perms: Permission[] }[] = [
-  { name: "viewer", blurb: "read only: can look but not change anything", perms: ["search_for_and_fetch_files"] },
-  { name: "tagger", blurb: "reads files and fixes tags, cannot delete", perms: ["search_for_and_fetch_files", "edit_file_tags"] },
-  {
-    name: "curator",
-    blurb: "reads tags and trashes what slipped past, cannot change tags",
-    perms: ["search_for_and_fetch_files", "import_and_delete_files"],
-  },
-  { name: "everything", blurb: "all permissions, like the web UI itself", perms: PERMISSIONS.map((p) => p.id) },
-];
+/// The field under "Can view files" is a search the key's files must
+/// match. It is kept as the key's hidden list with each term's sign
+/// turned over: "source:e621" hides every file without it,
+/// "-rating:explicit" every file with it.
+const flip = (t: string) => (t.startsWith("-") ? t.slice(1) : `-${t}`);
+const word = (t: string) => t.trim().replace(/\s+/g, "_");
+
+/// One permission as a row: what it lets the key do, a line on what that
+/// means, and a switch; the whole row flips it.
+function SwitchRow({ label, detail, mcp, on, onFlip }: { label: string; detail: string; mcp?: string; on: boolean; onFlip: () => void }) {
+  return (
+    <label className={"perm" + (on ? " on" : "")} title={mcp ? `MCP tools: ${mcp}` : undefined}>
+      <span className="perm-body">
+        <span className="perm-label">{label}</span>
+        <span className="perm-detail">{detail}</span>
+      </span>
+      <input type="checkbox" className="perm-switch" role="switch" checked={on} onChange={onFlip} />
+    </label>
+  );
+}
 
 export default function KeysPage({ active, onStatus }: { active: boolean; onStatus: (s: string) => void }) {
   const client = useClient();
   const qc = useQueryClient();
   const keys = useQuery({ queryKey: ["access-keys"], queryFn: () => client.accessKeys(), enabled: active });
   const [name, setName] = useState("");
-  const [role, setRole] = useState<Role>("user");
-  const [perms, setPerms] = useState<Set<Permission>>(() => new Set(PRESETS[1]!.perms));
+  const [view, setView] = useState<string[]>([]);
+  const [perms, setPerms] = useState<Set<Permission>>(() => new Set<Permission>(["search_for_and_fetch_files"]));
   const [created, setCreated] = useState<{ name: string; key: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
@@ -85,19 +81,14 @@ export default function KeysPage({ active, onStatus }: { active: boolean; onStat
   }, [active, keys.data, onStatus]);
 
   const create = useMutation({
-    mutationFn: () => client.createKey({ name: name.trim() || "agent", permissions: [...perms], role, sees: null }),
+    mutationFn: () => client.createKey({ name: name.trim() || "agent", permissions: [...perms], role: null, sees: { level: "everything", hide: view.map(flip) } }),
     onSuccess: (r) => {
       setCreated({ name: name.trim() || "agent", key: r.access_key });
       setName("");
+      setView([]);
       setError(null);
       void qc.invalidateQueries({ queryKey: ["access-keys"] });
     },
-    onError: (e) => setError((e as Error).message),
-  });
-
-  const setKeyRole = useMutation({
-    mutationFn: ({ prefix, role }: { prefix: string; role: Role }) => client.setKeyRole(prefix, role),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["access-keys"] }),
     onError: (e) => setError((e as Error).message),
   });
 
@@ -109,8 +100,6 @@ export default function KeysPage({ active, onStatus }: { active: boolean; onStat
     },
     onError: (e) => setError((e as Error).message),
   });
-
-  const activePreset = useMemo(() => PRESETS.find((p) => p.perms.length === perms.size && p.perms.every((x) => perms.has(x)))?.name ?? null, [perms]);
 
   const toggle = (id: Permission) =>
     setPerms((s) => {
@@ -125,41 +114,25 @@ export default function KeysPage({ active, onStatus }: { active: boolean; onStat
       <aside className="keys-sidebar">
         <section className="card keys-form">
           <h3>new agent key</h3>
-          <p className="muted small-note">
-            Give each AI agent, script or Hydrus client its own key. The daemon checks the key's permissions on every request, and the MCP server only offers
-            the tools the key allows, so a tagging agent cannot delete and a curating agent cannot retag.
-          </p>
+          <p className="muted small-note">Give each program its own key. It can only do what you switch on below.</p>
           <label>
             name
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. tag fixer, trash patrol" />
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. ComfyUI, tag fixer" />
           </label>
-          <label>
-            role
-            <Select value={role} onChange={(e) => setRole(e.target.value as Role)}>
-              {ROLES.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.label}: {r.detail}
-                </option>
-              ))}
-            </Select>
-          </label>
-          <div className="keys-presets">
-            {PRESETS.map((p) => (
-              <button key={p.name} className={"chip" + (activePreset === p.name ? " active" : "")} onClick={() => setPerms(new Set(p.perms))} title={p.blurb}>
-                {p.name}
-              </button>
-            ))}
-          </div>
           <div className="keys-perms">
             {PERMISSIONS.map((p) => (
-              <label key={p.id} className={"perm" + (perms.has(p.id) ? " on" : "")}>
-                <input type="checkbox" checked={perms.has(p.id)} onChange={() => toggle(p.id)} />
-                <span className="perm-body">
-                  <span className="perm-label">{p.label}</span>
-                  <span className="perm-detail">{p.detail}</span>
-                  {p.mcp && <span className="perm-mcp">MCP tools: {p.mcp}</span>}
-                </span>
-              </label>
+              <div key={p.id} className="perm-group">
+                <SwitchRow label={p.label} detail={p.detail} mcp={p.mcp} on={perms.has(p.id)} onFlip={() => toggle(p.id)} />
+                {p.id === "search_for_and_fetch_files" && perms.has(p.id) && (
+                  <label className="perm-view">
+                    which files (empty: every file)
+                    <TagListInput value={view} onChange={setView} placeholder="e.g. source:e621 -rating:explicit species:*" />
+                    <span className="muted small-note">
+                      Tags it must have. Put - in front of a tag it must not have. * matches anything, e.g. species:*. Spaces between tags, underscores inside one.
+                    </span>
+                  </label>
+                )}
+              </div>
             ))}
           </div>
           <button className="primary" disabled={perms.size === 0 || create.isPending} onClick={() => create.mutate()}>
@@ -201,7 +174,6 @@ export default function KeysPage({ active, onStatus }: { active: boolean; onStat
                 key={k.key_prefix}
                 info={k}
                 confirming={confirmRevoke === k.key_prefix}
-                onRole={(role) => setKeyRole.mutate({ prefix: k.key_prefix, role })}
                 onRevoke={() => (confirmRevoke === k.key_prefix ? revoke.mutate(k.key_prefix) : setConfirmRevoke(k.key_prefix))}
                 onCancel={() => setConfirmRevoke(null)}
               />
@@ -218,18 +190,18 @@ export default function KeysPage({ active, onStatus }: { active: boolean; onStat
 function KeyRow({
   info,
   confirming,
-  onRole,
   onRevoke,
   onCancel,
 }: {
   info: AccessKeyInfo;
   confirming: boolean;
-  onRole: (role: Role) => void;
   onRevoke: () => void;
   onCancel: () => void;
 }) {
-  const all = info.permissions.length === PERMISSIONS.length;
-  const labels = all ? ["everything"] : PERMISSIONS.filter((p) => info.permissions.includes(p.id)).map((p) => p.label);
+  const own = !info.account;
+  const which = own && info.sees.hide.length > 0 ? `: ${info.sees.hide.map(flip).map(word).join(" ")}` : "";
+  const labels = PERMISSIONS.filter((p) => info.permissions.includes(p.id)).map((p) => (p.id === "search_for_and_fetch_files" ? p.label + which : p.label));
+  const rules = !own ? null : { everything: null, staff: "staff", users: "signed-in users", guests: "guests" }[info.sees.level];
   return (
     <li className="key-row">
       <div className="key-head">
@@ -237,18 +209,6 @@ function KeyRow({
         <code className="mono">{info.key_prefix}…</code>
         <span className="muted small-note">created {new Date(Number(info.created_ms)).toLocaleDateString()}</span>
         <span className="spacer" />
-        <Select
-          className="role-select"
-          value={info.role}
-          onChange={(e) => onRole(e.target.value as Role)}
-          title="who holds this key: which content rules apply"
-        >
-          {ROLES.map((r) => (
-            <option key={r.id} value={r.id}>
-              {r.label}
-            </option>
-          ))}
-        </Select>
         {confirming ? (
           <>
             <button className="small danger" onClick={onRevoke}>
@@ -265,12 +225,13 @@ function KeyRow({
         )}
       </div>
       <div className="key-perms">
-        {labels.length === 0 && <span className="chip muted">no permissions</span>}
+        {labels.length === 0 && <span className="chip muted">Can do nothing</span>}
         {labels.map((l) => (
-          <span key={l} className={"chip" + (l === "everything" ? " warn" : "")}>
+          <span key={l} className="chip">
             {l}
           </span>
         ))}
+        {rules && <span className="chip muted">Also follows the content rules for {rules}</span>}
       </div>
     </li>
   );

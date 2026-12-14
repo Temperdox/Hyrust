@@ -126,7 +126,7 @@ fn japan_problems(exit: Option<(&str, &str)>, solver: bool) -> Vec<String> {
         && !country.eq_ignore_ascii_case("JP")
     {
         let place = if country.is_empty() { "an unknown country".to_string() } else { country.to_ascii_uppercase() };
-        out.push(format!("this connection comes out in {place} ({ip}), not Japan"));
+        out.push(format!("this connection comes out in {place} ({}), not Japan", hyrust_net::mask_ip(ip)));
     }
     if !solver {
         out.push("FlareSolverr is not set up".to_string());
@@ -3244,6 +3244,7 @@ mod tests {
         assert!(japan_problems(Some(("JP", "1.1.1.1")), true).is_empty());
         assert!(japan_problems(None, true).is_empty(), "an exit that could not be found out is not a wrong one");
         assert_eq!(japan_problems(Some(("us", "1.2.3.4")), false).len(), 2);
+        assert!(!japan_problems(Some(("us", "1.2.3.4")), true)[0].contains("1.2.3.4"), "the home address is never shown");
     }
 
     #[tokio::test]
@@ -3267,7 +3268,7 @@ mod tests {
         let params = ImportJobParams { subscription: Some(sub.id), query_index: Some(0), ..Default::default() };
         let job = lib.create_job(JobKind::Subscription, "an artist: painter", &serde_json::to_string(&params).unwrap(), &[]).unwrap();
         let err = runner.japan_preflight(job.id, &params, "fanbox", None).await.unwrap_err().to_string();
-        assert!(err.contains("comes out in US (203.0.113.9), not Japan") && err.contains("FlareSolverr is not set up"), "{err}");
+        assert!(err.contains("comes out in US (203.x.x.x), not Japan") && !err.contains("113.9") && err.contains("FlareSolverr is not set up"), "{err}");
         assert!(lib.subscription(sub.id).unwrap().paused);
         let notices = lib.notices().unwrap();
         assert_eq!(notices.len(), 1);

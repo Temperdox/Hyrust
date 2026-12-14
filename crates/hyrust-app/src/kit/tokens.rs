@@ -55,15 +55,17 @@ impl Accent {
     }
 }
 
-/// Which of the app's two views the colours are for. The pieces are the
+/// Which of the app's views the colours are for. The pieces are the
 /// same in both; the colours say which one is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Palette {
     /// The management view: the web app's colours.
     #[default]
     Hyrust,
-    /// The booru: plum-tinted grounds and a dusty pink accent.
+    /// The booru: a dusty pink accent.
     Booru,
+    /// Nexus, the game library: a darkish pastel green accent.
+    Nexus,
 }
 
 /// A CSS `box-shadow` layer: offset y, blur radius, colour.
@@ -284,56 +286,33 @@ impl Tokens {
         }
     }
 
-    /// The booru's colours: the same pieces on plum-tinted grounds with a
-    /// dusty pink accent (the owner asked for "a dark pink pastel"), so
-    /// nobody mistakes one view for the other. This palette is the app's
-    /// own; no web page has it.
+    /// The booru's colours: the management view's own greys, cards and
+    /// text, with only the accent changed to a dusty pink into lilac (the
+    /// owner asked for "a dark pink pastel", and on 2026-12-12 for the
+    /// grounds to stay the same as Hyrust's), so the views share one look
+    /// and the accent says which is open.
     pub fn booru(mode: Mode) -> Self {
-        let mut t = Self::new(mode, Accent::Rose);
-        t.palette = Palette::Booru;
-        // dusty pink into lilac, where the management view's rose runs to orange
-        let (accent, accent_2) = (hex(0xe58bb0), hex(0xc7a0ea));
-        match mode {
-            Mode::Light => {
-                t.canvas = hex(0xefe4e8);
-                t.card_soft = hex(0xf6edf0);
-                t.card_hover = hex(0xecdde3);
-                t.line = hex(0xdccbd2);
-                t.line_strong = hex(0xc2a9b3);
-                t.text = hex(0x2a1520);
-                t.text_soft = hex(0x5d4551);
-                t.muted = hex(0x8c7480);
-                t.rail = hex(0x26121c);
-                t.rail_text = hex(0xb79aa7);
-                t.primary_bg = t.rail;
-                t.viewer_bg = t.rail;
-                t.cell = t.card_soft;
-                t.cell_inbox = hex(0xf8f0df);
-            }
-            Mode::Dark => {
-                t.canvas = hex(0x150e13);
-                t.card = hex(0x22171e);
-                t.card_soft = hex(0x30212a);
-                t.card_hover = hex(0x452e3b);
-                t.line = hex(0x47313d);
-                t.line_strong = hex(0x664859);
-                t.text = hex(0xf8eef3);
-                t.text_soft = hex(0xdac5cf);
-                t.muted = hex(0xab8f9c);
-                t.rail = hex(0x0b0609);
-                t.rail_text = hex(0xa28693);
-                t.primary_bg = t.text;
-                t.primary_fg = t.canvas;
-                t.cell = t.card_soft;
-                t.cell_inbox = hex(0x3b2c2a);
-            }
-        }
-        t.accent = accent;
-        t.accent_2 = accent_2;
-        t.accent_soft = mix(accent, 0.14, t.card);
-        t.accent_ring = mix(accent, 0.30, Color32::TRANSPARENT);
-        t.grad = (mix(accent_2, 0.62, Color32::BLACK), mix(accent, 0.66, Color32::BLACK));
-        t
+        Self::new(mode, Accent::Rose).accented(Palette::Booru, hex(0xe58bb0), hex(0xc7a0ea))
+    }
+
+    /// Nexus's colours: the management view's own greys, cards and text,
+    /// with only the accent changed to a darkish pastel green running to
+    /// pistachio (the owner, 2026-12-12: "a cute green like a darkish
+    /// pastel green", the rest as Hyrust's).
+    pub fn nexus(mode: Mode) -> Self {
+        Self::new(mode, Accent::Rose).accented(Palette::Nexus, hex(0x5cc98a), hex(0xb2dc78))
+    }
+
+    /// These colours with another accent pair: the accent, its soft fill
+    /// and ring, and the gradient made as `new` makes it.
+    fn accented(mut self, palette: Palette, accent: Color32, accent_2: Color32) -> Self {
+        self.palette = palette;
+        self.accent = accent;
+        self.accent_2 = accent_2;
+        self.accent_soft = mix(accent, 0.14, self.card);
+        self.accent_ring = mix(accent, 0.30, Color32::TRANSPARENT);
+        self.grad = (mix(accent_2, 0.62, Color32::BLACK), mix(accent, 0.66, Color32::BLACK));
+        self
     }
 
     /// Make this the theme every piece draws with, and give egui's own

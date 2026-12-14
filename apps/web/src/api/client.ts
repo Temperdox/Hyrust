@@ -1,5 +1,19 @@
 // Typed client for /api/v1. The types are generated from hyrust-api-types.
 import type { QualityStats } from "./bindings/QualityStats";
+import type { Game } from "./bindings/Game";
+import type { GameBody } from "./bindings/GameBody";
+import type { GameList } from "./bindings/GameList";
+import type { GameSearch } from "./bindings/GameSearch";
+import type { GameTag } from "./bindings/GameTag";
+import type { GameFolder } from "./bindings/GameFolder";
+import type { GameVaultImport } from "./bindings/GameVaultImport";
+import type { GameVaultImportBody } from "./bindings/GameVaultImportBody";
+import type { GamePictureBody } from "./bindings/GamePictureBody";
+import type { GameFromUrl } from "./bindings/GameFromUrl";
+import type { GameFromUrlBody } from "./bindings/GameFromUrlBody";
+import type { NexusSettings } from "./bindings/NexusSettings";
+import type { NexusTask } from "./bindings/NexusTask";
+import type { NexusTasks } from "./bindings/NexusTasks";
 import type { CustomRole } from "./bindings/CustomRole";
 import type { RolesInfo } from "./bindings/RolesInfo";
 import type { ServerLog } from "./bindings/ServerLog";
@@ -611,6 +625,101 @@ export class Client {
   /** A smaller copy of a picture, to show while the picture itself loads. */
   previewUrl(id: number) {
     return this.mediaUrl(`/files/${id}/preview`);
+  }
+  // Nexus, the game library
+  games(search: Partial<GameSearch>) {
+    return this.request<GameList>("POST", "/nexus/search", search);
+  }
+  game(id: number) {
+    return this.request<Game>("GET", `/nexus/games/${id}`);
+  }
+  addGame(body: GameBody) {
+    return this.request<Game>("POST", "/nexus/games", body);
+  }
+  editGame(id: number, body: GameBody) {
+    return this.request<Game>("PATCH", `/nexus/games/${id}`, body);
+  }
+  deleteGame(id: number) {
+    return this.request<DeletedResponse>("DELETE", `/nexus/games/${id}`);
+  }
+  setGameCover(id: number, picture: Blob) {
+    return this.request<Game>("PUT", `/nexus/games/${id}/cover`, picture);
+  }
+  setGameBanner(id: number, picture: Blob) {
+    return this.request<Game>("PUT", `/nexus/games/${id}/banner`, picture);
+  }
+  /** A game added from its page's address, which the server then reads (or the game that already has it). */
+  addGameFromUrl(url: string) {
+    return this.request<GameFromUrl>("POST", "/nexus/games/from-url", { url } as GameFromUrlBody);
+  }
+  /** A picture added to a game's gallery. */
+  addGameScreenshot(id: number, picture: Blob) {
+    return this.request<Game>("PUT", `/nexus/games/${id}/screenshots`, picture);
+  }
+  /** Every picture kept for a game, newest first, by name. */
+  gamePictures(id: number) {
+    return this.request<string[]>("GET", `/nexus/games/${id}/pictures`);
+  }
+  /** The cover or banner set from a kept picture (`image`) or a web address the server fetches (`url`). */
+  setGamePictureFrom(id: number, body: GamePictureBody) {
+    return this.request<Game>("POST", `/nexus/games/${id}/picture`, body);
+  }
+  gameTags(like: string, limit = 20) {
+    return this.request<GameTag[]>("GET", "/nexus/tags", undefined, { like, limit });
+  }
+  importGameVault(body: GameVaultImportBody) {
+    return this.request<GameVaultImport>("POST", "/nexus/import/gamevault", body);
+  }
+  nexusSettings() {
+    return this.request<NexusSettings>("GET", "/nexus/settings");
+  }
+  setNexusSettings(body: NexusSettings) {
+    return this.request<NexusSettings>("PUT", "/nexus/settings", body);
+  }
+  /** Read these games' sites for new releases (or refetch metadata & images when refetch=true). */
+  nexusCheck(games: number[], refetch = false) {
+    return this.request<NexusTask>("POST", "/nexus/check", { games, refetch });
+  }
+  /** Where a game's files are in the game library, and whether they are there. */
+  gamePlace(game: number) {
+    return this.request<GameFolder>("GET", `/nexus/games/${game}/place`);
+  }
+  /** Upload one file into the game's folder in the game library. */
+  putGameFolderFile(game: number, relPath: string, file: Blob) {
+    const encoded = relPath.split("/").map(encodeURIComponent).join("/");
+    return this.request<void>("PUT", `/nexus/games/${game}/folder/${encoded}`, file);
+  }
+  /** Measure the game's folder and record its size on the game. */
+  finishGameFolder(game: number, version: string) {
+    return this.request<Game>("POST", `/nexus/games/${game}/folder-finish`, { version });
+  }
+  nexusTasks() {
+    return this.request<NexusTasks>("GET", "/nexus/tasks");
+  }
+  nexusTask(id: number, what: "pause" | "resume" | "cancel" | "first") {
+    return this.request<NexusTask | null>("POST", `/nexus/tasks/${id}/${what}`);
+  }
+  removeNexusTask(id: number) {
+    return this.request<DeletedResponse>("DELETE", `/nexus/tasks/${id}`);
+  }
+  /** Fetch one of a release's links to the NAS. */
+  nexusDownload(game: number, version: string, url: string) {
+    return this.request<NexusTask>("POST", `/nexus/games/${game}/download`, { version, url });
+  }
+  /** Send a file to the NAS as one of the game's archives. */
+  putGameArchive(game: number, file: File, version: string) {
+    return this.request<Game>("PUT", `/nexus/games/${game}/archives`, file, { name: file.name, version, kind: "release" });
+  }
+  deleteGameArchive(game: number, name: string) {
+    return this.request<Game>("DELETE", `/nexus/games/${game}/archives/${encodeURIComponent(name)}`);
+  }
+  /** An archive's address, for a plain download link. */
+  gameArchiveUrl(game: number, name: string) {
+    return this.mediaUrl(`/nexus/games/${game}/archives/${encodeURIComponent(name)}`);
+  }
+  /** A cover or screenshot Nexus keeps, by its name. */
+  gameImageUrl(name: string) {
+    return this.mediaUrl(`/nexus/images/${encodeURIComponent(name)}`);
   }
   thumbnailUrl(id: number) {
     return this.mediaUrl(`/files/${id}/thumbnail`);

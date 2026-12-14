@@ -495,8 +495,12 @@ impl SubscriptionsPage {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let clear_w = 44.0;
-            let width = (ui.available_width() - clear_w - 8.0).max(60.0);
+            // the buttons are pinned inside the row's right edge: a row
+            // that ran past it widened the card, and every row after it
+            let full = ui.available_width();
+            let top = ui.cursor().min;
+            let clear_w = 56.0;
+            let width = (full - clear_w - 8.0).max(60.0);
             ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -530,7 +534,8 @@ impl SubscriptionsPage {
                     words(ui, &clip(note, 220), SMALL, t.muted);
                 }
             });
-            ui.vertical(|ui| {
+            let buttons = Rect::from_min_size(pos2(top.x + full - clear_w, top.y), vec2(clear_w, 0.0));
+            ui.scope_builder(UiBuilder::new().max_rect(buttons).layout(Layout::top_down(Align::Max)), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let open = ui.add(Button::new("open").link().small());
                 kit::tooltip(ui, &open, "open this run's files as a page");

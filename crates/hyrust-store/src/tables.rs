@@ -123,6 +123,12 @@ pub const TAG_PARENTS: TableDefinition<(u16, u32), &[u8]> = TableDefinition::new
 /// tag service -> postcard(Vec<u16>): the services whose rules apply to it.
 /// Absent: its own rules only, as in Hydrus by default.
 pub const TAG_RULE_SOURCES: TableDefinition<u16, &[u8]> = TableDefinition::new("tag_rule_sources");
+/// Nexus, the game library: game id -> the game as JSON. Created on first
+/// use, so an older library needs no upgrade.
+pub const GAMES: TableDefinition<u64, &[u8]> = TableDefinition::new("games");
+/// Nexus's queue on the server (site checks, downloads to the NAS): task
+/// id -> JSON.
+pub const NEXUS_TASKS: TableDefinition<u64, &[u8]> = TableDefinition::new("nexus_tasks");
 
 // Derived tables. Rebuildable from the canonical ones.
 
@@ -158,6 +164,8 @@ pub const META_NEXT_USER_ID: &str = "next_user_id";
 pub const META_NEXT_COLLECTION_ID: &str = "next_collection_id";
 pub const META_NEXT_SUB_REQUEST_ID: &str = "next_sub_request_id";
 pub const META_NEXT_AUDIT_ID: &str = "next_audit_id";
+pub const META_NEXT_GAME_ID: &str = "next_game_id";
+pub const META_NEXT_NEXUS_TASK_ID: &str = "next_nexus_task_id";
 
 pub const INBOX_KEY: &str = "inbox";
 pub const FLAG_HAS_AUDIO: &str = "has_audio";

@@ -32,6 +32,9 @@ pub enum Page {
     Settings,
     Post(u32),
     User(u32),
+    /// Someone's game library, as they share it (`shared_games`).
+    Games,
+    Game(u64),
 }
 
 /// A page's id in the server's page access, for the pages it rules over.
@@ -42,7 +45,8 @@ pub fn page_id(page: Page) -> Option<&'static str> {
         Page::Favourites => Some("favourites"),
         Page::Collections | Page::Collection(_) => Some("collections"),
         Page::Slideshow => Some("slideshow"),
-        Page::Settings | Page::User(_) => None,
+        // the game library's own sharing settings say who sees it
+        Page::Settings | Page::User(_) | Page::Games | Page::Game(_) => None,
     }
 }
 
@@ -57,7 +61,7 @@ pub fn rail(signed: bool) -> Vec<Page> {
     if signed {
         pages.push(Page::Favourites);
     }
-    pages.extend([Page::Collections, Page::Slideshow, Page::Settings]);
+    pages.extend([Page::Collections, Page::Games, Page::Slideshow, Page::Settings]);
     pages
 }
 
@@ -397,6 +401,10 @@ pub struct Site {
     veils: HashMap<String, egui::TextureHandle>,
     /// Stream mode's settings, on the settings page (`#st-*`).
     stream_card: crate::screen::StreamCard,
+    /// Someone's game library, as shared with this account.
+    games: crate::shared_games::SharedGames,
+    /// Friends on this booru.
+    friends: crate::shared_games::FriendsCard,
     /// Each thumbnail's colour signature worked out here, by hash (for a
     /// server that does not send them), and the ambient colour the posts
     /// on screen give the page.
@@ -560,6 +568,8 @@ impl Site {
         let mut site = Self {
             suggest: Suggest::booru(booru.clone()),
             lines: Suggest::booru(booru.clone()),
+            games: crate::shared_games::SharedGames::new(booru.clone()),
+            friends: crate::shared_games::FriendsCard::new(booru.clone()),
             booru,
             tx,
             rx,
@@ -673,6 +683,7 @@ impl Site {
             Page::Settings => ("settings".to_string(), None),
             Page::Post(id) => (format!("post #{id}"), None),
             Page::User(_) => (self.person.as_ref().and_then(|p| p.0.as_ref().ok()).map_or("person".to_string(), |u| u.name.clone()), None),
+            Page::Games | Page::Game(_) => self.games.title(),
         }
     }
 
@@ -728,6 +739,17 @@ impl Site {
     }
 
     /// Whether someone is signed in (not a guest, not the owner's key).
+    /// Whether someone's game library is shared with this account (as
+    /// last asked; asked again now and then).
+    pub fn games_shared(&mut self, ctx: &Context) -> bool {
+        self.games.shared(ctx)
+    }
+
+    /// The libraries games can be added to.
+    pub fn set_game_targets(&mut self, targets: Vec<crate::shared_games::Target>) {
+        self.games.set_targets(targets);
+    }
+
     pub fn signed(&self) -> bool {
         self.account.as_ref().is_some_and(|a| a.user.is_some())
     }
@@ -786,6 +808,8 @@ impl Site {
             }
             Page::Settings => self.forms.loaded = false,
             Page::Slideshow => self.read_collections(ctx),
+            Page::Games => self.games.search(ctx),
+            Page::Game(id) => self.games.open(ctx, id),
         }
     }
 
@@ -1662,6 +1686,11 @@ impl Site {
                 Page::Collections => self.scrolled(ui, inner, "site-collections", |s, ui| s.collections_page(ui, &t, &mut acts)),
                 Page::Settings => self.scrolled(ui, inner, "site-settings", |s, ui| s.settings_page(ui, &t, &mut acts)),
                 Page::User(_) => self.scrolled(ui, inner, "site-person", |s, ui| s.person_page(ui, &t, &mut acts)),
+                Page::Games | Page::Game(_) => {
+                    if let Some(go) = self.games.ui(ui, inner, space, &t) {
+                        acts.push(Do::Go(go));
+                    }
+                }
                 Page::Slideshow => {
                     self.scrolled(ui, inner, "site-show", |s, ui| s.show.setup_ui(ui, &t, s.someone, &s.collections));
                     self.show.start_button(&ctx, space, &t);
@@ -2535,6 +2564,7 @@ impl Site {
     }
 
     fn person_page(&mut self, ui: &mut Ui, t: &Tokens, acts: &mut Vec<Do>) {
+        let signed = self.signed();
         let Some((person, requests)) = &self.person else {
             kit::empty(ui, "loading\u{2026}");
             return;
@@ -2560,6 +2590,9 @@ impl Site {
                     }
                     if person.is_me && ui.add(Button::new("edit in settings").small()).clicked() {
                         acts.push(Do::Go(Page::Settings));
+                    }
+                    if !person.is_me && signed {
+                        self.friends.person_button(ui, person.id, &person.name);
                     }
                 });
             });
@@ -2619,6 +2652,10 @@ impl Site {
 
     fn settings_page(&mut self, ui: &mut Ui, t: &Tokens, acts: &mut Vec<Do>) {
         self.account_settings(ui, t, acts);
+        if self.signed() {
+            ui.add_space(16.0);
+            self.friends.ui(ui, t);
+        }
         if self.access.as_ref().is_some_and(|a| a.may_edit) {
             ui.add_space(16.0);
             self.access_settings(ui, t);

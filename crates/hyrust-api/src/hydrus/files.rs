@@ -338,10 +338,7 @@ pub async fn search_files(State(state): State<SharedState>, Extension(caller): E
         if let Some(h) = &hidden {
             matches -= h.as_ref();
         }
-        let mut ordered = lib.order(&matches, sort, !ascending, None)?;
-        if let Some(n) = search.limit {
-            ordered.truncate(n);
-        }
+        let ordered = lib.order_first(&matches, sort, !ascending, None, search.limit)?;
         let hashes = if want_hashes { lib.sha256s(&ordered)?.into_iter().flatten().collect() } else { Vec::<String>::new() };
         Ok((ordered.into_iter().map(|f| f.raw()).collect::<Vec<u32>>(), hashes))
     })

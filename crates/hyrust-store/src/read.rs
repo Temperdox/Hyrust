@@ -10,6 +10,11 @@ use crate::Result;
 use crate::tables::decode_json;
 use crate::tables::{self, INBOX_KEY, decode, decode_bitmap};
 
+/// What reading one file's record costs, in index entries walked: the
+/// choice in [`ReadTxn::ordered_ids_first`] (measured on the NAS,
+/// 2026-12-12: about 0.45 µs an index entry).
+const DIRECT_READ_COST: u64 = 4;
+
 pub struct ReadTxn {
     txn: ReadTransaction,
     settled_generation: Option<u64>,
@@ -751,32 +756,120 @@ impl ReadTxn {
         descending: bool,
         filter: &RoaringBitmap,
     ) -> Result<Vec<FileId>> {
+        self.ordered_ids_first(field, descending, filter, None)
+    }
+
+    /// The first `want` of [`Self::ordered_ids`] (all of them for `None`),
+    /// in the same order, without paying for the rest: a page of a search
+    /// needs only its own files (the total comes from the match set).
+    ///
+    /// Two ways, whichever reads less: walk the field's index from the
+    /// right end and stop once `want` matches are found (a large match
+    /// set fills a page within a few entries), or read each matching
+    /// file's value and sort just those (a small match set, whose files
+    /// may be spread over the whole index). Before 2026-12-12 every search
+    /// walked the whole index and sorted every match, ~18 ms a page on a
+    /// 40,000-file library.
+    pub fn ordered_ids_first(
+        &self,
+        field: NumericField,
+        descending: bool,
+        filter: &RoaringBitmap,
+        want: Option<usize>,
+    ) -> Result<Vec<FileId>> {
+        let matches = filter.len();
+        let want = want.map_or(matches as usize, |w| w.min(matches as usize));
+        if want == 0 {
+            return Ok(Vec::new());
+        }
+        // index entries walked before `want` matches turn up, if the
+        // matches are spread evenly; a file read costs about four of them
+        let indexed = self.txn.open_table(tables::FILES)?.len()?.max(1);
+        let walk = (want as u64).saturating_mul(indexed) / matches.max(1);
+        if matches.saturating_mul(DIRECT_READ_COST) < walk.min(indexed) {
+            return self.ordered_ids_direct(field, descending, filter, want);
+        }
+        self.ordered_ids_walk(field, descending, filter, want)
+    }
+
+    /// [`Self::ordered_ids_first`] by walking the field's index from the
+    /// right end until `want` matches are found.
+    pub(crate) fn ordered_ids_walk(
+        &self,
+        field: NumericField,
+        descending: bool,
+        filter: &RoaringBitmap,
+        want: usize,
+    ) -> Result<Vec<FileId>> {
+        if want == 0 {
+            return Ok(Vec::new());
+        }
         let t = self.txn.open_table(tables::RANGE_INDEX)?;
         let lo = (field.tag(), 0u64, 0u32);
         let hi = (field.tag(), u64::MAX, u32::MAX);
-        let mut out: Vec<FileId> = Vec::with_capacity(filter.len() as usize);
+        let mut out: Vec<FileId> = Vec::with_capacity(want);
         let mut seen = RoaringBitmap::new();
-        let mut push = |file: u32| {
+        let range = t.range(lo..=hi)?;
+        type Entry<'a> = std::result::Result<(redb::AccessGuard<'a, (u8, u64, u32)>, redb::AccessGuard<'a, ()>), redb::StorageError>;
+        let mut take = |entry: Entry<'_>| -> Result<bool> {
+            let (k, _) = entry?;
+            let file = k.value().2;
             if filter.contains(file) && seen.insert(file) {
                 out.push(FileId::new(file));
             }
+            Ok(out.len() < want)
         };
-        let range = t.range(lo..=hi)?;
         if descending {
             for entry in range.rev() {
-                let (k, _) = entry?;
-                push(k.value().2);
+                if !take(entry)? {
+                    break;
+                }
             }
         } else {
             for entry in range {
-                let (k, _) = entry?;
-                push(k.value().2);
+                if !take(entry)? {
+                    break;
+                }
             }
         }
-        let mut rest = filter.clone();
-        rest -= &seen;
-        out.extend(rest.iter().map(FileId::new));
+        if out.len() < want {
+            // the index is walked to its end: what has no value comes last
+            let mut rest = filter.clone();
+            rest -= &seen;
+            out.extend(rest.iter().take(want - out.len()).map(FileId::new));
+        }
         Ok(out)
+    }
+
+    /// [`Self::ordered_ids_first`] by reading each file's value: the
+    /// same order as the index walk (value, then id, both turned for
+    /// `descending`; files without a value last, by id ascending).
+    pub(crate) fn ordered_ids_direct(
+        &self,
+        field: NumericField,
+        descending: bool,
+        filter: &RoaringBitmap,
+        want: usize,
+    ) -> Result<Vec<FileId>> {
+        let t = self.txn.open_table(tables::FILES)?;
+        let mut valued: Vec<(u64, u32)> = Vec::with_capacity(filter.len() as usize);
+        let mut none: Vec<u32> = Vec::new();
+        for file in filter.iter() {
+            let value = match t.get(file)? {
+                Some(g) => field.value_of(&decode::<FileMeta>(g.value())?),
+                None => None,
+            };
+            match value {
+                Some(v) => valued.push((v, file)),
+                None => none.push(file),
+            }
+        }
+        if descending {
+            valued.sort_unstable_by(|a, b| b.cmp(a));
+        } else {
+            valued.sort_unstable();
+        }
+        Ok(valued.into_iter().map(|(_, f)| f).chain(none).take(want).map(FileId::new).collect())
     }
 
     // Duplicates
@@ -890,6 +983,31 @@ impl ReadTxn {
 
     /// The newest `limit` audit entries, newest first. A library made
     /// before the log existed has none.
+    /// Every game (Nexus) as stored: id and JSON.
+    pub fn games(&self) -> Result<Vec<(u64, Vec<u8>)>> {
+        let Some(t) = self.optional_table(tables::GAMES)? else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for entry in t.iter()? {
+            let (k, v) = entry?;
+            out.push((k.value(), v.value().to_vec()));
+        }
+        Ok(out)
+    }
+
+    pub fn nexus_tasks(&self) -> Result<Vec<(u64, Vec<u8>)>> {
+        let Some(t) = self.optional_table(tables::NEXUS_TASKS)? else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for entry in t.iter()? {
+            let (k, v) = entry?;
+            out.push((k.value(), v.value().to_vec()));
+        }
+        Ok(out)
+    }
+
     pub fn audit_newest(&self, limit: usize) -> Result<Vec<(u64, Vec<u8>)>> {
         let t = match self.txn.open_table(tables::AUDIT) {
             Ok(t) => t,

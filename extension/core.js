@@ -493,6 +493,16 @@
     return r;
   }
 
+  // A game's page added to Hyrust's Nexus (the game library): the server
+  // reads it for the title, pictures, tags and downloads. Returns
+  // { game, existed, task }; `existed` when a game there has that page.
+  async function addGame(cfg, url) {
+    const problem = validate(cfg, false);
+    if (problem) throw new Error(problem + " (click the Hyrust companion icon)");
+    if (!/^https?:\/\//.test(url || "")) throw new Error("that is not a web page's address");
+    return call(cfg, "/nexus/games/from-url", { method: "POST", body: JSON.stringify({ url }) });
+  }
+
   // A job as it stands, and (for a job of one item) that item's note.
   async function job(cfg, id) {
     return call(cfg, `/jobs/${id}`);
@@ -507,5 +517,5 @@
     if (cfg.every_hours > 0) chrome.alarms.create("hyrust-send", { periodInMinutes: cfg.every_hours * 60 });
   }
 
-  root.Hyrust = { DEFAULTS, settings, domainList, siteOf, serverOrigin, neededOrigins, validate, collect, test, send, schedule, tagList, bestImage, collectImages, collectPage, followPosts, fetchInPage, plan, upload, items, sendWeb, job, firstItem, serverBase };
+  root.Hyrust = { DEFAULTS, settings, domainList, siteOf, serverOrigin, neededOrigins, validate, collect, test, send, schedule, tagList, bestImage, collectImages, collectPage, followPosts, fetchInPage, plan, upload, items, sendWeb, addGame, job, firstItem, serverBase };
 })(globalThis);

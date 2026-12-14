@@ -18,6 +18,7 @@ hyrust-migrate = { path = "crates/hyrust-migrate" }
 hyrust-library = { path = "crates/hyrust-library" }
 hyrust-net = { path = "crates/hyrust-net" }
 hyrust-jobs = { path = "crates/hyrust-jobs" }
+hyrust-nexus = { path = "crates/hyrust-nexus" }
 hyrust-downloader = { path = "crates/hyrust-downloader" }
 hyrust-api = { path = "crates/hyrust-api" }
 hyrust-api-types = { path = "crates/hyrust-api-types" }

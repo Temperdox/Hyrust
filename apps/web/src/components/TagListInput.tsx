@@ -25,11 +25,14 @@ export default function TagListInput({
   onChange,
   placeholder,
   stored,
+  games,
 }: {
   value: string[];
   onChange: (tags: string[]) => void;
   placeholder?: string;
   stored?: boolean;
+  /** Suggest the tags on Nexus's games instead of the files'. */
+  games?: boolean;
 }) {
   const client = useClient();
   const ref = useRef<HTMLInputElement>(null);
@@ -52,8 +55,8 @@ export default function TagListInput({
   const end = caret + (text.slice(caret).match(/^\S*/)?.[0].length ?? 0);
   const prefix = text.slice(start, caret).replace(/_/g, " ").toLowerCase();
   const suggestions = useQuery({
-    queryKey: ["autocomplete", prefix, null, stored ? "stored" : "display"],
-    queryFn: () => client.autocomplete(prefix, null, 20, !stored),
+    queryKey: ["autocomplete", prefix, null, games ? "games" : stored ? "stored" : "display"],
+    queryFn: () => (games ? client.gameTags(prefix, 20) : client.autocomplete(prefix, null, 20, !stored)),
     enabled: focused && prefix.length >= 1,
     placeholderData: (prev) => prev,
   });

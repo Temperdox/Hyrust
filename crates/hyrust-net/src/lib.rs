@@ -107,6 +107,12 @@ pub enum NetError {
     Challenge { url: String, status: u16, solved: bool },
     #[error("solver: {0}")]
     Solver(String),
+    /// Writing a downloaded file failed.
+    #[error("{path}: {message}")]
+    File { path: String, message: String },
+    /// A download was stopped by its caller.
+    #[error("stopped")]
+    Stopped,
     /// A route's exit is not where its settings say it must be.
     #[error("route {route:?} exits in {actual} ({ip}), not {expected}: is the VPN up? refusing to download")]
     WrongExit {
@@ -149,6 +155,15 @@ pub fn builtin_limits() -> Vec<DomainLimit> {
         // A free SauceNAO account allows 4 searches in 30 s and 100 a day.
         slow("saucenao.com", 8000, Some((20, 60, 90))),
         slow("fuzzysearch.net", 5000, Some((30, 200, 1000))),
+        // Nexus's game sites. F95zone is as strict as pixiv (the owner's
+        // plan): a forum that bans readily, read a thread at a time.
+        slow("f95zone.to", 4000, careful),
+        slow("attachments.f95zone.to", 3000, careful),
+        slow("dlsite.com", 3000, careful),
+        slow("img.dlsite.jp", 2000, careful),
+        slow("tfgames.site", 3000, careful),
+        slow("api.itch.io", 1500, None),
+        slow("itch.io", 2000, None),
     ]
 }
 
@@ -164,6 +179,23 @@ pub fn with_query(url: &str, pairs: &[(&str, &str)]) -> Option<String> {
 }
 
 /// "4 min", "2 h", "a day".
+/// An address cut down to its first part (`203.x.x.x`, `2001:…`), for
+/// messages: when a VPN is down the exit is the home connection, and its
+/// address must not end up in logs, notices or screenshots.
+pub fn mask_ip(ip: &str) -> String {
+    let ip = ip.trim();
+    if ip.is_empty() {
+        return "address unknown".into();
+    }
+    if let Some((first, _)) = ip.split_once('.') {
+        return format!("{first}.x.x.x");
+    }
+    if let Some((first, _)) = ip.split_once(':') {
+        return format!("{first}:…");
+    }
+    "address hidden".into()
+}
+
 pub fn human_wait(secs: u64) -> String {
     match secs {
         s if s < 90 => format!("{s} s"),
@@ -353,6 +385,61 @@ pub struct Fetched {
     /// The URL after redirects.
     pub final_url: String,
     pub status: u16,
+}
+
+/// File endings of things that are not pages: FlareSolverr's browser
+/// shows those wrapped in a page of its own, so its copy is never one.
+const NOT_PAGES: [&str; 20] = [
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp", ".svg", ".mp4", ".webm", ".mkv", ".mov", ".mp3", ".zip", ".7z", ".rar", ".exe", ".apk", ".pdf", ".json",
+];
+
+/// FlareSolverr's copy of `url` from its answer's `solution`: when its
+/// browser got the page (a 2xx), the page has something in it, and `url`
+/// is a page rather than a picture, video or file.
+fn solver_copy(url: &str, sol: &serde_json::Value) -> Option<Fetched> {
+    let path = url::Url::parse(url).ok()?.path().to_ascii_lowercase();
+    if NOT_PAGES.iter().any(|e| path.ends_with(e)) {
+        return None;
+    }
+    let status = u16::try_from(sol["status"].as_u64()?).ok().filter(|s| (200..300).contains(s))?;
+    let page = sol["response"].as_str().filter(|p| !p.trim().is_empty())?;
+    let content_type = sol["headers"]["content-type"].as_str().or(sol["headers"]["Content-Type"].as_str()).map(str::to_string).or_else(|| Some("text/html; charset=utf-8".into()));
+    let final_url = sol["url"].as_str().filter(|u| !u.is_empty()).unwrap_or(url).to_string();
+    Some(Fetched { bytes: page.as_bytes().to_vec(), content_type, final_url, status })
+}
+
+/// What `download_to` wrote.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Downloaded {
+    pub bytes: u64,
+    /// The URL after redirects.
+    pub final_url: String,
+    pub content_type: Option<String>,
+    /// The file name the host gave (`Content-Disposition`), if it did.
+    pub file_name: Option<String>,
+}
+
+/// The file name in a `Content-Disposition` header: `filename*=UTF-8''..`
+/// first, then `filename="..."`.
+pub fn disposition_name(v: &str) -> Option<String> {
+    let lower = v.to_ascii_lowercase();
+    if let Some(i) = lower.find("filename*=") {
+        let rest = &v[i + 10..];
+        let rest = rest.split(';').next().unwrap_or("").trim();
+        let value = rest.rsplit("''").next().unwrap_or(rest).trim_matches('"');
+        let decoded = percent_encoding::percent_decode_str(value).decode_utf8_lossy().into_owned();
+        if !decoded.is_empty() {
+            return Some(decoded);
+        }
+    }
+    if let Some(i) = lower.find("filename=") {
+        let rest = v[i + 9..].trim_start();
+        let value = if let Some(q) = rest.strip_prefix('"') { q.split('"').next().unwrap_or("") } else { rest.split(';').next().unwrap_or("").trim() };
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+    }
+    None
 }
 
 /// Which route a request should leave through.
@@ -808,6 +895,140 @@ impl Fetcher {
         self.run(client, &choice.route, &host, &with_params, url, &all_headers, &contexts).await.map_err(|e| if with_params == url { e } else { e.shown_as(&with_params, url) })
     }
 
+    /// Download a (large) file to `path`, a piece at a time: for game
+    /// archives of many gigabytes, which `get` would hold in memory. The
+    /// same pacing, routes, cookies, bandwidth rules and challenge
+    /// solving as `get_for`, but no size limit and no speed limit (the
+    /// owner's choice for Nexus). Bytes go to `<path>.part` first and
+    /// are renamed when whole; a `.part` already there is carried on
+    /// from where it stopped when the host allows it (a Range request).
+    /// `progress(done, total)` is called as pieces arrive; returning
+    /// false stops the download (`NetError::Stopped`), keeping the part.
+    pub async fn download_to(
+        &self,
+        route: Option<&str>,
+        url: &str,
+        headers: &[(String, String)],
+        contexts: &[String],
+        path: &std::path::Path,
+        mut progress: impl FnMut(u64, Option<u64>) -> bool + Send,
+    ) -> Result<Downloaded> {
+        use tokio::io::AsyncWriteExt;
+        let parsed = url::Url::parse(url).map_err(|_| NetError::Url(url.to_string()))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(NetError::Url(url.to_string()));
+        }
+        let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+        let routing = self.routing();
+        let choice = Self::choose(&routing, route, url)?;
+        let client = if choice.route.is_empty() { &routing.base } else { routing.clients.get(&choice.route).unwrap_or(&routing.base) };
+        let mut all_headers: Vec<(String, String)> =
+            routing.headers.iter().filter(|h| domain_matches(&h.domain, &host)).map(|h| (h.name.clone(), h.value.clone())).collect();
+        all_headers.extend(headers.iter().cloned());
+        let contexts = self.contexts_for(&host, contexts);
+        let file_err = |p: &std::path::Path, e: std::io::Error| NetError::File { path: p.display().to_string(), message: e.to_string() };
+        let part = path.with_extension(match path.extension().and_then(|e| e.to_str()) {
+            Some(ext) => format!("{ext}.part"),
+            None => "part".to_string(),
+        });
+        if let Some(dir) = part.parent() {
+            tokio::fs::create_dir_all(dir).await.map_err(|e| file_err(dir, e))?;
+        }
+        let mut solved_here = false;
+        loop {
+            let have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+            self.await_bandwidth(url, &contexts).await?;
+            let permit = self.polite(&host).await;
+            let mut req = client.get(url);
+            let solved_ua = self.solved.lock().expect("solved lock poisoned").get(&host).map(|s| s.user_agent.clone()).filter(|ua| !ua.is_empty());
+            if let Some(ua) = solved_ua {
+                req = req.header(reqwest::header::USER_AGENT, ua);
+            }
+            for (name, value) in &all_headers {
+                req = req.header(name.as_str(), value.as_str());
+            }
+            if have > 0 {
+                req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
+            }
+            let wrap = |source: reqwest::Error| NetError::Request { url: url.to_string(), source };
+            let mut res = match req.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    self.record_bandwidth(&contexts, 0);
+                    return Err(wrap(e));
+                }
+            };
+            // the slot is for asking; the bytes come at their own pace
+            drop(permit);
+            let status = res.status();
+            if !status.is_success() {
+                self.record_bandwidth(&contexts, 0);
+                if is_challenge(&mut res).await && !solved_here {
+                    self.solve(&choice.route, &host, url, Instant::now()).await?;
+                    solved_here = true;
+                    continue;
+                }
+                let outcome: Result<Fetched> = Err(NetError::Status { status: status.as_u16(), url: url.to_string() });
+                self.note_rate_limit(&host, &outcome).await;
+                let Err(failed) = outcome else { unreachable!("made as an error just above") };
+                return Err(failed);
+            }
+            let resumed = have > 0 && status == StatusCode::PARTIAL_CONTENT;
+            let start = if resumed { have } else { 0 };
+            let total = res.content_length().map(|n| n + start);
+            let content_type = res.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_string);
+            let file_name = res
+                .headers()
+                .get(reqwest::header::CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(disposition_name);
+            let final_url = res.url().to_string();
+            let mut file = tokio::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .append(resumed)
+                .truncate(!resumed)
+                .open(&part)
+                .await
+                .map_err(|e| file_err(&part, e))?;
+            let mut done = start;
+            let mut got = 0u64;
+            if !progress(done, total) {
+                return Err(NetError::Stopped);
+            }
+            loop {
+                let chunk = match res.chunk().await {
+                    Ok(Some(c)) => c,
+                    Ok(None) => break,
+                    Err(e) => {
+                        file.flush().await.map_err(|e| file_err(&part, e))?;
+                        self.record_bandwidth(&contexts, got);
+                        return Err(wrap(e));
+                    }
+                };
+                file.write_all(&chunk).await.map_err(|e| file_err(&part, e))?;
+                done += chunk.len() as u64;
+                got += chunk.len() as u64;
+                self.stats.bytes_in.fetch_add(chunk.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                if !progress(done, total) {
+                    file.flush().await.map_err(|e| file_err(&part, e))?;
+                    self.record_bandwidth(&contexts, got);
+                    return Err(NetError::Stopped);
+                }
+            }
+            file.flush().await.map_err(|e| file_err(&part, e))?;
+            drop(file);
+            self.record_bandwidth(&contexts, got);
+            if let Some(t) = total
+                && done < t
+            {
+                return Err(NetError::File { path: part.display().to_string(), message: format!("the host stopped after {done} of {t} bytes") });
+            }
+            tokio::fs::rename(&part, path).await.map_err(|e| file_err(path, e))?;
+            return Ok(Downloaded { bytes: done, final_url, content_type, file_name });
+        }
+    }
+
     /// GET through the base client whatever the routes say: for things on
     /// the LAN such as FlareSolverr.
     pub async fn get_base(&self, url: &str) -> Result<Fetched> {
@@ -830,6 +1051,9 @@ impl Fetcher {
     ) -> Result<Fetched> {
         let mut attempt = 0u32;
         let mut solved_here = false;
+        // the page as FlareSolverr's browser loaded it, for when the retry
+        // with its cookies is still refused (see `solver_copy`)
+        let mut solver_page: Option<Fetched> = None;
         loop {
             attempt += 1;
             self.await_bandwidth(shown, contexts).await?;
@@ -859,10 +1083,19 @@ impl Fetcher {
                 Err(NetError::Challenge { status, .. }) if !solved_here => {
                     let failed_at = Instant::now();
                     tracing::info!(url = shown, route, status, "challenge page; asking the solver");
-                    self.solve(route, host, url, failed_at).await?;
+                    solver_page = self.solve(route, host, url, failed_at).await?;
                     solved_here = true;
                 }
                 Err(NetError::Challenge { url, status, .. }) => {
+                    // Some sites (F95zone) tie the pass to the browser's own
+                    // connection, so this client is refused even with its
+                    // cookies and user agent: the solver's copy of a page
+                    // stands in.
+                    if let Some(page) = solver_page.take() {
+                        tracing::info!(url = shown, route, "still challenged after solving; using the solver's copy of the page");
+                        self.record_bandwidth(contexts, page.bytes.len() as u64);
+                        return Ok(page);
+                    }
                     return Err(NetError::Challenge { url, status, solved: true });
                 }
                 Err(e) if attempt <= self.cfg.retries && is_transient(&e) => {
@@ -904,7 +1137,9 @@ impl Fetcher {
     /// Ask FlareSolverr to pass the challenge for `url` through the same
     /// exit as `route`, then keep its clearance cookies (in the shared jar)
     /// and user agent (per host) for the retry and every later request.
-    async fn solve(&self, route: &str, host: &str, url: &str, failed_at: Instant) -> Result<()> {
+    /// Gives the solver's copy of the page too, when it has one worth
+    /// standing in (see [`solver_copy`]).
+    async fn solve(&self, route: &str, host: &str, url: &str, failed_at: Instant) -> Result<Option<Fetched>> {
         let _one = self.solving.lock().await;
         let routing = self.routing();
         if routing.solver_url.is_empty() {
@@ -915,7 +1150,7 @@ impl Fetcher {
         if let Some(s) = self.solved.lock().expect("solved lock poisoned").get(host)
             && s.at > failed_at
         {
-            return Ok(()); // another request solved it meanwhile
+            return Ok(None); // another request solved it meanwhile
         }
         let proxy = if route.is_empty() {
             self.cfg.proxy.clone().unwrap_or_default()
@@ -1025,7 +1260,7 @@ impl Fetcher {
             },
         );
         tracing::info!(host, cookies = n, elapsed_ms = started.elapsed().as_millis() as u64, "challenge solved");
-        Ok(())
+        Ok(solver_copy(url, sol))
     }
 
     /// Where a route (None or "" = base) comes out, by a geolocation lookup.
@@ -1092,7 +1327,7 @@ impl Fetcher {
                 route: key,
                 expected,
                 actual: if exit.country.is_empty() { "an unknown country".into() } else { exit.country },
-                ip: exit.ip,
+                ip: mask_ip(&exit.ip),
             });
         }
         self.exits
@@ -1282,7 +1517,7 @@ async fn is_challenge(res: &mut reqwest::Response) -> bool {
         .any(|m| text.contains(m))
 }
 
-fn is_transient(e: &NetError) -> bool {
+pub fn is_transient(e: &NetError) -> bool {
     match e {
         NetError::Status { status, .. } => {
             *status == StatusCode::TOO_MANY_REQUESTS.as_u16() || (500..600).contains(status)
@@ -1351,6 +1586,53 @@ mod tests {
             Some("application/octet-stream")
         );
         assert_eq!(got.status, 200);
+    }
+
+    #[tokio::test]
+    async fn downloads_go_to_a_file_and_carry_on_from_a_part() {
+        let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let served = body.clone();
+        let base = serve(Router::new().route(
+            "/game.zip",
+            get(move |headers: axum::http::HeaderMap| {
+                let served = served.clone();
+                async move {
+                    let from = headers
+                        .get("range")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.strip_prefix("bytes="))
+                        .and_then(|v| v.trim_end_matches('-').parse::<usize>().ok());
+                    match from {
+                        Some(n) => (StatusCode::PARTIAL_CONTENT, [("content-disposition", "attachment; filename=\"Game 1.0.zip\"")], served[n..].to_vec()).into_response(),
+                        None => (StatusCode::OK, [("content-disposition", "attachment; filename=\"Game 1.0.zip\"")], served).into_response(),
+                    }
+                }
+            }),
+        ))
+        .await;
+        let f = Fetcher::new(NetConfig { per_domain_min_delay_ms: 0, ..Default::default() }).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.zip");
+        // stopped part way: the part stays
+        let err = f.download_to(None, &format!("{base}/game.zip"), &[], &[], &path, |done, _| done < 50_000).await.unwrap_err();
+        assert!(matches!(err, NetError::Stopped), "{err}");
+        let part = dir.path().join("a.zip.part");
+        let kept = std::fs::metadata(&part).unwrap().len();
+        assert!((50_000..200_000).contains(&kept), "{kept}");
+        // carried on with a Range request, whole in the end
+        let got = f.download_to(None, &format!("{base}/game.zip"), &[], &[], &path, |_, _| true).await.unwrap();
+        assert_eq!(got.bytes, 200_000);
+        assert_eq!(got.file_name.as_deref(), Some("Game 1.0.zip"));
+        assert_eq!(std::fs::read(&path).unwrap(), body);
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn file_names_are_read_from_the_disposition() {
+        assert_eq!(disposition_name("attachment; filename=\"a b.7z\"").as_deref(), Some("a b.7z"));
+        assert_eq!(disposition_name("attachment; filename*=UTF-8''Caf%C3%A9.zip; filename=\"x\"").as_deref(), Some("Café.zip"));
+        assert_eq!(disposition_name("attachment; filename=plain.rar").as_deref(), Some("plain.rar"));
+        assert_eq!(disposition_name("inline"), None);
     }
 
     #[tokio::test]
@@ -1576,6 +1858,56 @@ mod tests {
         assert_eq!(f.solved_hosts().len(), 1);
     }
 
+    /// A site that refuses this client even with the solver's cookies and
+    /// user agent (F95zone ties its pass to the browser's connection): a
+    /// page comes from the solver's copy; a picture never does.
+    #[tokio::test]
+    async fn a_page_still_refused_after_solving_comes_from_the_solvers_copy() {
+        use axum::routing::post;
+        static SITE_HITS: AtomicU32 = AtomicU32::new(0);
+        let refuse = || async {
+            SITE_HITS.fetch_add(1, Ordering::SeqCst);
+            (axum::http::StatusCode::FORBIDDEN, [("cf-mitigated", "challenge")], "<title>Just a moment...</title>").into_response()
+        };
+        let site = serve(Router::new().route("/threads/a.1/", get(refuse)).route("/pic.png", get(refuse))).await;
+        let solver = serve(Router::new().route(
+            "/v1",
+            post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
+                axum::Json(serde_json::json!({
+                    "status": "ok",
+                    "solution": {
+                        "url": body["url"],
+                        "status": 200,
+                        "cookies": [{"name": "cf_clearance", "value": "ok", "domain": "localhost", "path": "/"}],
+                        "userAgent": "SolvedUA",
+                        "response": "<html>the thread</html>"
+                    }
+                }))
+            }),
+        ))
+        .await;
+        let f = Fetcher::new(NetConfig { per_domain_min_delay_ms: 0, retries: 0, ..Default::default() }).unwrap();
+        f.apply(&NetworkSettings { flaresolverr_url: solver, ..Default::default() }, &[]).unwrap();
+        let port = site.rsplit(':').next().unwrap().to_string();
+        let page = f.get(&format!("http://localhost:{port}/threads/a.1/")).await.unwrap();
+        assert_eq!(String::from_utf8(page.bytes).unwrap(), "<html>the thread</html>");
+        assert_eq!(page.status, 200);
+        assert_eq!(SITE_HITS.load(Ordering::SeqCst), 2, "challenge, the refused retry, then the copy");
+        // a picture: FlareSolverr's copy would be its own wrapper page
+        let err = f.get(&format!("http://localhost:{port}/pic.png")).await.unwrap_err();
+        assert!(matches!(err, NetError::Challenge { solved: true, .. }), "{err}");
+    }
+
+    #[test]
+    fn the_solvers_copy_is_only_a_page_it_got() {
+        let sol = |status: u64, page: &str| serde_json::json!({"status": status, "response": page, "url": ""});
+        assert!(solver_copy("https://f95zone.to/threads/a.1/", &sol(200, "<html>x</html>")).is_some());
+        assert!(solver_copy("https://f95zone.to/threads/a.1/", &sol(403, "<html>x</html>")).is_none());
+        assert!(solver_copy("https://f95zone.to/threads/a.1/", &sol(200, "  ")).is_none());
+        assert!(solver_copy("https://attachments.f95zone.to/2024/01/a.PNG", &sol(200, "<html>x</html>")).is_none());
+        assert_eq!(solver_copy("https://f95zone.to/t/", &sol(200, "<p>")).unwrap().final_url, "https://f95zone.to/t/");
+    }
+
     #[test]
     fn domain_params_are_appended_once() {
         let params = vec![
@@ -1737,8 +2069,12 @@ mod tests {
         assert!(f.verify_route("missing").await.unwrap().is_none());
         // The real lookup needs the network; only the shape of a mismatch is
         // asserted here.
-        let err = NetError::WrongExit { route: "jp".into(), expected: "JP".into(), actual: "US".into(), ip: "1.2.3.4".into() };
+        let err = NetError::WrongExit { route: "jp".into(), expected: "JP".into(), actual: "US".into(), ip: mask_ip("1.2.3.4") };
         assert!(err.to_string().contains("exits in US"), "{err}");
+        assert!(!err.to_string().contains("1.2.3.4"), "{err}");
+        assert_eq!(mask_ip("203.0.113.9"), "203.x.x.x");
+        assert_eq!(mask_ip("2001:db8::1"), "2001:…");
+        assert_eq!(mask_ip(""), "address unknown");
     }
 
     #[tokio::test]

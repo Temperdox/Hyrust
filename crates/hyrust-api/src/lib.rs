@@ -11,6 +11,7 @@ pub mod accounts;
 pub mod backup;
 pub mod booru;
 pub mod discovery;
+pub mod friends;
 pub mod guard;
 pub mod identity;
 mod auth;
@@ -18,6 +19,7 @@ mod handlers;
 pub mod hybooru;
 pub mod hydrus;
 pub mod metrics;
+pub mod nexus;
 pub mod presence;
 pub mod access;
 pub mod server_log;
@@ -89,6 +91,15 @@ pub struct AppState {
     pub backup: backup::BackupState,
     /// Counts wrong passwords and sign-ups, to slow guessing and floods.
     pub guard: guard::Guard,
+    /// Nexus's queue: site checks and downloads to the NAS. The daemon
+    /// starts it; tests may leave it idle.
+    pub nexus: Arc<hyrust_nexus::Nexus>,
+}
+
+/// Nexus's queue for a library, sharing the job runner's fetcher (and so
+/// its pacing, routes and cookies).
+pub fn nexus_for(library: &Arc<Library>, jobs: &Arc<hyrust_jobs::Runner>) -> Arc<hyrust_nexus::Nexus> {
+    hyrust_nexus::Nexus::new(Arc::clone(library), Arc::clone(jobs.fetcher()))
 }
 
 pub type SharedState = Arc<AppState>;
@@ -127,7 +138,8 @@ impl From<LibraryError> for ApiError {
             | LibraryError::NoSuchService(_)
             | LibraryError::NoSuchJob(_)
             | LibraryError::NoSuchSubscription(_)
-            | LibraryError::NoSuchPage(_) => StatusCode::NOT_FOUND,
+            | LibraryError::NoSuchPage(_)
+            | LibraryError::NoSuchGame(_) => StatusCode::NOT_FOUND,
             LibraryError::Forbidden(_) => StatusCode::FORBIDDEN,
             LibraryError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             LibraryError::Query(_) | LibraryError::Tag(_) | LibraryError::Invalid(_) => {
@@ -254,6 +266,38 @@ pub fn router(state: SharedState) -> Router {
                 .delete(handlers::page_delete),
         )
         .route("/pages/{id}/files", get(handlers::page_files))
+        .route("/nexus/search", post(nexus::search))
+        .route("/nexus/tags", get(nexus::tags))
+        .route("/nexus/games", post(nexus::add_game))
+        .route("/nexus/games/from-url", post(nexus::add_game_from_url))
+        .route("/nexus/games/take", post(friends::take))
+        .route("/nexus/games/have", post(friends::have))
+        .route("/nexus/sharing", get(friends::get_sharing).put(friends::put_sharing))
+        .route("/nexus/people", get(friends::owner_people))
+        .route("/nexus/games/{id}", get(nexus::get_game).patch(nexus::edit_game).delete(nexus::delete_game))
+        .route("/nexus/games/{id}/cover", axum::routing::put(nexus::put_cover).layer(axum::extract::DefaultBodyLimit::max(33 * 1024 * 1024)))
+        .route("/nexus/games/{id}/banner", axum::routing::put(nexus::put_banner).layer(axum::extract::DefaultBodyLimit::max(33 * 1024 * 1024)))
+        .route("/nexus/games/{id}/screenshots", axum::routing::put(nexus::add_screenshot).layer(axum::extract::DefaultBodyLimit::max(33 * 1024 * 1024)))
+        .route("/nexus/games/{id}/screenshots/{name}", axum::routing::delete(nexus::remove_screenshot))
+        .route("/nexus/games/{id}/pictures", get(nexus::pictures))
+        .route("/nexus/games/{id}/picture", post(nexus::set_picture))
+        .route("/nexus/images/{name}", get(nexus::image))
+        .route("/nexus/import/gamevault", post(nexus::import_gamevault))
+        .route("/nexus/settings", get(nexus::get_settings).put(nexus::put_settings))
+        .route("/nexus/check", post(nexus::check))
+        .route("/nexus/tasks", get(nexus::tasks))
+        .route("/nexus/tasks/{id}", axum::routing::delete(nexus::remove_task))
+        .route("/nexus/tasks/{id}/{what}", post(nexus::control_task))
+        .route("/nexus/games/{id}/download", post(nexus::download))
+        // archives are games: many GB, streamed both ways
+        .route("/nexus/games/{id}/archives", axum::routing::put(nexus::put_archive).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route("/nexus/games/{id}/archives/{name}", get(nexus::get_archive).delete(nexus::delete_archive))
+        .route("/nexus/games/{id}/install", axum::routing::put(nexus::put_install))
+        .route("/nexus/games/{id}/played", post(nexus::played))
+        .route("/nexus/games/{id}/folder", get(nexus::folder).put(nexus::put_folder).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route("/nexus/games/{id}/place", get(nexus::game_place))
+        .route("/nexus/games/{id}/folder-finish", post(nexus::finish_folder))
+        .route("/nexus/games/{id}/folder/{*path}", get(nexus::folder_file).put(nexus::put_folder_file).layer(axum::extract::DefaultBodyLimit::disable()))
         .route(
             "/search",
             get(handlers::search_get).post(handlers::search_post),
@@ -300,6 +344,15 @@ pub fn router(state: SharedState) -> Router {
             post(handlers::import_upload)
                 .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024 * 1024)),
         )
+        .route("/fingerprints", get(handlers::fingerprints_list).post(handlers::fingerprints_create))
+        .route("/fingerprints/{key}", get(handlers::fingerprint_get).delete(handlers::fingerprint_delete))
+        .route("/fingerprints/{key}/next", get(handlers::fingerprint_next))
+        .route("/fingerprints/{key}/scores", post(handlers::fingerprint_scores).layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)))
+        .route("/fingerprints/{key}/detail/{file}", post(handlers::fingerprint_detail).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)))
+        .route("/fingerprints/{key}/tags", get(handlers::fingerprint_tags))
+        .route("/fingerprints/{key}/uncond", get(handlers::fingerprint_uncond).post(handlers::fingerprint_uncond_put).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)))
+        .route("/fingerprints/{key}/embed", get(handlers::fingerprint_embed))
+        .route("/fingerprints/{key}/file", get(handlers::fingerprint_download))
         .route("/tags/autocomplete", get(handlers::autocomplete))
         .route("/tags/rules", get(handlers::tag_rules_get).put(handlers::tag_rules_put))
         .route(

@@ -13,6 +13,7 @@ hyrust-jobs = { workspace = true }
 hyrust-migrate = { workspace = true }
 hyrust-downloader = { workspace = true }
 hyrust-net = { workspace = true }
+hyrust-nexus = { workspace = true }
 axum = { workspace = true }
 axum-extra = { workspace = true }
 tokio = { workspace = true }

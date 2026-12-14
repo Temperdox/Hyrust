@@ -41,6 +41,8 @@ mod duplicates;
 mod downloads;
 mod pulse;
 mod quality;
+mod nexus_local;
+mod reach;
 mod review;
 mod share;
 mod stats;
@@ -54,10 +56,12 @@ mod keys;
 #[allow(dead_code)]
 mod kit;
 mod library;
+mod nexus;
 mod screen;
 mod search;
 mod settings;
 mod shell;
+mod shared_games;
 mod site;
 mod slideshow;
 mod stream;
@@ -415,6 +419,9 @@ fn vulkan_only() -> Option<eframe::egui_wgpu::wgpu::Backends> {
 fn main() -> anyhow::Result<()> {
     let start = std::time::Instant::now();
     let args = args()?;
+    if let Some(dir) = &args.data {
+        config::use_data_dir(dir.clone());
+    }
     if let Some(file) = &args.bench {
         bench::begin(file.clone(), start);
     }

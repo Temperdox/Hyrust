@@ -120,4 +120,18 @@ $("send").addEventListener("click", async () => {
   }
 });
 
+// The page in front, to Nexus (the game library).
+$("game").addEventListener("click", async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.url || !/^https?:/.test(tab.url)) return show("open a game's page first", "error");
+  busy(true);
+  try {
+    show("adding…");
+    const r = await chrome.runtime.sendMessage({ type: "game", url: tab.url });
+    show(r?.ok ? r.text : (r?.error ?? "failed"), r?.ok ? "ok" : "error");
+  } finally {
+    busy(false);
+  }
+});
+
 void load();

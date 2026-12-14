@@ -463,20 +463,25 @@ impl SettingsPage {
                 names.extend(d.routes.iter().map(|r| r.name.trim().to_string()).filter(|n| !n.is_empty()));
                 let mut chosen = names.iter().skip(1).position(|n| *n == d.default_route).map_or(0, |at| at + 1);
                 let shown: Vec<&str> = names.iter().map(String::as_str).collect();
-                if kit::labelled(ui, "default route for other domains", |ui| kit::select(ui, "settings-default-route", &mut chosen, &shown, 320.0)) {
-                    d.default_route = if chosen == 0 { String::new() } else { names[chosen].clone() };
-                }
-                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                // the button and its result sit on the control's own line,
+                // centred on it, not on the caption's column
+                let changed = kit::labelled(ui, "default route for other domains", |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
+                        let changed = kit::select(ui, "settings-default-route", &mut chosen, &shown, 320.0);
                         let response = ui.add(Button::new("test direct").small());
                         kit::tooltip(ui, &response, "test the direct connection (or the hyrust.toml proxy)");
                         if response.clicked() {
                             test = Some("base".to_string());
                         }
                         test_result(ui, self.tests.get("base"), t);
-                    });
+                        changed
+                    })
+                    .inner
                 });
+                if changed {
+                    d.default_route = if chosen == 0 { String::new() } else { names[chosen].clone() };
+                }
             });
         });
         if let Some(i) = remove {
@@ -507,10 +512,10 @@ impl SettingsPage {
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                kit::labelled_field(ui, "FlareSolverr url", Field::new(&mut d.flaresolverr_url).hint("http://flaresolverr:8191").width(420.0).id(Id::unique("settings-solver-url")));
-                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                kit::labelled(ui, "FlareSolverr url", |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
+                        Field::new(&mut d.flaresolverr_url).hint("http://flaresolverr:8191").width(420.0).id(Id::unique("settings-solver-url")).in_label().show(ui);
                         let response = ui.add(Button::new("test").small().enabled(!dirty && !d.flaresolverr_url.trim().is_empty()));
                         kit::tooltip(ui, &response, if dirty { "save first" } else { "ask FlareSolverr for its version" });
                         test = response.clicked();

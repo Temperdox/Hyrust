@@ -69,7 +69,7 @@ impl StreamCard {
         kit::card(ui, 16.0, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             kit::say(ui, "stream mode", 14.0, BOLD, t.text);
-            note(ui, "So the app can be shown without showing what is in it. Tags use e621's search syntax, with underscores for the spaces inside a tag. Each tag on a line counts on its own (a b catches files with either); wrap tags in parentheses to need all of them: ( a b ). Inside brackets, ~ means or and - means not, and groups nest: ( rating:explicit ( ~species:dragon ~species:wolf ) ). At the top of a line -tag spares files with that tag. Wildcards work (* everything, species:* a namespace, *dragon* any tag with the word). Kept with this app's settings only.", t);
+            note(ui, "So the app can be shown without showing what is in it. Tags use e621's search syntax, with underscores for the spaces inside a tag. Each tag on a line counts on its own (a b catches files with either); wrap tags in parentheses to need all of them: ( a b ). Inside brackets, ~ means or and - means not, and groups nest: ( rating:explicit ( ~species:dragon ~species:wolf ) ). At the top of a line -tag spares files with that tag. Wildcards work (* everything, species:* a namespace, *dragon* any tag with the word). Kept with this app's settings only, and the management view and the booru view each keep their own.", t);
             // `.stream-switches`
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;

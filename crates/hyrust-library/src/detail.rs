@@ -128,7 +128,7 @@ impl Library {
 
     /// The file's tags in a service as displayed: siblings collapsed and
     /// parents added by the rules that apply to the service.
-    fn display_names(
+    pub(crate) fn display_names(
         &self,
         read: &ReadTxn,
         service: ServiceId,

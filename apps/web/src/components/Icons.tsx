@@ -73,6 +73,18 @@ export function LogoMark() {
   );
 }
 
+/** Nexus, the game library: a game pad. */
+export function GamepadIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" {...stroke}>
+      <path d="M7 8h10a4 4 0 0 1 3.9 3.1l.9 4.2a2.5 2.5 0 0 1-4.3 2.2L15.6 16H8.4l-1.9 1.5a2.5 2.5 0 0 1-4.3-2.2l.9-4.2A4 4 0 0 1 7 8z" />
+      <path d="M8 11v3M6.5 12.5h3" />
+      <circle cx="15.5" cy="11.5" r="1.05" fill="currentColor" stroke="none" />
+      <circle cx="17.5" cy="13.5" r="1.05" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 export function GridIcon() {
   return (
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" {...stroke}>
@@ -208,10 +220,10 @@ export function GearIcon() {
   );
 }
 
-export function PlayIcon() {
+export function PlayIcon({ size = 12 }: { size?: number } = {}) {
   return (
-    <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="currentColor">
-      <path d="M7 4.5v15l12-7.5z" />
+    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" fill="currentColor">
+      <path d="M8.2 5.4C7.1 4.75 5.8 5.5 5.8 6.8V17.2C5.8 18.5 7.1 19.25 8.2 18.6L17.8 13.4C19.0 12.75 19.0 11.25 17.8 10.6Z" />
     </svg>
   );
 }
@@ -340,6 +352,56 @@ export function CogIcon() {
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" {...stroke}>
       <path d="M21.9 10.4 L21.9 13.6 L19.1 14.0 L18.5 15.6 L20.1 17.9 L17.9 20.1 L15.6 18.5 L14.0 19.1 L13.6 21.9 L10.4 21.9 L10.0 19.1 L8.4 18.5 L6.1 20.1 L3.9 17.9 L5.5 15.6 L4.9 14.0 L2.1 13.6 L2.1 10.4 L4.9 10.0 L5.5 8.4 L3.9 6.1 L6.1 3.9 L8.4 5.5 L10.0 4.9 L10.4 2.1 L13.6 2.1 L14.0 4.9 L15.6 5.5 L17.9 3.9 L20.1 6.1 L18.5 8.4 L19.1 10.0Z" />
       <circle cx="12" cy="12" r="3.5" />
+    </svg>
+  );
+}
+
+export function DownloadIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" {...stroke} strokeWidth={2}>
+      <path d="M12 3.5v11.5M7.5 10.5L12 15l4.5-4.5M4.5 15.5v2a2.5 2.5 0 0 0 2.5 2.5h10a2.5 2.5 0 0 0 2.5-2.5v-2" />
+    </svg>
+  );
+}
+
+export function HeartIcon({ size = 14, filled = false }: { size?: number; filled?: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      aria-hidden="true"
+      fill={filled ? "currentColor" : "none"}
+      stroke={filled ? "none" : "currentColor"}
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M12 20.3C12 20.3 3.4 15.1 3.4 9.1C3.4 5.9 5.9 3.8 8.6 3.8C10.3 3.8 11.4 4.7 12 6.0C12.6 4.7 13.7 3.8 15.4 3.8C18.1 3.8 20.6 5.9 20.6 9.1C20.6 15.1 12 20.3 12 20.3Z" />
+    </svg>
+  );
+}
+
+export function StarIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
+      <path d="M12 2.8L14.85 8.55L21.2 9.48L16.6 13.95L17.68 20.28L12 17.3L6.32 20.28L7.4 13.95L2.8 9.48L9.15 8.55Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function EditIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" {...stroke} strokeWidth={2}>
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
+
+export function ExternalIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" {...stroke} strokeWidth={2}>
+      <path d="M14 4h6v6M10 14L20 4M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" />
     </svg>
   );
 }

@@ -70,6 +70,8 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/api/me/presence", put(crate::presence::set))
         .route("/api/messages", get(crate::presence::conversations))
         .route("/api/messages/{user}", get(crate::presence::thread).post(crate::presence::send))
+        // friends, and the game library as others see it
+        .merge(crate::friends::router())
 }
 
 /// Whose favourites, votes, picture and the rest these are: the caller's

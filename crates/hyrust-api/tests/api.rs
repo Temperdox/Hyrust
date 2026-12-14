@@ -57,6 +57,7 @@ fn fixture(no_auth: bool) -> Fixture {
             );
             let jobs = hyrust_jobs::Runner::new(Arc::clone(&library), fetcher, 1);
             jobs.start();
+            let nexus = hyrust_api::nexus_for(&library, &jobs);
             AppState {
                 library,
                 config: ApiConfig { no_auth, ..Default::default() },
@@ -66,6 +67,7 @@ fn fixture(no_auth: bool) -> Fixture {
                 setup: Default::default(),
                 backup: Default::default(),
                 guard: Default::default(),
+                nexus,
             }
         }),
         key,
@@ -3097,6 +3099,65 @@ async fn kicks_and_bans_keep_accounts_and_addresses_out() {
 }
 
 #[tokio::test]
+async fn friends_see_the_game_library_as_the_owner_shares_it() {
+    use serde_json::{Value, json};
+    let fx = fixture(false);
+    let lib = &fx.state.library;
+    let owner = owner_actor();
+    let olive = lib.create_user(&owner, "olive", "password1", hyrust_core::Role::Owner).unwrap().id;
+    let ann = lib.create_user(&owner, "ann", "password1", hyrust_core::Role::User).unwrap().id;
+    lib.create_user(&owner, "bob", "password1", hyrust_core::Role::User).unwrap();
+    async fn sign_in(fx: &Fixture, name: &str) -> [(&'static str, String); 1] {
+        let (status, h, _) = booru_call(fx, "POST", "/auth/login", &[], Some(json!({"name": name, "password": "password1"}))).await;
+        assert_eq!(status, StatusCode::OK);
+        [("cookie", h.get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string())]
+    }
+    async fn go(fx: &Fixture, method: &str, path: &str, who: &[(&str, String)], body: Option<Value>) -> (StatusCode, Value) {
+        let (status, _, bytes) = booru_call(fx, method, path, who, body).await;
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+    let (as_olive, as_ann, as_bob) = (sign_in(&fx, "olive").await, sign_in(&fx, "ann").await, sign_in(&fx, "bob").await);
+    let game = lib
+        .add_game(&hyrust_api_types::GameBody { title: Some("Meadowkeep".into()), notes: Some("my own walkthrough".into()), disliked: Some(true), ..Default::default() }, None)
+        .unwrap();
+
+    // a request, found by name, and its answer
+    let (status, found) = go(&fx, "GET", "/api/people?like=oli", &as_ann, None).await;
+    assert_eq!((status, found[0]["user_id"].as_u64()), (StatusCode::OK, Some(olive as u64)));
+    let (_, asked) = go(&fx, "POST", &format!("/api/friends/{olive}"), &as_ann, None).await;
+    assert_eq!(asked["friends"], false);
+    let (_, waiting) = go(&fx, "GET", "/api/friends", &as_olive, None).await;
+    assert_eq!(waiting["incoming"][0]["name"], "ann");
+    let (_, asked) = go(&fx, "POST", &format!("/api/friends/{ann}"), &as_olive, None).await;
+    assert_eq!(asked["friends"], true);
+
+    // nothing is shared until the owner says
+    let (_, seen) = go(&fx, "GET", "/api/games/access", &as_ann, None).await;
+    assert_eq!(seen["library"], false);
+    assert_eq!(go(&fx, "GET", &format!("/api/games/{}", game.id), &as_ann, None).await.0, StatusCode::FORBIDDEN);
+    lib.set_nexus_sharing(hyrust_api_types::NexusSharing {
+        library: hyrust_api_types::Audience { friends: true, ..Default::default() },
+        bad: hyrust_api_types::Audience { friends: true, ..Default::default() },
+        ..Default::default()
+    })
+    .unwrap();
+    let (_, seen) = go(&fx, "GET", "/api/games/access", &as_ann, None).await;
+    assert_eq!((seen["library"].as_bool(), seen["rating"].as_bool(), seen["owner"].as_str()), (Some(true), Some(false), Some("olive")));
+    let (status, list) = go(&fx, "POST", "/api/games/search", &as_ann, Some(json!({}))).await;
+    assert_eq!((status, list["total"].as_u64(), list["games"][0]["bad"].as_bool()), (StatusCode::OK, Some(1), Some(true)));
+    assert!(list["games"][0]["rating"].is_null());
+    let (status, page) = go(&fx, "GET", &format!("/api/games/{}", game.id), &as_ann, None).await;
+    assert_eq!((status, page["title"].as_str()), (StatusCode::OK, Some("Meadowkeep")));
+    assert!(!page.to_string().contains("walkthrough") && page.get("archives").is_none() && page.get("notes").is_none());
+    assert_eq!(go(&fx, "GET", &format!("/api/games/images/{}-cover-x.png", game.id), &as_ann, None).await.0, StatusCode::NOT_FOUND);
+    // a stranger sees nothing
+    assert_eq!(go(&fx, "POST", "/api/games/search", &as_bob, Some(json!({}))).await.0, StatusCode::FORBIDDEN);
+    // unfriended, ann sees nothing either
+    assert_eq!(go(&fx, "DELETE", &format!("/api/friends/{olive}"), &as_ann, None).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(go(&fx, "GET", &format!("/api/games/{}", game.id), &as_ann, None).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn accounts_see_who_is_here_and_write_to_each_other() {
     use serde_json::{Value, json};
     let fx = fixture(false);
@@ -3357,4 +3418,279 @@ async fn the_companion_asks_first_and_uploads_keep_their_address() {
 
 fn urlencoding(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// Little-endian 16-bit floats in base64, as the ComfyUI node sends them.
+fn f16_base64(values: &[f32]) -> String {
+    let bytes: Vec<u8> = values.iter().flat_map(|v| hyrust_library::fingerprints::f16_bits(*v).to_le_bytes()).collect();
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+fn f16_values(bytes: &[u8]) -> Vec<f32> {
+    bytes.chunks_exact(2).map(|b| hyrust_library::fingerprints::f32_of(u16::from_le_bytes([b[0], b[1]]))).collect()
+}
+
+/// A fingerprint map from search to finished fingerprints: the size floor,
+/// tiers by rank, a tier too thin falling back to the tag's average, pass
+/// two for the top tag only, and averaging several tags.
+#[tokio::test]
+async fn a_fingerprint_map_is_built_in_two_passes_and_averaged_by_tag_and_tier() {
+    let fx = fixture(true);
+    let lib = Arc::clone(&fx.state.library);
+    // ten 600 px pictures tagged fp, and fp-even or fp-odd; picture i is
+    // scored i and its small vector is [i, 1, 0, -i]
+    let mut number = std::collections::HashMap::new();
+    for i in 0..10u8 {
+        let parity = if i % 2 == 0 { "fp-even" } else { "fp-odd" };
+        let opts = ImportOptions { tags: vec!["fp".parse().unwrap(), parity.parse().unwrap()], ..Default::default() };
+        let got = lib.import_bytes(png(600, 600, 40 + i), None, &opts).unwrap();
+        number.insert(got.id, f32::from(i));
+    }
+    // one too small for the floor
+    let small = ImportOptions { tags: vec!["fp".parse().unwrap()], ..Default::default() };
+    lib.import_bytes(png(500, 900, 99), None, &small).unwrap();
+
+    let body = serde_json::json!({
+        "name": "test map", "terms": ["fp"], "encoder": "test", "scorer": "test",
+        "settings": {"min_short_side": 512, "min_group": 2, "detailed_tags": 1, "high_percent": 20.0, "low_percent": 30.0}
+    });
+    let (status, json, _) = call(&fx, "POST", "/api/v1/fingerprints", None, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!((json["files"].as_u64(), json["stage"].as_str()), (Some(10), Some("scoring")), "{json}");
+
+    let (_, next, _) = call(&fx, "GET", "/api/v1/fingerprints/test%20map/next?limit=64", None, None).await;
+    assert_eq!(next["stage"], "scoring");
+    let files: Vec<u32> = next["files"].as_array().unwrap().iter().map(|f| f["id"].as_u64().unwrap() as u32).collect();
+    assert_eq!(files.len(), 10);
+    // picture 0 "would not decode"; the rest are scored
+    let skipped: Vec<u32> = files.iter().copied().filter(|f| number[f] == 0.0).collect();
+    let items: Vec<serde_json::Value> = files
+        .iter()
+        .filter(|f| number[f] != 0.0)
+        .map(|f| {
+            let i = number[f];
+            serde_json::json!({"id": f, "score": i, "vector": f16_base64(&[i, 1.0, 0.0, -i])})
+        })
+        .collect();
+    let (status, json, _) = call(&fx, "POST", "/api/v1/fingerprints/test%20map/scores", None, Some(serde_json::json!({"items": items, "skipped": skipped}))).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!((json["scored"].as_u64(), json["skipped"].as_u64()), (Some(9), Some(1)), "{json}");
+
+    // pass one is over: nine ranked, two high (9, 8), three low (1, 2, 3);
+    // pass two wants the top tag's (fp's) nine pictures
+    let (_, next, _) = call(&fx, "GET", "/api/v1/fingerprints/test%20map/next?limit=64", None, None).await;
+    assert_eq!(next["stage"], "detailing", "{next}");
+    assert_eq!(next["files"].as_array().unwrap().len(), 9);
+    let (_, info, _) = call(&fx, "GET", "/api/v1/fingerprints/test%20map", None, None).await;
+    assert_eq!((info["high_from"].as_f64(), info["mid_from"].as_f64()), (Some(8.0), Some(4.0)), "{info}");
+    assert_eq!((info["tags"].as_u64(), info["detailed_tags"].as_u64()), (Some(3), Some(1)), "{info}");
+
+    let (_, tags, _) = call(&fx, "GET", "/api/v1/fingerprints/test%20map/tags", None, None).await;
+    let even = tags.as_array().unwrap().iter().find(|t| t["tag"] == "fp-even").unwrap();
+    // fp-even has 8 high, 4 and 6 mid, 2 low: only mid has two
+    assert_eq!((even["count"].as_u64(), even["high"].as_u64(), even["mid"].as_u64(), even["low"].as_u64()), (Some(4), Some(1), Some(2), Some(1)));
+    assert_eq!(even["tiers"], serde_json::json!(["mid"]));
+
+    // the small fingerprints are ready before pass two
+    let (status, _, bytes) = call(&fx, "GET", "/api/v1/fingerprints/test%20map/embed?tags=fp&tier=high", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(f16_values(&bytes), [8.5, 1.0, 0.0, -8.5]);
+    // fp-even has no high tier of its own: its average over all, (2+4+6+8)/4;
+    // averaged with fp's high, and a tag the map lacks is named
+    let req = Request::builder().uri("/api/v1/fingerprints/test%20map/embed?tags=fp,fp-even,nothing&tier=high").body(Body::empty()).unwrap();
+    let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+    assert_eq!(res.headers()["x-shape"], "1,4");
+    assert_eq!(res.headers()["x-used"], "high%2Ffp,all%2Ffp-even");
+    assert_eq!(res.headers()["x-missing"], "nothing");
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(f16_values(&bytes), [6.75, 1.0, 0.0, -6.75]);
+    // rescaled, fp's high average [8.5, 1, 0, -8.5] takes its members'
+    // average length: pictures 8 and 9, |[i, 1, 0, -i]| = sqrt(2 i² + 1)
+    let (_, _, bytes) = call(&fx, "GET", "/api/v1/fingerprints/test%20map/embed?tags=fp&tier=high&rescale=true", None, None).await;
+    let got = f16_values(&bytes);
+    let want = (((2.0f32 * 64.0 + 1.0).sqrt() + (2.0f32 * 81.0 + 1.0).sqrt()) / 2.0) / (2.0f32 * 8.5 * 8.5 + 1.0).sqrt();
+    for (g, w) in got.iter().zip([8.5 * want, want, 0.0, -8.5 * want]) {
+        assert!((g - w).abs() < 0.02, "{got:?}");
+    }
+    let (status, json, _) = call(&fx, "GET", "/api/v1/fingerprints/test%20map/embed?tags=fp&kind=detailed", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "no detailed ones yet: {json}");
+
+    // pass two: each picture's detailed vector is 2 × 3 of its number
+    for f in next["files"].as_array().unwrap() {
+        let id = f["id"].as_u64().unwrap() as u32;
+        let values = vec![number[&id]; 6];
+        let bytes: Vec<u8> = values.iter().flat_map(|v| hyrust_library::fingerprints::f16_bits(*v).to_le_bytes()).collect();
+        let req = Request::builder().method("POST").uri(format!("/api/v1/fingerprints/test%20map/detail/{id}?tokens=2&width=3")).body(Body::from(bytes)).unwrap();
+        let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+    let (_, next, _) = call(&fx, "GET", "/api/v1/fingerprints/test%20map/next", None, None).await;
+    assert_eq!((next["stage"].as_str(), next["left"].as_u64()), (Some("done"), Some(0)), "{next}");
+    let req = Request::builder().uri("/api/v1/fingerprints/test%20map/embed?tags=fp&tier=mid&kind=detailed").body(Body::empty()).unwrap();
+    let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+    assert_eq!(res.headers()["x-shape"], "1,2,3");
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(f16_values(&bytes), [5.5; 6], "mid is 4, 5, 6 and 7");
+    // the only detailed tag is fp: fp-odd has none
+    let (status, _, _) = call(&fx, "GET", "/api/v1/fingerprints/test%20map/embed?tags=fp-odd&kind=detailed", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // the negative side: zeros for the small vectors, the blank picture's
+    // detailed vectors once the builder has sent them
+    let (status, _, bytes) = call(&fx, "GET", "/api/v1/fingerprints/test%20map/uncond?kind=pooled", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(f16_values(&bytes), [0.0; 4]);
+    let (status, _, _) = call(&fx, "GET", "/api/v1/fingerprints/test%20map/uncond?kind=detailed", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let blank: Vec<u8> = [0.25f32; 6].iter().flat_map(|v| hyrust_library::fingerprints::f16_bits(*v).to_le_bytes()).collect();
+    let req = Request::builder().method("POST").uri("/api/v1/fingerprints/test%20map/uncond?tokens=2&width=3").body(Body::from(blank)).unwrap();
+    assert_eq!(router(Arc::clone(&fx.state)).oneshot(req).await.unwrap().status(), StatusCode::NO_CONTENT);
+    let req = Request::builder().uri("/api/v1/fingerprints/test%20map/uncond?kind=detailed").body(Body::empty()).unwrap();
+    let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+    assert_eq!(res.headers()["x-shape"], "1,2,3");
+    assert_eq!(f16_values(&res.into_body().collect().await.unwrap().to_bytes()), [0.25; 6]);
+
+    // the finished file is a safetensors file anyone can load
+    let (status, _, bytes) = call(&fx, "GET", "/api/v1/fingerprints/test%20map/file?kind=detailed", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let n = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+    let header: serde_json::Value = serde_json::from_slice(&bytes[8..8 + n]).unwrap();
+    assert_eq!(header["mid/fp"]["shape"], serde_json::json!([1, 2, 3]));
+    assert_eq!(header["__metadata__"]["hyrust_map"], "test map");
+
+    // a read-only key may read maps but not build them
+    let locked = fixture(false);
+    let (status, _, _) = call(&locked, "GET", "/api/v1/fingerprints", Some(&locked.read_only_key), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(&locked, "POST", "/api/v1/fingerprints", Some(&locked.read_only_key), Some(serde_json::json!({"name": "x", "terms": ["red"]}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = call(&locked, "POST", "/api/v1/fingerprints", Some(&locked.key), Some(serde_json::json!({"name": "x", "terms": ["red"]}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(&fx, "DELETE", "/api/v1/fingerprints/test%20map", None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list, _) = call(&fx, "GET", "/api/v1/fingerprints", None, None).await;
+    assert_eq!(list, serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn nexus_games_are_added_searched_and_hidden_like_files() {
+    use serde_json::json;
+    let fx = fixture(false);
+    // a read-only key sees games but may not add them
+    let (s, _, _) = call(&fx, "POST", "/api/v1/nexus/games", Some(&fx.read_only_key), Some(json!({"title": "Nope"}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, a, _) = call(&fx, "POST", "/api/v1/nexus/games", Some(&fx.key), Some(json!({"title": "Alpha", "tags": ["engine:renpy", "source:f95"]}))).await;
+    assert_eq!(s, StatusCode::OK, "{a}");
+    let (_, b, _) = call(&fx, "POST", "/api/v1/nexus/games", Some(&fx.key), Some(json!({"title": "Beta", "tags": ["engine:unity"]}))).await;
+    let (s, list, _) = call(&fx, "POST", "/api/v1/nexus/search", Some(&fx.read_only_key), Some(json!({"terms": ["engine:*"]}))).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert_eq!(list["total"], 2);
+    assert_eq!(list["games"][0]["title"], "Alpha");
+    let (_, tags, _) = call(&fx, "GET", "/api/v1/nexus/tags?like=eng", Some(&fx.key), None).await;
+    assert_eq!(tags.as_array().unwrap().len(), 2, "{tags}");
+    // an edit, and a cover
+    let id = a["id"].as_u64().unwrap();
+    let (s, g, _) = call(&fx, "PATCH", &format!("/api/v1/nexus/games/{id}"), Some(&fx.key), Some(json!({"your_version": "1.0", "favourite": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    assert_eq!(g["favourite"], true);
+    let req = Request::builder()
+        .method("PUT")
+        .uri(format!("/api/v1/nexus/games/{id}/cover"))
+        .header("Hyrust-Access-Key", &fx.key)
+        .body(Body::from(png(8, 12, 5)))
+        .unwrap();
+    let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let g: serde_json::Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cover = g["cover"].as_str().unwrap().to_string();
+    let (s, _, bytes) = call(&fx, "GET", &format!("/api/v1/nexus/images/{cover}"), Some(&fx.read_only_key), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(bytes.starts_with(b"\x89PNG"));
+    // a key that sees only source:f95 ("which files") sees only Alpha,
+    // and not Beta's page or anything of it
+    let limited = fx.state.library.create_access_key("limited", &[Permission::SearchForAndFetchFiles], hyrust_core::Role::Admin).unwrap();
+    let prefix = &limited[..16];
+    let (s, v, _) = call(&fx, "PUT", &format!("/api/v1/access-keys/{prefix}/sees"), Some(&fx.key), Some(json!({"sees": {"level": "everything", "hide": ["-source:f95"]}}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, list, _) = call(&fx, "POST", "/api/v1/nexus/search", Some(&limited), Some(json!({}))).await;
+    assert_eq!(list["total"], 1, "{list}");
+    let beta = b["id"].as_u64().unwrap();
+    let (s, _, _) = call(&fx, "GET", &format!("/api/v1/nexus/games/{beta}"), Some(&limited), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    // importing reads a path on the server: maintenance only
+    let (s, _, _) = call(&fx, "POST", "/api/v1/nexus/import/gamevault", Some(&fx.read_only_key), Some(json!({"db": "/nowhere"}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = call(&fx, "POST", "/api/v1/nexus/import/gamevault", Some(&fx.key), Some(json!({"db": "/nowhere/gamevault.db"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, json, _) = call(&fx, "DELETE", &format!("/api/v1/nexus/games/{beta}"), Some(&fx.key), None).await;
+    assert_eq!((s, json["deleted"].as_bool()), (StatusCode::OK, Some(true)));
+}
+
+#[tokio::test]
+async fn nexus_archives_go_up_and_come_back_and_the_queue_is_controlled() {
+    use serde_json::json;
+    let fx = fixture(false);
+    let (_, g, _) = call(&fx, "POST", "/api/v1/nexus/games", Some(&fx.key), Some(json!({"title": "Gamma"}))).await;
+    let id = g["id"].as_u64().unwrap();
+    // settings: the key is kept and never sent back; read-only keys cannot set them
+    let (s, _, _) = call(&fx, "PUT", "/api/v1/nexus/settings", Some(&fx.read_only_key), Some(json!({"itch_api_key": "x"}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, v, _) = call(&fx, "PUT", "/api/v1/nexus/settings", Some(&fx.key), Some(json!({"itch_api_key": "itch-secret", "check_every_hours": 24}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((v["itch_api_key"].as_str(), v["itch_key_saved"].as_bool()), (Some(""), Some(true)));
+    let (_, v, _) = call(&fx, "GET", "/api/v1/nexus/settings", Some(&fx.read_only_key), None).await;
+    assert!(!v.to_string().contains("itch-secret"));
+    // a game with no site cannot be checked
+    let (s, _, _) = call(&fx, "POST", "/api/v1/nexus/check", Some(&fx.key), Some(json!({"games": [id]}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // an upload, streamed, and the same bytes back
+    let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let req = Request::builder()
+        .method("PUT")
+        .uri(format!("/api/v1/nexus/games/{id}/archives?name=..%2Fgamma%201.0.zip&version=1.0&kind=release"))
+        .header("Hyrust-Access-Key", &fx.key)
+        .body(Body::from(bytes.clone()))
+        .unwrap();
+    let res = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let g: serde_json::Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let name = g["archives"][0]["name"].as_str().unwrap().to_string();
+    assert!(!name.contains('/') && !name.contains(".."), "{name}");
+    assert_eq!(g["archives"][0]["size_bytes"], 200_000);
+    let (s, _, back) = call(&fx, "GET", &format!("/api/v1/nexus/games/{id}/archives/{}", name.replace(' ', "%20")), Some(&fx.read_only_key), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(back[..] == bytes[..]);
+    // a download queued (the queue is idle in tests), then cancelled and removed
+    let (s, t, _) = call(&fx, "POST", &format!("/api/v1/nexus/games/{id}/download"), Some(&fx.key), Some(json!({"version": "1.0", "url": "https://pixeldrain.com/u/abc"}))).await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    assert_eq!(t["link"]["how"], "nas");
+    let tid = t["id"].as_u64().unwrap();
+    let (_, list, _) = call(&fx, "GET", "/api/v1/nexus/tasks", Some(&fx.read_only_key), None).await;
+    assert_eq!(list["tasks"].as_array().unwrap().len(), 1);
+    let (s, _, _) = call(&fx, "POST", &format!("/api/v1/nexus/tasks/{tid}/cancel"), Some(&fx.read_only_key), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, t, _) = call(&fx, "POST", &format!("/api/v1/nexus/tasks/{tid}/cancel"), Some(&fx.key), None).await;
+    assert_eq!((s, t["state"].as_str()), (StatusCode::OK, Some("cancelled")));
+    let (_, d, _) = call(&fx, "DELETE", &format!("/api/v1/nexus/tasks/{tid}"), Some(&fx.key), None).await;
+    assert_eq!(d["deleted"], true);
+    // install, play, uninstall
+    let (s, g, _) = call(&fx, "PUT", &format!("/api/v1/nexus/games/{id}/install"), Some(&fx.key), Some(json!({"install": {"version": "1.0", "folder": "D:/Games/Gamma", "pc": "pc", "saves": [], "at_ms": 1}, "set_your_version": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    assert_eq!(g["your_version"], "1.0");
+    let (_, g, _) = call(&fx, "POST", &format!("/api/v1/nexus/games/{id}/played"), Some(&fx.key), Some(json!({"seconds": 600}))).await;
+    assert!(g["play_seconds"].as_u64().unwrap() >= 600, "{g}");
+    // no folder in the game library: said so
+    let (s, _, _) = call(&fx, "GET", &format!("/api/v1/nexus/games/{id}/folder"), Some(&fx.key), None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, g, _) = call(&fx, "DELETE", &format!("/api/v1/nexus/games/{id}/archives/{}", name.replace(' ', "%20")), Some(&fx.key), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(g["archives"].as_array().unwrap().len(), 0);
 }

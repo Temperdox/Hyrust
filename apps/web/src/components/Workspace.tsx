@@ -20,6 +20,7 @@ import {
   newQualityPage,
   newStatsPage,
   newSubscriptionsPage,
+  newGamesPage,
   pageTitle,
   saveWorkspace,
   type Page,
@@ -44,6 +45,7 @@ import { UserCard, ViewSwitch } from "./UserCard";
 import {
   BarChartIcon,
   CalendarCheckIcon,
+  GamepadIcon,
   DuplicatesIcon,
   QualityIcon,
   CogIcon,
@@ -68,6 +70,7 @@ const StatsPage = lazyPage(() => import("./StatsPage"));
 const QualityPage = lazyPage(() => import("./QualityPage"));
 const DuplicatesPage = lazyPage(() => import("./DuplicatesPage"));
 const SubscriptionsPage = lazyPage(() => import("./SubscriptionsPage"));
+const GamesPage = lazyPage(() => import("./GamesPage"));
 const KeysPage = lazyPage(() => import("./KeysPage"));
 const AccountsPage = lazyPage(() => import("./AccountsPage"));
 const AuditPage = lazyPage(() => import("./ServerLogCard"));
@@ -251,6 +254,8 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
         return <ImportIcon />;
       case "subscriptions":
         return <CalendarCheckIcon />;
+      case "games":
+        return <GamepadIcon />;
       case "duplicates":
         return <DuplicatesIcon />;
       case "quality":
@@ -382,6 +387,13 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
             title="subscriptions (right-click: pause all, resume)"
           >
             <CalendarCheckIcon />
+          </button>
+          <button
+            className={"rail-btn" + (active.kind === "games" ? " active" : "")}
+            onClick={() => switchPage((p) => p.kind === "games", newGamesPage)}
+            title="Nexus: your game library"
+          >
+            <GamepadIcon />
           </button>
           <button className="rail-btn" onClick={() => stats.refetch()} title="refresh statistics">
             <RefreshIcon />
@@ -539,6 +551,8 @@ export default function Workspace({ onDisconnect }: { onDisconnect: () => void }
                 <StatsPage active={p.id === active.id} />
               ) : p.kind === "duplicates" ? (
                 <DuplicatesPage active={p.id === active.id} onStatus={setStatus} />
+              ) : p.kind === "games" ? (
+                <GamesPage active={p.id === active.id} onStatus={setStatus} />
               ) : p.kind === "subscriptions" ? (
                 <SubscriptionsPage active={p.id === active.id} onStatus={setStatus} onOpenSearch={openSearch} />
               ) : p.kind === "keys" ? (

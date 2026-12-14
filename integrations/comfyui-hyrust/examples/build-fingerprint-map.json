@@ -1,0 +1,43 @@
+{
+  "1": {
+    "class_type": "CLIPVisionLoader",
+    "_meta": {
+      "title": "IP-Adapter's encoder (ViT-H)"
+    },
+    "inputs": {
+      "clip_name": "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"
+    }
+  },
+  "2": {
+    "class_type": "CLIPVisionLoader",
+    "_meta": {
+      "title": "Aesthetic scorer's encoder (ViT-L/14)"
+    },
+    "inputs": {
+      "clip_name": "clip-vit-large-patch14.safetensors"
+    }
+  },
+  "3": {
+    "class_type": "HyrustFingerprintBuilder",
+    "inputs": {
+      "clip_vision": [
+        "1",
+        0
+      ],
+      "scorer_clip_vision": [
+        "2",
+        0
+      ],
+      "hyrust_url": "http://127.0.0.1:8787",
+      "map_name": "e621",
+      "tags": "source:e621",
+      "min_short_side": 512,
+      "min_group": 20,
+      "detailed_tags": 500,
+      "high_percent": 20.0,
+      "low_percent": 30.0,
+      "batch_size": 16,
+      "start_over": false
+    }
+  }
+}

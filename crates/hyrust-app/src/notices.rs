@@ -26,6 +26,8 @@ pub enum Act {
     /// The site-setup dialog for this notice.
     SiteSetup(String),
     OpenInbox,
+    /// A game's page in the game library.
+    OpenGame(u64),
 }
 
 impl Act {
@@ -34,6 +36,7 @@ impl Act {
             Act::OpenJob(..) => "open",
             Act::SiteSetup(_) => "how to fix",
             Act::OpenInbox => "open inbox",
+            Act::OpenGame(_) => "open",
         }
     }
 }
@@ -46,6 +49,7 @@ pub enum Press {
     OpenInbox,
     OpenSettings,
     OpenSubscriptions,
+    OpenGame(u64),
 }
 
 #[derive(Clone, Debug)]
@@ -81,6 +85,8 @@ pub struct Notices {
     panel: bool,
     site_setup: Option<String>,
     last_frame: Option<Instant>,
+    /// The game library's notices show, not the files'.
+    nexus: bool,
 }
 
 fn now_ms() -> u64 {
@@ -98,10 +104,34 @@ pub fn ago(at_ms: u64) -> String {
     }
 }
 
+impl Notice {
+    /// The game library's own, which show only on its pages; the rest
+    /// show only on the file pages.
+    fn is_nexus(&self) -> bool {
+        self.id.starts_with(NEXUS)
+    }
+}
+
+/// How the game library's notices' ids begin.
+pub const NEXUS: &str = "nexus:";
+
 impl Notices {
     pub fn new(client: Client) -> Self {
         let (tx, rx) = channel();
-        Self { client, list: Vec::new(), tx, rx, stale: true, asked: None, panel: false, site_setup: None, last_frame: None }
+        Self { client, list: Vec::new(), tx, rx, stale: true, asked: None, panel: false, site_setup: None, last_frame: None, nexus: false }
+    }
+
+    /// Which page's notices show: the game library's, or the files'.
+    pub fn set_nexus(&mut self, nexus: bool) {
+        if self.nexus != nexus {
+            self.nexus = nexus;
+            self.panel = false;
+        }
+    }
+
+    /// Whether a notice belongs to the page showing.
+    fn here(&self, n: &Notice) -> bool {
+        n.is_nexus() == self.nexus
     }
 
     /// A notice event was heard: ask for the list again.
@@ -110,7 +140,7 @@ impl Notices {
     }
 
     pub fn unread(&self) -> usize {
-        self.list.iter().filter(|n| !n.read).count()
+        self.list.iter().filter(|n| !n.read && self.here(n)).count()
     }
 
     /// One of this app's own (`notify`): a toast, and a line in the panel
@@ -231,16 +261,18 @@ impl Notices {
     }
 
     fn clear_all(&mut self) {
-        let remote = self.list.iter().any(|n| n.remote.is_some());
-        self.list.clear();
+        let nexus = self.nexus;
+        let remote = !nexus && self.list.iter().any(|n| n.remote.is_some());
+        self.list.retain(|n| n.is_nexus() != nexus);
         if remote {
             self.spawn(|c| drop(c.clear_notices()));
         }
     }
 
     fn mark_all_read(&mut self) {
-        let unread = self.list.iter().any(|n| !n.read && n.remote.is_some());
-        for n in &mut self.list {
+        let nexus = self.nexus;
+        let unread = !nexus && self.list.iter().any(|n| !n.read && n.remote.is_some());
+        for n in self.list.iter_mut().filter(|n| n.is_nexus() == nexus) {
             n.read = true;
         }
         if unread {
@@ -250,8 +282,9 @@ impl Notices {
 
     /// `clearToasts`: every toast off the screen at once.
     fn clear_toasts(&mut self) {
-        let ids: Vec<u64> = self.list.iter().filter(|n| n.toast && !n.read).filter_map(|n| n.remote).collect();
-        for n in &mut self.list {
+        let nexus = self.nexus;
+        let ids: Vec<u64> = self.list.iter().filter(|n| n.toast && !n.read && n.is_nexus() == nexus).filter_map(|n| n.remote).collect();
+        for n in self.list.iter_mut().filter(|n| n.is_nexus() == nexus) {
             if n.toast {
                 n.toast = false;
                 if n.remote.is_some() {
@@ -269,6 +302,7 @@ impl Notices {
         match act {
             Act::OpenJob(job, name) => Some(Press::OpenJob(*job, name.clone())),
             Act::OpenInbox => Some(Press::OpenInbox),
+            Act::OpenGame(game) => Some(Press::OpenGame(*game)),
             Act::SiteSetup(id) => {
                 self.site_setup = Some(id.clone());
                 None
@@ -309,6 +343,7 @@ impl Notices {
         let screen = ctx.content_rect();
         let width = 380.0_f32.min(screen.width() - 24.0);
         let (mut dismiss, mut run, mut clear) = (None, None, false);
+        let here: Vec<Notice> = self.list.iter().filter(|n| self.here(n)).cloned().collect();
         let area = egui::Area::new(Id::unique("notice-panel")).order(Order::Foreground).pivot(egui::Align2::RIGHT_TOP).fixed_pos(pos2(bell.right(), bell.bottom() + 8.0)).show(ctx, |ui| {
             let shadow = ui.painter().add(egui::Shape::Noop);
             // an Area keeps to the size it had; this one may grow to 70% of the window
@@ -320,7 +355,7 @@ impl Notices {
                 Frame::NONE.inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 6 }).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         kit::say(ui, "notifications", 13.0, BOLD, t.text);
-                        if !self.list.is_empty() {
+                        if !here.is_empty() {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui.add(Button::new("clear all").small().link()).clicked() {
                                     clear = true;
@@ -329,7 +364,7 @@ impl Notices {
                         }
                     });
                 });
-                if self.list.is_empty() {
+                if here.is_empty() {
                     Frame::NONE.inner_margin(Margin::symmetric(12, 18)).show(ui, |ui| {
                         ui.vertical_centered(|ui| kit::say(ui, "nothing to see. new notices land here.", 13.0, REGULAR, t.muted));
                     });
@@ -338,7 +373,7 @@ impl Notices {
                 // the rows a fixed width: the scroll bar floats over their margin
                 ScrollArea::vertical().id_salt("notice-list").auto_shrink([false, true]).max_height(screen.height() * 0.7 - 60.0).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    for n in &self.list {
+                    for n in &here {
                         let (d, r) = notice_row(ui, n, &t, width - 12.0);
                         if d {
                             dismiss = Some(n.id.clone());
@@ -371,7 +406,7 @@ impl Notices {
     /// and just above the status bar; "dismiss all" under them while any
     /// stays until dismissed.
     fn toasts(&mut self, ctx: &Context, bottom: f32, pressed: &mut Vec<Press>) {
-        let shown: Vec<Notice> = self.list.iter().filter(|n| n.toast).take(5).cloned().collect();
+        let shown: Vec<Notice> = self.list.iter().filter(|n| n.toast && self.here(n)).take(5).cloned().collect();
         let mut hovered = None;
         if shown.is_empty() {
             ctx.data_mut(|d| d.remove::<String>(Id::unique("notice-toast-hovered")));

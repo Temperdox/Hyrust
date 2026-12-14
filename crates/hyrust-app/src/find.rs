@@ -75,14 +75,23 @@ fn ports_at(at: &str) -> Option<(hyrust_api_types::Ports, String)> {
 /// name it was reached by) on its port, then the public address the owner
 /// gave. The name first: at home `nas` answers on its port, and a public
 /// address behind Tailscale would not reach a device that is not on it.
+/// But where `host` is itself one of the public names, the server was
+/// reached through them: the public address first, since a Tailscale
+/// sidecar serves one face per name and refuses the other's port (slowly:
+/// two seconds each, which made the owner's booru take five to connect).
 fn places(ports: &hyrust_api_types::Ports, host: &str, view: View) -> Vec<String> {
     let (url, port) = match view {
         View::Hyrust => (&ports.hyrust_url, ports.hyrust),
         View::Booru => (&ports.booru_url, ports.booru),
     };
+    let public = [&ports.hyrust_url, &ports.booru_url].into_iter().flatten().any(|u| config::host_of(u).eq_ignore_ascii_case(host));
     let mut out: Vec<String> = port.map(|p| format!("{}://{host}:{p}", if ports.https { "https" } else { "http" })).into_iter().collect();
     if let Some(u) = url.as_ref().filter(|u| !out.contains(u)) {
-        out.push(u.clone());
+        if public {
+            out.insert(0, u.clone());
+        } else {
+            out.push(u.clone());
+        }
     }
     out
 }
@@ -179,6 +188,11 @@ mod tests {
         // the name it was reached by first, then the owner's public address
         p.booru_url = Some("https://hybooru.example.ts.net".into());
         assert_eq!(places(&p, "nas", View::Booru), ["http://nas:8872", "https://hybooru.example.ts.net"]);
+        // reached by a public name: the public address first
+        p.hyrust_url = Some("https://hyrust.example.ts.net".into());
+        assert_eq!(places(&p, "hyrust.example.ts.net", View::Booru), ["https://hybooru.example.ts.net", "http://hyrust.example.ts.net:8872"]);
+        assert_eq!(places(&p, "nas", View::Booru), ["http://nas:8872", "https://hybooru.example.ts.net"]);
+        p.hyrust_url = None;
         p.https = true;
         assert_eq!(places(&p, "nas", View::Hyrust), ["https://nas:8787"]);
         p.hyrust = None;

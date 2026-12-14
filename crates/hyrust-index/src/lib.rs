@@ -30,6 +30,7 @@ pub use query::{
     Predicate, Query, QueryError, SystemPredicate, mimes_from_names, parse_duration_ms, parse_size,
     parse_term, parse_terms,
 };
+pub use glob::tag_glob;
 pub use rules::DisplayRules;
 pub use tag_index::TagIndex;
 

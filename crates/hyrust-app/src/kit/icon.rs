@@ -5,16 +5,19 @@
 //! (stroked 1.8 wide with round ends, or filled) and its parts. To add
 //! one, copy the SVG's parts as they are.
 
-use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
-use super::paint;
+use eframe::egui::{Color32, ColorImage, Id, Painter, Pos2, Rect, TextureFilter, TextureHandle, TextureOptions, TextureWrapMode, Vec2, pos2, vec2};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Part {
     /// An SVG path's `d`.
     Path(&'static str),
-    /// `cx`, `cy`, `r`.
+    /// `cx`, `cy`, `r`: stroked on stroked icons, filled on filled icons.
     Circle(f32, f32, f32),
+    /// `cx`, `cy`, `r`: always a solid filled dot (e.g. gamepad face buttons).
+    Dot(f32, f32, f32),
     /// `x`, `y`, `width`, `height`, `rx`.
     Rect(f32, f32, f32, f32, f32),
 }
@@ -34,7 +37,7 @@ const fn line(parts: &'static [Part]) -> Icon {
     Icon { view: 24.0, size: 20.0, stroke: Some(1.8), parts }
 }
 
-use Part::{Circle, Path, Rect as Box};
+use Part::{Circle, Dot, Path, Rect as Box};
 
 pub const GRID: Icon = line(&[Box(3.0, 3.0, 7.5, 7.5, 2.0), Box(13.5, 3.0, 7.5, 7.5, 2.0), Box(3.0, 13.5, 7.5, 7.5, 2.0), Box(13.5, 13.5, 7.5, 7.5, 2.0)]);
 /// Two stacked units with their lights: this computer's own server.
@@ -55,7 +58,38 @@ pub const MOON: Icon = Icon { size: 16.0, ..line(&[Path("M20 14.5A8 8 0 0 1 9.5 
 pub const CHART: Icon = line(&[Path("M4 20V10M10 20V4M16 20v-7M22 20H2")]);
 pub const KEY: Icon = line(&[Circle(8.0, 14.0, 4.0), Path("M11 11l9-9M16 4l3 3M13 7l3 3")]);
 pub const HOME: Icon = line(&[Path("M3 11l9-7 9 7"), Path("M5 9.5V20h14V9.5"), Path("M10 20v-6h4v6")]);
-pub const HEART: Icon = line(&[Path("M12 20s-7-4.4-9.3-8.8A5 5 0 0 1 12 6.3a5 5 0 0 1 9.3 4.9C19 15.6 12 20 12 20z")]);
+/// A symmetric heart outline (24×24 viewBox).
+pub const HEART: Icon = line(&[Path("M12 20.3C12 20.3 3.4 15.1 3.4 9.1C3.4 5.9 5.9 3.8 8.6 3.8C10.3 3.8 11.4 4.7 12 6.0C12.6 4.7 13.7 3.8 15.4 3.8C18.1 3.8 20.6 5.9 20.6 9.1C20.6 15.1 12 20.3 12 20.3Z")]);
+/// A solid filled heart.
+pub const HEART_FILLED: Icon = Icon {
+    view: 24.0,
+    size: 16.0,
+    stroke: None,
+    parts: &[Path("M12 20.3C12 20.3 3.4 15.1 3.4 9.1C3.4 5.9 5.9 3.8 8.6 3.8C10.3 3.8 11.4 4.7 12 6.0C12.6 4.7 13.7 3.8 15.4 3.8C18.1 3.8 20.6 5.9 20.6 9.1C20.6 15.1 12 20.3 12 20.3Z")],
+};
+/// A crisp five-point filled star for game ratings.
+pub const STAR_FILLED: Icon = Icon {
+    view: 24.0,
+    size: 13.0,
+    stroke: None,
+    parts: &[Path("M12 2.8L14.85 8.55L21.2 9.48L16.6 13.95L17.68 20.28L12 17.3L6.32 20.28L7.4 13.95L2.8 9.48L9.15 8.55Z")],
+};
+/// A pencil: edit mode on a game page.
+pub const EDIT: Icon = Icon {
+    view: 24.0,
+    size: 14.0,
+    stroke: Some(2.0),
+    parts: &[Path("M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z")],
+};
+/// An external link arrow: jumping to a game's page on itch.io, DLsite, F95zone…
+pub const EXTERNAL: Icon = Icon {
+    view: 24.0,
+    size: 12.0,
+    stroke: Some(2.0),
+    parts: &[Path("M14 4h6v6M10 14L20 4M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5")],
+};
+/// A game pad: games, someone's game library.
+pub const GAMEPAD: Icon = line(&[Path("M7 7h10a5 5 0 0 1 4.6 7l-1 2.3a2.6 2.6 0 0 1-4.3.7L14.5 15h-5l-1.8 2a2.6 2.6 0 0 1-4.3-.7l-1-2.3A5 5 0 0 1 7 7z"), Path("M8 10v3M6.5 11.5h3"), Dot(15.5, 10.5, 1.05), Dot(17.5, 12.5, 1.05)]);
 /// A slideshow: a picture with the next stacked behind it, and play on
 /// it. Drawn in lines like the rest of the rail.
 pub const SLIDESHOW: Icon = line(&[Path("M7 4h11a3 3 0 0 1 3 3v9"), Box(3.0, 8.0, 15.0, 12.0, 2.5), Path("M9 11.2v5.6l4.8-2.8z")]);
@@ -91,7 +125,36 @@ pub const COG: Icon = line(&[
     Path("M21.9 10.4 L21.9 13.6 L19.1 14.0 L18.5 15.6 L20.1 17.9 L17.9 20.1 L15.6 18.5 L14.0 19.1 L13.6 21.9 L10.4 21.9 L10.0 19.1 L8.4 18.5 L6.1 20.1 L3.9 17.9 L5.5 15.6 L4.9 14.0 L2.1 13.6 L2.1 10.4 L4.9 10.0 L5.5 8.4 L3.9 6.1 L6.1 3.9 L8.4 5.5 L10.0 4.9 L10.4 2.1 L13.6 2.1 L14.0 4.9 L15.6 5.5 L17.9 3.9 L20.1 6.1 L18.5 8.4 L19.1 10.0Z"),
     Circle(12.0, 12.0, 3.5),
 ]);
-pub const PLAY: Icon = Icon { view: 24.0, size: 12.0, stroke: None, parts: &[Path("M7 4.5v15l12-7.5z")] };
+/// Smooth rounded-corner play triangle (strictly convex for clean polygon fill).
+pub const PLAY: Icon = Icon {
+    view: 24.0,
+    size: 14.0,
+    stroke: None,
+    parts: &[Path("M8.2 5.4C7.1 4.75 5.8 5.5 5.8 6.8V17.2C5.8 18.5 7.1 19.25 8.2 18.6L17.8 13.4C19.0 12.75 19.0 11.25 17.8 10.6Z")],
+};
+/// A crisp arrow down into a rounded cradle tray: download, install.
+pub const DOWNLOAD: Icon = Icon {
+    view: 24.0,
+    size: 16.0,
+    stroke: Some(2.0),
+    parts: &[Path("M12 3.5v11.5M7.5 10.5L12 15l4.5-4.5M4.5 15.5v2a2.5 2.5 0 0 0 2.5 2.5h10a2.5 2.5 0 0 0 2.5-2.5v-2")],
+};
+/// A crisp arrow up out of a rounded cradle tray: upload to NAS.
+pub const UPLOAD: Icon = Icon {
+    view: 24.0,
+    size: 16.0,
+    stroke: Some(2.0),
+    parts: &[Path("M12 15V3.5M7.5 8L12 3.5 16.5 8M4.5 15.5v2a2.5 2.5 0 0 0 2.5 2.5h10a2.5 2.5 0 0 0 2.5-2.5v-2")],
+};
+/// A crisp folder outline: selecting a game folder.
+pub const FOLDER: Icon = Icon {
+    view: 24.0,
+    size: 15.0,
+    stroke: Some(1.9),
+    parts: &[Path("M3 7a2 2 0 0 1 2-2h4.2l2 2.2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z")],
+};
+/// Rail-sized download icon (matches `GRID` / `INBOX_TRAY` 20pt / 1.8 stroke).
+pub const DOWNLOAD_RAIL: Icon = Icon { size: 20.0, stroke: Some(1.8), ..DOWNLOAD };
 pub const PAUSE: Icon = Icon { view: 24.0, size: 12.0, stroke: None, parts: &[Box(5.0, 4.0, 5.0, 16.0, 1.5), Box(14.0, 4.0, 5.0, 16.0, 1.5)] };
 pub const DOTS: Icon = Icon { view: 24.0, size: 14.0, stroke: None, parts: &[Circle(5.0, 12.0, 2.2), Circle(12.0, 12.0, 2.2), Circle(19.0, 12.0, 2.2)] };
 pub const GRIP: Icon =
@@ -99,53 +162,234 @@ pub const GRIP: Icon =
 /// A tab's close cross: drawn, not the × character.
 pub const CLOSE: Icon = Icon { view: 10.0, size: 8.0, stroke: Some(1.7), parts: &[Path("M1.5 1.5l7 7M8.5 1.5l-7 7")] };
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct IconKey {
+    parts_ptr: usize,
+    parts_len: usize,
+    px: usize,
+    stroke_x100: Option<u32>,
+    view_x100: u32,
+}
+
+type IconCache = Arc<Mutex<HashMap<IconKey, TextureHandle>>>;
+
 /// Draw an icon centred on `centre`, in `color` (SVG's `currentColor`).
+///
+/// Rasterized once per `(icon, physical pixel size)` via exact analytical
+/// signed-distance fields (union of round-capped stroke capsules, rounded
+/// boxes, circles, and exact convex/concave filled polygons) with 2×2
+/// rotated-grid supersampling, then drawn snapped to the physical pixel grid.
+/// This eliminates double-blending at corners/crossings, miter spikes, and
+/// sub-pixel blurriness at every opacity and DPI.
 pub fn paint(painter: &Painter, icon: &Icon, centre: Pos2, color: Color32) {
-    let scale = icon.size / icon.view;
-    let origin = centre - Vec2::splat(icon.size / 2.0);
-    let place = |p: Pos2| origin + p.to_vec2() * scale;
+    if color.a() == 0 || icon.size <= 0.0 || icon.view <= 0.0 {
+        return;
+    }
+    let ctx = painter.ctx();
+    let ppp = ctx.pixels_per_point().max(1.0);
+    let px = (icon.size * ppp).round().max(4.0) as usize;
+    let key = IconKey {
+        parts_ptr: icon.parts.as_ptr() as usize,
+        parts_len: icon.parts.len(),
+        px,
+        stroke_x100: icon.stroke.map(|s| (s * 100.0).round() as u32),
+        view_x100: (icon.view * 100.0).round() as u32,
+    };
+    let cache_id = Id::unique("hyrust_sdf_icon_cache");
+    let cache: IconCache = ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(cache_id, || Arc::new(Mutex::new(HashMap::new()))).clone()
+    });
+    let tex_id = {
+        let mut guard = cache.lock().expect("icon cache lock");
+        if let Some(h) = guard.get(&key) {
+            h.id()
+        } else {
+            // Keep cache bounded when animated hover buttons sweep intermediate sizes.
+            if guard.len() > 512 {
+                guard.clear();
+            }
+            let img = rasterize_sdf(icon, px);
+            let opts = TextureOptions {
+                magnification: TextureFilter::Linear,
+                minification: TextureFilter::Linear,
+                wrap_mode: TextureWrapMode::ClampToEdge,
+                mipmap_mode: None,
+            };
+            let handle = ctx.load_texture(format!("icon-{:x}-{}", key.parts_ptr, px), img, opts);
+            let id = handle.id();
+            guard.insert(key, handle);
+            id
+        }
+    };
+    let tex_w = px + SDF_PAD * 2;
+    let dest_size = tex_w as f32 / ppp;
+    // Snap to exact physical pixels so 1 texel = 1 screen pixel (zero resampling blur).
+    let min_x = ((centre.x - dest_size * 0.5) * ppp).round() / ppp;
+    let min_y = ((centre.y - dest_size * 0.5) * ppp).round() / ppp;
+    let rect = Rect::from_min_size(pos2(min_x, min_y), Vec2::splat(dest_size));
+    painter.image(tex_id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), color);
+}
+
+const SDF_PAD: usize = 2;
+
+enum CompiledPart {
+    Segments(Vec<(Pos2, Pos2)>),
+    Polygon(Vec<Pos2>),
+    Circle(Pos2, f32),
+    Dot(Pos2, f32),
+    Rect(Pos2, Vec2, f32),
+}
+
+fn compile_parts(icon: &Icon) -> Vec<CompiledPart> {
+    let mut out = Vec::with_capacity(icon.parts.len());
     for part in icon.parts {
         match *part {
-            Part::Circle(cx, cy, r) => match icon.stroke {
-                Some(w) => {
-                    painter.circle_stroke(place(pos2(cx, cy)), r * scale, Stroke::new(w * scale, color));
-                }
-                None => {
-                    painter.circle_filled(place(pos2(cx, cy)), r * scale, color);
-                }
-            },
-            Part::Rect(x, y, w, h, rx) => {
-                let rect = Rect::from_min_size(place(pos2(x, y)), vec2(w, h) * scale);
-                match icon.stroke {
-                    Some(sw) => {
-                        painter.rect_stroke(rect, paint::corner(rx * scale), Stroke::new(sw * scale, color), eframe::egui::StrokeKind::Middle);
-                    }
-                    None => {
-                        painter.rect_filled(rect, paint::corner(rx * scale), color);
-                    }
-                }
-            }
+            Part::Circle(cx, cy, r) => out.push(CompiledPart::Circle(pos2(cx, cy), r)),
+            Part::Dot(cx, cy, r) => out.push(CompiledPart::Dot(pos2(cx, cy), r)),
+            Part::Rect(x, y, w, h, rx) => out.push(CompiledPart::Rect(pos2(x + w * 0.5, y + h * 0.5), vec2(w * 0.5, h * 0.5), rx.min(w * 0.5).min(h * 0.5))),
             Part::Path(d) => {
                 for sub in flatten(d) {
-                    let points: Vec<Pos2> = sub.points.iter().map(|p| place(*p)).collect();
-                    match icon.stroke {
-                        Some(w) => {
-                            let width = w * scale;
-                            // round ends and joins: a dot at every corner
-                            for &i in &sub.corners {
-                                painter.circle_filled(points[i], width / 2.0, color);
-                            }
-                            let shape = if sub.closed { Shape::closed_line(points, Stroke::new(width, color)) } else { Shape::line(points, Stroke::new(width, color)) };
-                            painter.add(shape);
+                    if icon.stroke.is_some() {
+                        let mut segs = Vec::with_capacity(sub.points.len());
+                        for w in sub.points.windows(2) {
+                            segs.push((w[0], w[1]));
                         }
-                        None => {
-                            painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+                        if sub.closed && sub.points.len() >= 2 {
+                            let first = sub.points[0];
+                            let last = *sub.points.last().unwrap();
+                            if (first - last).length_sq() > 1e-6 {
+                                segs.push((last, first));
+                            }
+                        }
+                        if !segs.is_empty() {
+                            out.push(CompiledPart::Segments(segs));
+                        }
+                    } else {
+                        let mut pts: Vec<Pos2> = Vec::with_capacity(sub.points.len());
+                        for &p in &sub.points {
+                            if pts.last().is_none_or(|prev| (*prev - p).length_sq() > 1e-6) {
+                                pts.push(p);
+                            }
+                        }
+                        if pts.len() >= 2 && (pts[0] - *pts.last().unwrap()).length_sq() <= 1e-6 {
+                            pts.pop();
+                        }
+                        if pts.len() >= 3 {
+                            out.push(CompiledPart::Polygon(pts));
                         }
                     }
                 }
             }
         }
     }
+    out
+}
+
+#[inline]
+fn sd_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let pa = p - a;
+    let ba = b - a;
+    let denom = ba.length_sq();
+    let h = if denom > 1e-8 { (pa.dot(ba) / denom).clamp(0.0, 1.0) } else { 0.0 };
+    (pa - ba * h).length()
+}
+
+#[inline]
+fn sd_round_box(p: Pos2, center: Pos2, half: Vec2, r: f32) -> f32 {
+    let q = vec2((p.x - center.x).abs() - (half.x - r), (p.y - center.y).abs() - (half.y - r));
+    vec2(q.x.max(0.0), q.y.max(0.0)).length() + q.x.max(q.y).min(0.0) - r
+}
+
+/// Exact signed distance to any simple closed polygon (convex or concave).
+#[inline]
+fn sd_polygon(p: Pos2, pts: &[Pos2]) -> f32 {
+    let n = pts.len();
+    let mut d2 = (p - pts[0]).length_sq();
+    let mut sign = 1.0f32;
+    let mut j = n - 1;
+    for i in 0..n {
+        let vi = pts[i];
+        let vj = pts[j];
+        let e = vj - vi;
+        let w = p - vi;
+        let denom = e.length_sq();
+        let t = if denom > 1e-8 { (w.dot(e) / denom).clamp(0.0, 1.0) } else { 0.0 };
+        let b = w - e * t;
+        d2 = d2.min(b.length_sq());
+        let c1 = p.y >= vi.y;
+        let c2 = p.y < vj.y;
+        let c3 = e.x * w.y > e.y * w.x;
+        if (c1 && c2 && c3) || (!c1 && !c2 && !c3) {
+            sign = -sign;
+        }
+        j = i;
+    }
+    sign * d2.sqrt()
+}
+
+/// Evaluate exact SDF in view-box units for `p` across all parts (union = min).
+fn eval_icon_sdf(p: Pos2, parts: &[CompiledPart], half_stroke: Option<f32>) -> f32 {
+    let mut d = f32::MAX;
+    for part in parts {
+        let dp = match (part, half_stroke) {
+            (CompiledPart::Segments(segs), Some(hw)) => {
+                let mut best = f32::MAX;
+                for &(a, b) in segs {
+                    best = best.min(sd_segment(p, a, b));
+                }
+                best - hw
+            }
+            (CompiledPart::Polygon(pts), None) => sd_polygon(p, pts),
+            (CompiledPart::Circle(c, r), Some(hw)) => ((p - *c).length() - *r).abs() - hw,
+            (CompiledPart::Circle(c, r), None) | (CompiledPart::Dot(c, r), _) => (p - *c).length() - *r,
+            (CompiledPart::Rect(c, half, r), Some(hw)) => sd_round_box(p, *c, *half, *r).abs() - hw,
+            (CompiledPart::Rect(c, half, r), None) => sd_round_box(p, *c, *half, *r),
+            _ => f32::MAX,
+        };
+        if dp < d {
+            d = dp;
+        }
+    }
+    d
+}
+
+/// Rasterize `icon` into a white-alpha `ColorImage` of `(px + 2*SDF_PAD)^2`
+/// pixels using exact SDF coverage on a 4×4 subpixel grid (crisp 1px edges,
+/// full-opacity stroke cores, zero double-blending at corners or crossings).
+pub(crate) fn rasterize_sdf(icon: &Icon, px: usize) -> ColorImage {
+    let compiled = compile_parts(icon);
+    let tex_w = px + SDF_PAD * 2;
+    let px_to_view = icon.view / px as f32;
+    let view_to_px = px as f32 / icon.view;
+    // Keep thin strokes legible (~1.35 physical pixels wide minimum) at small sizes.
+    let half_stroke = icon.stroke.map(|s| (s * 0.5).max(0.675 * px_to_view));
+    const GRID: [f32; 4] = [-0.375, -0.125, 0.125, 0.375];
+    let mut rgba = vec![0u8; tex_w * tex_w * 4];
+    for iy in 0..tex_w {
+        let base_y = iy as f32 + 0.5 - SDF_PAD as f32;
+        for ix in 0..tex_w {
+            let base_x = ix as f32 + 0.5 - SDF_PAD as f32;
+            let mut cov = 0.0f32;
+            for oy in GRID {
+                let vy = (base_y + oy) * px_to_view;
+                for ox in GRID {
+                    let v = pos2((base_x + ox) * px_to_view, vy);
+                    let d_px = eval_icon_sdf(v, &compiled, half_stroke) * view_to_px;
+                    // Each 4x4 subpixel covers 0.25px: ramp over +-0.125px so total edge stays exact 1.0px crisp.
+                    cov += ((0.125 - d_px) * 4.0).clamp(0.0, 1.0);
+                }
+            }
+            let a = ((cov * (1.0 / 16.0)).clamp(0.0, 1.0) * 255.0).round() as u8;
+            if a > 0 {
+                let idx = (iy * tex_w + ix) * 4;
+                rgba[idx] = 255;
+                rgba[idx + 1] = 255;
+                rgba[idx + 2] = 255;
+                rgba[idx + 3] = a;
+            }
+        }
+    }
+    ColorImage::from_rgba_unmultiplied([tex_w, tex_w], &rgba)
 }
 
 /// One stroke of a path: its points, which of them are corners (where one
@@ -395,14 +639,58 @@ mod tests {
 
     #[test]
     fn every_icon_reads() {
-        for icon in [GRID, IMPORT, INBOX_TRAY, ARCHIVE_BOX, TRASH_CAN, REFRESH, LOGOUT, PLUS, SUN, MOON, CHART, KEY, BELL, GEAR, CHEVRON, CALENDAR_CHECK, ROUND_KEY, USERS, AUDIT, DUPLICATES, QUALITY, BAR_CHART, COG, PLAY, CLOSE] {
+        for icon in [
+            GRID, IMPORT, INBOX_TRAY, ARCHIVE_BOX, TRASH_CAN, REFRESH, LOGOUT, PLUS, SUN, MOON, CHART, KEY, BELL, GEAR, CHEVRON, CALENDAR_CHECK, ROUND_KEY, USERS, AUDIT, DUPLICATES, QUALITY,
+            BAR_CHART, COG, PLAY, DOWNLOAD, DOWNLOAD_RAIL, UPLOAD, FOLDER, HEART, HEART_FILLED, STAR_FILLED, EDIT, EXTERNAL, GAMEPAD, CLOSE,
+        ] {
             for part in icon.parts {
-                if let Part::Path(d) = part {
-                    let subs = flatten(d);
-                    assert!(!subs.is_empty(), "{d}");
-                    assert!(subs.iter().flat_map(|s| &s.points).all(|p| p.x >= -0.5 && p.x <= icon.view + 0.5 && p.y >= -0.5 && p.y <= icon.view + 0.5), "{d}");
+                let Part::Path(d) = part else { continue };
+                let subs = flatten(d);
+                assert!(!subs.is_empty(), "{d}");
+                assert!(subs.iter().flat_map(|s| &s.points).all(|p| p.x >= -0.5 && p.x <= icon.view + 0.5 && p.y >= -0.5 && p.y <= icon.view + 0.5), "{d}");
+            }
+        }
+    }
+
+    #[test]
+    fn play_icon_is_strictly_convex() {
+        let Part::Path(d) = PLAY.parts[0] else { panic!("expected path") };
+        let subs = flatten(d);
+        let mut pts: Vec<Pos2> = Vec::new();
+        for &p in &subs[0].points {
+            if pts.last().is_none_or(|prev| (*prev - p).length_sq() > 1e-4) {
+                pts.push(p);
+            }
+        }
+        if pts.len() >= 2 && (pts[0] - *pts.last().unwrap()).length_sq() <= 1e-4 {
+            pts.pop();
+        }
+        let mut sign = 0.0f32;
+        for i in 0..pts.len() {
+            let a = pts[i];
+            let b = pts[(i + 1) % pts.len()];
+            let c = pts[(i + 2) % pts.len()];
+            let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+            if cross.abs() > 1e-4 {
+                if sign == 0.0 {
+                    sign = cross.signum();
+                } else {
+                    assert_eq!(sign, cross.signum(), "non-convex vertex at {b:?}");
                 }
             }
+        }
+        assert_ne!(sign, 0.0);
+    }
+
+    #[test]
+    fn sdf_rasterizer_produces_crisp_icons() {
+        for icon in [PLAY, DOWNLOAD, HEART, HEART_FILLED, STAR_FILLED, GAMEPAD, EXTERNAL] {
+            let img = rasterize_sdf(&icon, 24);
+            assert_eq!(img.resolution(), [24 + SDF_PAD * 2, 24 + SDF_PAD * 2]);
+            let solid = img.pixels().iter().filter(|p| p.a() == 255).count();
+            let empty = img.pixels().iter().filter(|p| p.a() == 0).count();
+            assert!(solid > 8, "expected solid pixels for icon");
+            assert!(empty > 100, "expected empty background pixels for icon");
         }
     }
 }

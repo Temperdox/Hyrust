@@ -160,7 +160,7 @@ pub fn controls(ui: &mut eframe::egui::Ui, on_start: &mut bool, data: &std::path
     }
     if want != now {
         // a data folder other than the usual one goes with the command
-        let own = (data != crate::config::data_dir()).then_some(data);
+        let own = (data != crate::config::usual_data_dir()).then_some(data);
         *FAILED.lock().unwrap_or_else(|p| p.into_inner()) = set(want, own).err();
     }
     if let Some(e) = FAILED.lock().unwrap_or_else(|p| p.into_inner()).clone() {

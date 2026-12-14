@@ -24,7 +24,7 @@ export interface QueryState {
   seed: number | null;
 }
 
-export type PageKind = "search" | "downloader" | "stats" | "subscriptions" | "keys" | "accounts" | "audit" | "settings" | "duplicates" | "quality";
+export type PageKind = "search" | "downloader" | "stats" | "subscriptions" | "keys" | "accounts" | "audit" | "settings" | "duplicates" | "quality" | "games";
 
 export interface Page {
   id: string;
@@ -98,6 +98,11 @@ export function newDownloaderPage(): Page {
   return { id: newId(), kind: "downloader", name: "downloader", query: defaultQuery() };
 }
 
+/** Nexus, the game library. */
+export function newGamesPage(): Page {
+  return { id: newId(), kind: "games", name: "games", query: defaultQuery() };
+}
+
 export function newSubscriptionsPage(): Page {
   return { id: newId(), kind: "subscriptions", name: "subscriptions", query: defaultQuery() };
 }
@@ -132,6 +137,7 @@ export function newSettingsPage(): Page {
 
 export function pageTitle(p: Page): string {
   if (p.kind === "downloader") return "downloader";
+  if (p.kind === "games") return "games";
   if (p.kind === "keys") return "agents & keys";
   if (p.kind === "accounts") return "accounts";
   if (p.kind === "audit") return "audit log";
@@ -186,7 +192,7 @@ export function saveWorkspace(ws: Workspace) {
   }
 }
 
-const KINDS: PageKind[] = ["search", "downloader", "stats", "subscriptions", "keys", "accounts", "audit", "settings", "duplicates", "quality"];
+const KINDS: PageKind[] = ["search", "downloader", "stats", "subscriptions", "keys", "accounts", "audit", "settings", "duplicates", "quality", "games"];
 const SORTS: SortField[] = ["import_time", "size", "width", "height", "duration", "num_frames", "id", "random"];
 
 /** The wire form of a page for the library's pages API. */

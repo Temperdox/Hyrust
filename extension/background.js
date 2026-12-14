@@ -21,6 +21,13 @@ async function sendNow() {
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  if (msg?.type === "game") {
+    addGame(msg.url).then(reply, async (e) => {
+      await tell(false, message(e));
+      reply({ ok: false, error: message(e) });
+    });
+    return true; // the reply comes later
+  }
   if (msg?.type === "send") {
     sendNow().then(reply);
     return true; // the reply comes later
@@ -60,7 +67,25 @@ const MENUS = [
   { id: "hyrust-video", title: "Send video to Hyrust", contexts: ["video"] },
   { id: "hyrust-link", title: "Send link to Hyrust", contexts: ["link"] },
   { id: "hyrust-page", title: "Send page to Hyrust", contexts: ["page"] },
+  // Nexus, the game library: a game's page (F95zone, DLsite, itch.io, ...)
+  { id: "hyrust-game-page", title: "Add this game to Nexus", contexts: ["page"] },
+  { id: "hyrust-game-link", title: "Add linked game to Nexus", contexts: ["link"] },
 ];
+
+// A game's page to Nexus. The site's cookies go first (when the companion
+// sends that site's), so Hyrust can read pages that need a sign-in.
+async function addGame(url) {
+  const cfg = await H.settings();
+  try {
+    await H.send(cfg);
+  } catch {
+    // no cookies to send, or not allowed yet: the page may still be open to all
+  }
+  const r = await H.addGame(cfg, url);
+  const said = r.existed ? `Already in Nexus: ${r.game.title}` : "Added to Nexus. Hyrust is reading the page for its title, pictures, tags and downloads.";
+  await tell(true, said, "hyrust-game-" + r.game.id);
+  return { ok: true, text: said };
+}
 
 function makeMenus() {
   chrome.contextMenus.removeAll(() => {
@@ -270,6 +295,10 @@ async function clicked(info, tab) {
     const ctx = { tabId: tab?.id, page: info.pageUrl || tab?.url || null, tags: H.tagList(cfg.send_tags) };
     let body;
     const extra = {};
+    if (info.menuItemId === "hyrust-game-page" || info.menuItemId === "hyrust-game-link") {
+      await addGame(info.menuItemId === "hyrust-game-link" ? info.linkUrl : info.pageUrl || tab?.url);
+      return;
+    }
     if (info.menuItemId === "hyrust-image-search") {
       // only a look: SauceNAO's own page, in a new tab beside this one
       const image = H.bestImage(info.srcUrl || "");

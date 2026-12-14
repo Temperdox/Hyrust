@@ -30,6 +30,8 @@ const KINDS = [
   "tag_rules_changed",
   "duplicates_changed",
   "index_rebuilt",
+  "games_changed",
+  "nexus_tasks_changed",
 ];
 
 /** Query keys (first element) a change makes stale. */
@@ -75,6 +77,10 @@ function staleKeys(ev: LibraryEvent): string[] {
       return ["duplicates", "detail"];
     case "index_rebuilt":
       return ["*"];
+    case "games_changed":
+      return ["games", "game", "game-tags"];
+    case "nexus_tasks_changed":
+      return ["nexus-tasks", "nexus-settings"];
     default:
       return [];
   }

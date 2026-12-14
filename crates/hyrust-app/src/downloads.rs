@@ -25,25 +25,110 @@ pub struct Acknowledged {
     pub ids: Vec<u64>,
 }
 
+impl Acknowledged {
+    pub fn is_empty(&self) -> bool {
+        self.since == 0 && self.ids.is_empty()
+    }
+}
+
 /// What was pressed in the pill or its panel.
 pub enum Press {
     /// The pill: show or hide the panel.
     Toggle,
-    /// Open a job's files as a page.
+    /// Open a card's `target` (a job's files, or a game) under its name.
     Open(u64, String),
     Dismiss(u64),
     ClearFinished,
 }
 
-/// A finished job worth a card: not a subscription check that found
-/// nothing and failed nothing.
-fn is_news(j: &JobInfo) -> bool {
-    !(j.kind == JobKind::Subscription && j.state == JobState::Done && j.files == 0 && j.failed == 0)
+/// How a word on a card is coloured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Good,
+    Warn,
+    Bad,
+    Muted,
 }
 
-/// The jobs with a card: the running ones first, then the newest.
-pub fn cards<'a>(jobs: &'a [JobInfo], ack: &Acknowledged) -> Vec<&'a JobInfo> {
-    let mut cards: Vec<&JobInfo> = jobs.iter().filter(|j| !j.state.is_final() || (is_news(j) && j.updated_ms > ack.since && !ack.ids.contains(&j.id))).collect();
+/// One thing under way or done that the pill counts and the panel shows a
+/// card for: a download into the files, or the game library's work (a
+/// server download, an update check, an install or an upload).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    /// Unique among the cards shown together.
+    pub id: u64,
+    /// What "open" opens: the job, or the game.
+    pub target: u64,
+    pub name: String,
+    /// What it is, said short: "download", "install", ...
+    pub kind: String,
+    pub state: JobState,
+    pub updated_ms: u64,
+    /// How far it is: items, or bytes when `bytes`.
+    pub done: u64,
+    pub total: u64,
+    pub bytes: bool,
+    /// Files it brought in (the pill's "new" and its picture).
+    pub files: u32,
+    /// Something in it went wrong.
+    pub failures: bool,
+    /// How it went, said in coloured words.
+    pub outcome: Vec<(String, Tone)>,
+    pub error: Option<String>,
+    /// Worth a card once finished.
+    pub news: bool,
+    /// What the "open" button's tip says.
+    pub open_tip: &'static str,
+}
+
+impl Card {
+    /// A download into the files.
+    pub fn of_job(j: &JobInfo) -> Self {
+        let mut outcome = Vec::new();
+        if j.kind == JobKind::RecoverFiles {
+            outcome.push(if j.done > 0 { (format!("{} recovered", j.done), Tone::Good) } else { ("none recovered".to_string(), Tone::Muted) });
+        } else {
+            outcome.push(if j.files > 0 { (format!("{} new", j.files), Tone::Good) } else { ("nothing new".to_string(), Tone::Muted) });
+        }
+        if j.skipped > 0 {
+            outcome.push((format!("{} skipped", j.skipped), Tone::Warn));
+        }
+        if j.failed > 0 {
+            outcome.push((format!("{} failed", j.failed), Tone::Bad));
+        }
+        // "new" is files, not items: a gallery page is an item too
+        let pages = j.done.saturating_sub(j.files);
+        if pages > 0 && matches!(j.kind, JobKind::Gallery | JobKind::Subscription) {
+            outcome.push((format!("{pages} {}", if pages == 1 { "page" } else { "pages" }), Tone::Muted));
+        }
+        Card {
+            id: j.id,
+            target: j.id,
+            name: j.name.clone(),
+            kind: kind_label(j).to_string(),
+            state: j.state,
+            updated_ms: j.updated_ms,
+            done: u64::from(j.done + j.skipped + j.failed),
+            total: u64::from(j.total),
+            bytes: false,
+            files: j.files,
+            failures: j.state == JobState::Failed || j.failed > 0,
+            outcome,
+            error: j.error.clone(),
+            // not a subscription check that found nothing and failed nothing
+            news: !(j.kind == JobKind::Subscription && j.state == JobState::Done && j.files == 0 && j.failed == 0),
+            open_tip: "open this job's files as a page",
+        }
+    }
+
+    pub fn of_jobs(jobs: &[JobInfo]) -> Vec<Self> {
+        jobs.iter().map(Self::of_job).collect()
+    }
+}
+
+/// The cards shown: the running ones first, then the newest.
+pub fn cards<'a>(all: &'a [Card], ack: &Acknowledged) -> Vec<&'a Card> {
+    let mut cards: Vec<&Card> = all.iter().filter(|j| !j.state.is_final() || (j.news && j.updated_ms > ack.since && !ack.ids.contains(&j.id))).collect();
     cards.sort_by_key(|j| (j.state.is_final(), std::cmp::Reverse(j.updated_ms)));
     cards
 }
@@ -51,15 +136,15 @@ pub fn cards<'a>(jobs: &'a [JobInfo], ack: &Acknowledged) -> Vec<&'a JobInfo> {
 /// What "clear finished" leaves acknowledged: everything up to the
 /// newest finished card; one dismissed singly that ended later stays
 /// dismissed.
-pub fn cleared(jobs: &[JobInfo], ack: &Acknowledged) -> Acknowledged {
-    let since = cards(jobs, ack).iter().filter(|j| j.state.is_final()).map(|j| j.updated_ms).max().unwrap_or(0).max(ack.since);
-    Acknowledged { since, ids: ack.ids.iter().copied().filter(|id| jobs.iter().any(|j| j.id == *id && j.updated_ms > since)).collect() }
+pub fn cleared(all: &[Card], ack: &Acknowledged) -> Acknowledged {
+    let since = cards(all, ack).iter().filter(|j| j.state.is_final()).map(|j| j.updated_ms).max().unwrap_or(0).max(ack.since);
+    Acknowledged { since, ids: ack.ids.iter().copied().filter(|id| all.iter().any(|j| j.id == *id && j.updated_ms > since)).collect() }
 }
 
-/// What dismissing one job leaves acknowledged (ids of jobs the server
-/// no longer has are dropped).
-pub fn dismissed(jobs: &[JobInfo], ack: &Acknowledged, id: u64) -> Acknowledged {
-    let mut ids: Vec<u64> = ack.ids.iter().copied().filter(|n| jobs.iter().any(|j| j.id == *n)).collect();
+/// What dismissing one card leaves acknowledged (ids no longer there are
+/// dropped).
+pub fn dismissed(all: &[Card], ack: &Acknowledged, id: u64) -> Acknowledged {
+    let mut ids: Vec<u64> = ack.ids.iter().copied().filter(|n| all.iter().any(|j| j.id == *n)).collect();
     ids.push(id);
     Acknowledged { since: ack.since, ids }
 }
@@ -74,28 +159,25 @@ fn kind_label(j: &JobInfo) -> &'static str {
     }
 }
 
-/// The counts, each in its colour: files added are good, skipped a
-/// warning, failed bad. "new" is files, not items: a gallery page is an
-/// item too.
-fn outcome(j: &JobInfo, t: &Tokens) -> Vec<(String, Color32)> {
-    let mut parts = Vec::new();
-    if j.kind == JobKind::RecoverFiles {
-        parts.push(if j.done > 0 { (format!("{} recovered", j.done), tokens::STATE_GOOD) } else { ("none recovered".to_string(), t.muted) });
-    } else {
-        parts.push(if j.files > 0 { (format!("{} new", j.files), tokens::STATE_GOOD) } else { ("nothing new".to_string(), t.muted) });
+fn ink(tone: Tone, t: &Tokens) -> Color32 {
+    match tone {
+        Tone::Good => tokens::STATE_GOOD,
+        Tone::Warn => tokens::STATE_PAUSED,
+        Tone::Bad => t.danger,
+        Tone::Muted => t.muted,
     }
-    if j.skipped > 0 {
-        parts.push((format!("{} skipped", j.skipped), tokens::STATE_PAUSED));
-    }
-    if j.failed > 0 {
-        parts.push((format!("{} failed", j.failed), t.danger));
-    }
-    let pages = j.done.saturating_sub(j.files);
-    if pages > 0 && matches!(j.kind, JobKind::Gallery | JobKind::Subscription) {
-        parts.push((format!("{pages} {}", if pages == 1 { "page" } else { "pages" }), t.muted));
-    }
-    let last = parts.len().saturating_sub(1);
-    parts.into_iter().enumerate().map(|(i, (words, ink))| (if i < last { format!("{words},") } else { words }, ink)).collect()
+}
+
+/// The counts, each in its colour, a comma after all but the last.
+fn outcome(j: &Card, t: &Tokens) -> Vec<(String, Color32)> {
+    let last = j.outcome.len().saturating_sub(1);
+    j.outcome.iter().enumerate().map(|(i, (words, tone))| (if i < last { format!("{words},") } else { words.clone() }, ink(*tone, t))).collect()
+}
+
+/// How far, said: "3 of 8", or in bytes.
+fn so_far(j: &Card) -> String {
+    let n = |v: u64| if j.bytes { crate::nexus::size(v) } else { commas(v) };
+    format!("{} of {}", n(j.done), if j.total > 0 { n(j.total) } else { "?".to_string() })
 }
 
 /// `.downloads-picture`: the last picture a shown download brought in,
@@ -136,7 +218,7 @@ impl Picture {
     /// The picture to paint in the pill now and how far it has faded in.
     /// Never in stream mode, whose lists may not have caught up with a
     /// new file.
-    pub fn frame(&mut self, client: &hyrust_client::Client, server: &str, jobs: &[JobInfo], ack: &Acknowledged, ctx: &Context) -> Option<(egui::TextureId, egui::Vec2, f32)> {
+    pub fn frame(&mut self, client: &hyrust_client::Client, server: &str, jobs: &[Card], ack: &Acknowledged, ctx: &Context) -> Option<(egui::TextureId, egui::Vec2, f32)> {
         let now = std::time::Instant::now();
         while let Ok((key, image)) = self.rx.try_recv() {
             if self.key.as_ref() != Some(&key) {
@@ -179,7 +261,7 @@ impl Picture {
 
 /// `.downloads-pill`: how many downloads run and how far they are, or
 /// how many finished and have not been looked at. True when pressed.
-pub fn pill(ui: &mut Ui, rect: Rect, jobs: &[JobInfo], ack: &Acknowledged, open: bool, picture: Option<(egui::TextureId, egui::Vec2, f32)>) -> bool {
+pub fn pill(ui: &mut Ui, rect: Rect, jobs: &[Card], ack: &Acknowledged, open: bool, picture: Option<(egui::TextureId, egui::Vec2, f32)>) -> bool {
     let mut t = (*kit::tokens(ui.ctx())).clone();
     let cards = cards(jobs, ack);
     let idle = cards.is_empty();
@@ -207,7 +289,7 @@ pub fn pill(ui: &mut Ui, rect: Rect, jobs: &[JobInfo], ack: &Acknowledged, open:
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     kit::tooltip(ui, &response, if idle { "downloads show here while they run and until you have looked at them" } else if open { "hide the downloads" } else { "show the downloads" });
-    let running: Vec<&&JobInfo> = cards.iter().filter(|j| !j.state.is_final()).collect();
+    let running: Vec<&&Card> = cards.iter().filter(|j| !j.state.is_final()).collect();
     let finished = cards.len() - running.len();
     let added: u32 = cards.iter().map(|j| j.files).sum();
     let inner = painter.with_clip_rect(rect.shrink2(vec2(12.0, 0.0)));
@@ -222,18 +304,23 @@ pub fn pill(ui: &mut Ui, rect: Rect, jobs: &[JobInfo], ack: &Acknowledged, open:
         let g = text::line(ui.ctx(), "No new downloads yet", SMALL, REGULAR, t.muted, text::NORMAL);
         inner.galley(rect.center() - g.size() / 2.0, g, t.muted);
     } else if !running.is_empty() {
-        let handled: u32 = running.iter().map(|j| j.done + j.skipped + j.failed).sum();
-        let total: u32 = running.iter().map(|j| j.total).sum();
+        // shares, so bytes and items can be added up
+        let share = |j: &&&Card| if j.total > 0 { (j.done as f32 / j.total as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let known = running.iter().all(|j| j.total > 0);
         say(&mut x, &format!("{} {}", running.len(), if running.len() == 1 { "download" } else { "downloads" }), BOLD, t.text);
-        say(&mut x, &format!("{} of {}", commas(u64::from(handled)), if total > 0 { commas(u64::from(total)) } else { "?".to_string() }), REGULAR, t.muted);
+        if let [one] = running.as_slice() {
+            say(&mut x, &so_far(one), REGULAR, t.muted);
+        } else if known {
+            say(&mut x, &format!("{:.0}%", running.iter().map(share).sum::<f32>() / running.len() as f32 * 100.0), REGULAR, t.muted);
+        }
         if added > 0 {
             say(&mut x, &format!("{} new", commas(u64::from(added))), REGULAR, good);
         }
         // `.downloads-bar`: along the pill's foot
         let track = Rect::from_min_max(pos2(rect.left() + round, rect.bottom() - 4.0), pos2(rect.right() - round, rect.bottom() - 2.0));
         painter.rect_filled(track, 1.0, t.card_hover);
-        let share = if total > 0 {
-            (handled as f32 / total as f32).clamp(0.0, 1.0)
+        let share = if known {
+            running.iter().map(share).sum::<f32>() / running.len() as f32
         } else {
             // not known yet: a third of the track going across
             let phase = (ui.input(|i| i.time) / 1.2).fract() as f32;
@@ -246,7 +333,7 @@ pub fn pill(ui: &mut Ui, rect: Rect, jobs: &[JobInfo], ack: &Acknowledged, open:
             paint::gradient(&painter, Rect::from_min_max(track.min, pos2(track.left() + track.width() * share, track.bottom())), 1.0, 90.0, t.grad.0, t.grad.1);
         }
     } else {
-        let failed = cards.iter().filter(|j| j.state == JobState::Failed || j.failed > 0).count();
+        let failed = cards.iter().filter(|j| j.failures).count();
         say(&mut x, "downloads", BOLD, t.text);
         say(&mut x, &format!("{finished} finished"), REGULAR, t.muted);
         if added > 0 {
@@ -261,7 +348,7 @@ pub fn pill(ui: &mut Ui, rect: Rect, jobs: &[JobInfo], ack: &Acknowledged, open:
 
 /// `.downloads-panel`: one card a job, above the pill. A press outside
 /// it, or Escape, closes it.
-pub fn panel(ctx: &Context, pill: Rect, jobs: &[JobInfo], ack: &Acknowledged) -> Vec<Press> {
+pub fn panel(ctx: &Context, pill: Rect, jobs: &[Card], ack: &Acknowledged) -> Vec<Press> {
     let t = kit::tokens(ctx);
     let cards = cards(jobs, ack);
     let mut pressed = Vec::new();
@@ -309,9 +396,8 @@ pub fn panel(ctx: &Context, pill: Rect, jobs: &[JobInfo], ack: &Acknowledged) ->
 
 /// `.toast`: one job: its name and bar while it runs, how it went once
 /// it has ended, "open" for its files, and a cross to dismiss it then.
-fn card(ui: &mut Ui, j: &JobInfo, t: &Tokens, pressed: &mut Vec<Press>) {
+fn card(ui: &mut Ui, j: &Card, t: &Tokens, pressed: &mut Vec<Press>) {
     let done = j.state.is_final();
-    let handled = j.done + j.skipped + j.failed;
     Frame::NONE.fill(t.card_soft).stroke(Stroke::new(1.0, t.line)).corner_radius(corner(RADIUS_SM)).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 6.0;
@@ -319,7 +405,7 @@ fn card(ui: &mut Ui, j: &JobInfo, t: &Tokens, pressed: &mut Vec<Press>) {
             ui.spacing_mut().item_spacing.x = 8.0;
             if !done {
                 kit::say(ui, &clip(&j.name, 40), 13.0, BOLD, t.text);
-                kit::say(ui, kind_label(j), SMALL, REGULAR, t.muted);
+                kit::say(ui, &j.kind, SMALL, REGULAR, t.muted);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -331,25 +417,25 @@ fn card(ui: &mut Ui, j: &JobInfo, t: &Tokens, pressed: &mut Vec<Press>) {
                     }
                 }
                 let open = ui.add(Button::new("open").small());
-                kit::tooltip(ui, &open, "open this job's files as a page");
+                kit::tooltip(ui, &open, j.open_tip);
                 if open.clicked() {
-                    pressed.push(Press::Open(j.id, j.name.clone()));
+                    pressed.push(Press::Open(j.target, j.name.clone()));
                 }
             });
         });
         if !done {
             let unknown = j.total == 0 || j.state == JobState::Queued;
-            kit::progress(ui, if unknown { None } else { Some(handled as f32 / j.total as f32) }, None);
+            kit::progress(ui, if unknown { None } else { Some(j.done as f32 / j.total as f32) }, None);
         }
         let name = (clip(&j.name, 48), kit::namespace_color(t, "creator:"));
-        let kind = (kind_label(j).to_string(), t.text);
+        let kind = (j.kind.clone(), t.text);
         let mut line: Vec<(String, Color32)> = match j.state {
             JobState::Failed => vec![name, kind, ("failed:".to_string(), t.danger), (clip(j.error.as_deref().unwrap_or("unknown error"), 200), t.text)],
             JobState::Cancelled => vec![name, kind, ("cancelled".to_string(), tokens::STATE_PAUSED), ("after".to_string(), t.text)],
             JobState::Done => vec![name, kind, ("completed:".to_string(), tokens::STATE_GOOD)],
             JobState::Queued => vec![("queued".to_string(), t.muted)],
-            JobState::Paused => vec![("paused".to_string(), tokens::STATE_PAUSED), (format!("at {handled} of {}", j.total), t.text)],
-            JobState::Running => vec![(format!("{handled} of {} \u{b7}", if j.total > 0 { j.total.to_string() } else { "?".to_string() }), t.text)],
+            JobState::Paused => vec![("paused".to_string(), tokens::STATE_PAUSED), (format!("at {}", so_far(j)), t.text)],
+            JobState::Running => vec![(format!("{} \u{b7}", so_far(j)), t.text)],
         };
         if matches!(j.state, JobState::Cancelled | JobState::Done | JobState::Running) {
             line.extend(outcome(j, t));
@@ -385,12 +471,13 @@ mod tests {
     fn running_jobs_come_first_then_the_newest_unacknowledged() {
         let jobs = [job(1, "done", 100, 1), job(2, "running", 50, 0), job(3, "done", 300, 2), job(4, "done", 10, 1)];
         let ack = Acknowledged { since: 20, ids: Vec::new() };
+        let jobs = Card::of_jobs(&jobs);
         assert_eq!(cards(&jobs, &ack).iter().map(|j| j.id).collect::<Vec<_>>(), vec![2, 3, 1]);
     }
 
     #[test]
     fn dismissing_and_clearing_take_cards_away() {
-        let jobs = [job(1, "done", 100, 1), job(2, "running", 50, 0), job(3, "done", 300, 2)];
+        let jobs = Card::of_jobs(&[job(1, "done", 100, 1), job(2, "running", 50, 0), job(3, "done", 300, 2)]);
         let ack = dismissed(&jobs, &Acknowledged { since: 20, ids: vec![99] }, 1);
         // an id the server no longer has is dropped
         assert_eq!(ack.ids, vec![1]);
@@ -404,6 +491,6 @@ mod tests {
     fn a_subscription_check_that_found_nothing_is_not_news() {
         let mut quiet = job(1, "done", 100, 0);
         quiet.kind = JobKind::Subscription;
-        assert!(cards(&[quiet], &Acknowledged::default()).is_empty());
+        assert!(cards(&[Card::of_job(&quiet)], &Acknowledged::default()).is_empty());
     }
 }

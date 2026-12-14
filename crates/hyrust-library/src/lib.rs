@@ -17,11 +17,17 @@ pub mod blocks;
 pub mod config;
 mod detail;
 mod duplicates;
+pub mod fingerprints;
 mod edits;
 pub mod events;
 mod import;
 mod jobs;
 pub mod network;
+pub mod friends;
+pub mod nexus;
+pub mod nexus_share;
+mod nexus_import;
+pub mod nexus_work;
 pub mod notices;
 pub mod presence;
 pub mod key_accounts;
@@ -98,6 +104,8 @@ pub enum LibraryError {
     NoSuchSubscription(u64),
     #[error("no such page {0}")]
     NoSuchPage(String),
+    #[error("no such game {0}")]
+    NoSuchGame(u64),
     #[error("{0}")]
     Invalid(String),
     /// Not allowed for this role (accounts).
@@ -140,6 +148,10 @@ pub struct Library {
     blocks: std::sync::RwLock<Option<blocks::BlockState>>,
     /// Serializes disk writes during import against disk deletions in purge/discard.
     disk_lock: std::sync::Mutex<()>,
+    /// Nexus's games as last read, with the store's generation then.
+    games: std::sync::Mutex<Option<(u64, Arc<Vec<types::Game>>)>>,
+    /// One change to the games at a time (read, change, write).
+    games_write: std::sync::Mutex<()>,
 }
 
 impl Library {
@@ -183,6 +195,8 @@ impl Library {
             hidden_cache: Default::default(),
             blocks: Default::default(),
             disk_lock: std::sync::Mutex::new(()),
+            games: Default::default(),
+            games_write: Default::default(),
             config,
             events: EventBus::new(),
         })

@@ -323,6 +323,7 @@ fn colour_worker(lib: Arc<Library>) {
 async fn finish(state: &hyrust_api::SharedState) {
     COLOURS_STOP.store(true, std::sync::atomic::Ordering::Relaxed);
     const JOBS_GRACE: std::time::Duration = std::time::Duration::from_secs(25);
+    state.nexus.shutdown();
     let dropped = state.jobs.shutdown(JOBS_GRACE).await;
     if dropped == 0 {
         tracing::info!("stopped cleanly");
@@ -464,7 +465,10 @@ async fn main() -> Result<()> {
         downloaders,
     );
     jobs.start();
+    let nexus = hyrust_api::nexus_for(&library, &jobs);
+    nexus.start();
     let state = Arc::new(AppState {
+        nexus,
         library,
         config: ApiConfig {
             no_auth: args.no_auth,

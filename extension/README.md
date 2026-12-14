@@ -127,6 +127,18 @@ entered in the popup ("tags for what you send") are added to every file
 sent this way. A picture the page draws itself (a `blob:` or `data:`
 address) has no address to download from and cannot be sent.
 
+## Adding games to Nexus
+
+On a game's page (F95zone, DLsite, itch.io, TFGamesSite or any other),
+right-click and choose **Add this game to Nexus**, or right-click a link to
+one and choose **Add linked game to Nexus**; the popup's **add this game to
+Nexus** button does the same for the page in front. The companion first
+sends the cookies of the sites listed in the popup (so a page that needs
+you signed in, like F95zone, can be read), then Hyrust adds the game and
+reads its page for the title, cover, screenshots, tags and downloads. A
+page already in the library is not added twice: the notification says
+"Already in Nexus". This needs a key that may "import and delete files".
+
 ## What it sends
 
 For cookies: for every listed site, every cookie the browser has for it

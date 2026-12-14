@@ -566,7 +566,7 @@ mod tests {
 #[cfg(test)]
 mod extra_tests {
     use super::*;
-    use hyrust_core::{FileId, FileMeta, Mime, RatingValue, ServiceKind, Sha256, Tag, TagId};
+    use hyrust_core::{FileId, FileMeta, Mime, NumericField, RatingValue, ServiceKind, Sha256, Tag, TagId};
 
     fn meta(seed: u8) -> FileMeta {
         FileMeta {
@@ -657,5 +657,54 @@ mod extra_tests {
             r.file_tags(tags_svc, ids[2]).unwrap(),
             vec![TagId::new(blue.raw())]
         );
+    }
+
+    /// A page of a sorted search, by either way of reading it, is the
+    /// start of the full order: value then id (both turned for newest
+    /// first), files without a value last by id. Ties and missing values
+    /// on purpose; every page size from none to past the end.
+    #[test]
+    fn a_sorted_page_is_the_start_of_the_whole_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::create(dir.path().join("t.redb")).unwrap();
+        let mut w = store.write().unwrap();
+        let ids: Vec<FileId> = (1..=120u8)
+            .map(|s| {
+                let mut m = meta(s);
+                m.import_time_ms = 1000 + (s as u64 * 37) % 11;
+                m.width = (!s.is_multiple_of(5)).then_some((s as u32 * 13) % 7);
+                w.add_file(m).unwrap().id()
+            })
+            .collect();
+        w.commit().unwrap();
+        let r = store.read().unwrap();
+        let value = |f: u32, field: NumericField| field.value_of(&r.file(FileId::new(f)).unwrap().unwrap().meta);
+        let filters: Vec<roaring::RoaringBitmap> = vec![
+            ids.iter().map(|f| f.raw()).collect(),
+            ids.iter().map(|f| f.raw()).filter(|f| f % 3 == 0).collect(),
+            ids.iter().map(|f| f.raw()).filter(|f| f % 17 == 1).collect(),
+            [ids[4].raw()].into_iter().collect(),
+            roaring::RoaringBitmap::new(),
+        ];
+        for field in [NumericField::ImportTime, NumericField::Width] {
+            for descending in [true, false] {
+                for filter in &filters {
+                    let mut valued: Vec<(u64, u32)> = filter.iter().filter_map(|f| value(f, field).map(|v| (v, f))).collect();
+                    valued.sort_unstable();
+                    if descending {
+                        valued.reverse();
+                    }
+                    let none = filter.iter().filter(|f| value(*f, field).is_none());
+                    let whole: Vec<FileId> = valued.into_iter().map(|(_, f)| f).chain(none).map(FileId::new).collect();
+                    assert_eq!(r.ordered_ids(field, descending, filter).unwrap(), whole);
+                    for want in [0, 1, 2, 5, 10, 39, 40, 41, 119, 120, 500] {
+                        let start: Vec<FileId> = whole.iter().copied().take(want).collect();
+                        assert_eq!(r.ordered_ids_walk(field, descending, filter, want.min(filter.len() as usize)).unwrap(), start, "walk {field:?} {descending} {want}");
+                        assert_eq!(r.ordered_ids_direct(field, descending, filter, want.min(filter.len() as usize)).unwrap(), start, "direct {field:?} {descending} {want}");
+                        assert_eq!(r.ordered_ids_first(field, descending, filter, Some(want)).unwrap(), start, "first {field:?} {descending} {want}");
+                    }
+                }
+            }
+        }
     }
 }

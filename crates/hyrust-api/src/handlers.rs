@@ -2089,6 +2089,8 @@ pub(crate) fn event_stream(
                         Change::IndexRebuilt => "index_rebuilt",
                         Change::Notice { .. } => "notice",
                         Change::NoticesChanged => "notices_changed",
+                        Change::GamesChanged { .. } => "games_changed",
+                        Change::NexusTasksChanged => "nexus_tasks_changed",
                     };
                     let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".into());
                     return Some((Ok(Event::default().event(name).id(ev.seq.to_string()).data(data)), (rx, lib, sees, prefix, guard)));
@@ -2386,4 +2388,225 @@ pub async fn solver_test(
         Err(e) => out.error = Some(e.to_string()),
     }
     Ok(Json(out))
+}
+
+// ---- fingerprint maps (see hyrust_library::fingerprints) ----
+
+/// Every fingerprint map, newest first.
+pub async fn fingerprints_list(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<Vec<FingerprintInfo>>> {
+    caller.require(Permission::SearchForAndFetchFiles)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.fingerprint_maps()).await?))
+}
+
+/// Make a map from a search (replacing one of the same name). Building
+/// one writes to the library, so it takes the import permission.
+pub async fn fingerprints_create(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<FingerprintBody>,
+) -> ApiResult<Json<FingerprintInfo>> {
+    caller.require(Permission::SearchForAndFetchFiles)?;
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.fingerprint_create(&body, hidden.as_deref())).await?))
+}
+
+/// A map by its number or its name.
+async fn fingerprint_id(state: &SharedState, key: String) -> ApiResult<u64> {
+    let lib = Arc::clone(&state.library);
+    Ok(blocking(move || lib.fingerprint_find(&key)).await?)
+}
+
+pub async fn fingerprint_get(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(key): Path<String>) -> ApiResult<Json<FingerprintInfo>> {
+    caller.require(Permission::SearchForAndFetchFiles)?;
+    let id = fingerprint_id(&state, key).await?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.fingerprint_map(id)).await?))
+}
+
+pub async fn fingerprint_delete(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(key): Path<String>) -> ApiResult<StatusCode> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let id = fingerprint_id(&state, key).await?;
+    let lib = Arc::clone(&state.library);
+    blocking(move || lib.fingerprint_delete(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, Default)]
+pub struct FingerprintNextQuery {
+    pub limit: Option<usize>,
+}
+
+/// The pictures to do next; asking moves the map on when a pass is done.
+pub async fn fingerprint_next(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(key): Path<String>,
+    Query(q): Query<FingerprintNextQuery>,
+) -> ApiResult<Json<FingerprintNext>> {
+    caller.require(Permission::SearchForAndFetchFiles)?;
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let id = fingerprint_id(&state, key).await?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.fingerprint_next(id, q.limit.unwrap_or(32))).await?))
+}
+
+pub async fn fingerprint_scores(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(key): Path<String>,
+    Json(body): Json<FingerprintScores>,
+) -> ApiResult<Json<FingerprintInfo>> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let id = fingerprint_id(&state, key).await?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.fingerprint_scores(id, &body)).await?))
+}
+
+#[derive(Deserialize)]
+pub struct FingerprintDetailQuery {
+    pub tokens: u32,
+    pub width: u32,
+}
+
+/// One picture's detailed vector, as little-endian 16-bit floats.
+pub async fn fingerprint_detail(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path((key, file)): Path<(String, u32)>,
+    Query(q): Query<FingerprintDetailQuery>,
+    body: axum::body::Bytes,
+) -> ApiResult<Json<FingerprintInfo>> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let id = fingerprint_id(&state, key).await?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.fingerprint_detail(id, file, q.tokens, q.width, &body)).await?))
+}
+
+pub async fn fingerprint_tags(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(key): Path<String>) -> ApiResult<Json<Vec<FingerprintTag>>> {
+    caller.require(Permission::SearchForAndFetchFiles)?;
+    let id = fingerprint_id(&state, key).await?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.fingerprint_tags(id)).await?))
+}
+
+#[derive(Deserialize)]
+pub struct FingerprintEmbedQuery {
+    /// Tags, comma separated: their fingerprints are averaged.
+    pub tags: String,
+    #[serde(default = "tier_all")]
+    pub tier: String,
+    /// `pooled` (the small vector) or `detailed`.
+    #[serde(default = "kind_pooled")]
+    pub kind: String,
+    /// Give each token its members' average length (see the library).
+    #[serde(default)]
+    pub rescale: bool,
+}
+
+fn tier_all() -> String {
+    "all".into()
+}
+
+fn kind_pooled() -> String {
+    "pooled".into()
+}
+
+/// Some tags' fingerprint at a tier: the 16-bit floats, with the shape in
+/// `x-shape` and which tensors were used and which tags were not in the
+/// map in `x-used` and `x-missing` (percent-encoded, comma separated).
+pub async fn fingerprint_embed(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(key): Path<String>,
+    Query(q): Query<FingerprintEmbedQuery>,
+) -> ApiResult<Response> {
+    caller.require(Permission::SearchForAndFetchFiles)?;
+    let detailed = match q.kind.as_str() {
+        "pooled" => false,
+        "detailed" => true,
+        other => return Err(ApiError::bad_request(format!("no kind {other:?}: pooled or detailed"))),
+    };
+    let id = fingerprint_id(&state, key).await?;
+    let tags: Vec<String> = q.tags.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+    let lib = Arc::clone(&state.library);
+    let e = blocking(move || lib.fingerprint_embed(id, &tags, &q.tier, detailed, q.rescale)).await?;
+    embed_response(e)
+}
+
+/// An averaged fingerprint as raw 16-bit floats, described in headers.
+fn embed_response(e: hyrust_library::fingerprints::Embed) -> ApiResult<Response> {
+    let list = |v: &[String]| v.iter().map(|s| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>()).collect::<Vec<_>>().join(",");
+    let shape = e.shape.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+    let mut res = (StatusCode::OK, [(header::CONTENT_TYPE, "application/octet-stream")], e.data).into_response();
+    let h = res.headers_mut();
+    for (name, value) in [("x-shape", shape), ("x-dtype", "F16".to_string()), ("x-used", list(&e.used)), ("x-missing", list(&e.missing))] {
+        if let Ok(v) = axum::http::HeaderValue::from_str(&value) {
+            h.insert(name, v);
+        }
+    }
+    Ok(res)
+}
+
+/// The encoder's detailed vectors of a blank picture, from the builder.
+pub async fn fingerprint_uncond_put(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(key): Path<String>,
+    Query(q): Query<FingerprintDetailQuery>,
+    body: axum::body::Bytes,
+) -> ApiResult<StatusCode> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let id = fingerprint_id(&state, key).await?;
+    let lib = Arc::clone(&state.library);
+    blocking(move || lib.fingerprint_uncond_put(id, q.tokens, q.width, &body)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The negative side for a map's fingerprints, as `embed` gives them.
+pub async fn fingerprint_uncond(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(key): Path<String>,
+    Query(q): Query<FingerprintFileQuery>,
+) -> ApiResult<Response> {
+    caller.require(Permission::SearchForAndFetchFiles)?;
+    let detailed = match q.kind.as_str() {
+        "pooled" => false,
+        "detailed" => true,
+        other => return Err(ApiError::bad_request(format!("no kind {other:?}: pooled or detailed"))),
+    };
+    let id = fingerprint_id(&state, key).await?;
+    let lib = Arc::clone(&state.library);
+    let e = blocking(move || lib.fingerprint_uncond(id, detailed)).await?;
+    embed_response(e)
+}
+
+#[derive(Deserialize)]
+pub struct FingerprintFileQuery {
+    #[serde(default = "kind_pooled")]
+    pub kind: String,
+}
+
+/// A map's finished `pooled` or `detailed` safetensors file.
+pub async fn fingerprint_download(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(key): Path<String>,
+    Query(q): Query<FingerprintFileQuery>,
+    req: Request,
+) -> ApiResult<Response> {
+    caller.require(Permission::SearchForAndFetchFiles)?;
+    let id = fingerprint_id(&state, key).await?;
+    let lib = Arc::clone(&state.library);
+    let path = blocking(move || lib.fingerprint_file(id, &q.kind)).await?;
+    let mut res = ServeFile::new(path)
+        .oneshot(req)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .into_response();
+    res.headers_mut().insert(header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/octet-stream"));
+    Ok(res)
 }

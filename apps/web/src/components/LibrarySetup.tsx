@@ -479,7 +479,7 @@ function LocateFiles({ status, onBack, onError, onStarted }: StepProps) {
 
 /// Browse the daemon's folders. A click opens a folder; the folder shown is
 /// the one picked.
-function FolderPicker({
+export function FolderPicker({
   picked,
   onPick,
   want,

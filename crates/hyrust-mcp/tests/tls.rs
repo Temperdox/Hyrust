@@ -25,6 +25,7 @@ fn daemon() -> (tempfile::TempDir, std::net::SocketAddr, String, String) {
         rt.block_on(async move {
             let fetcher = Arc::new(hyrust_net::Fetcher::new(hyrust_net::NetConfig::default()).unwrap());
             let jobs = hyrust_jobs::Runner::new(Arc::clone(&library), fetcher, 1);
+            let nexus = hyrust_api::nexus_for(&library, &jobs);
             let state = Arc::new(hyrust_api::AppState {
                 library,
                 config: hyrust_api::ApiConfig { no_auth: false, ..Default::default() },
@@ -34,6 +35,7 @@ fn daemon() -> (tempfile::TempDir, std::net::SocketAddr, String, String) {
                 setup: Default::default(),
                 backup: Default::default(),
                 guard: Default::default(),
+                nexus,
             });
             hyrust_api::serve(state, addr, None, Some(&tls)).await.unwrap();
         });

@@ -543,6 +543,46 @@ without any of this).
 - Build machine only: a C compiler (MSVC Build Tools) and LLVM. A machine
   that runs the built app needs neither.
 
+### Nexus archives (the egui app's installs)
+
+`hyrust-app` unpacks a game's archive into its install folder and packs
+"your copy" (the game folder and its saves) on uninstall. Audited
+2026-12-12 from the published crates.io source:
+
+- `zip =9.9.0` (zip-rs org, owners Plecra and Pr0methean; 390 million
+  downloads, since 2014). Default features off; only `deflate-flate2`
+  (miniz_oxide, already in the tree), `deflate64` and `lzma`. No build
+  script. The only process spawn (`cmd.exe mklink`) is inside its
+  `mod tests`; the `include_bytes!` are test data. 105 `unsafe`, mostly in
+  the CRC and buffer code. Pinned (a major release every few months).
+- `sevenz-rust2 =0.28.0` (hasenbanck; 3 million downloads; first published
+  2025-02). Single owner, under a year old: pinned. Default features off,
+  `util` only (no AES, no encoder). No build script, 3 `unsafe`, no
+  networking or processes.
+- `lzma-rust2 0.25.1 / 0.26.1` (hasenbanck, 41 million downloads), through
+  zip and sevenz-rust2. `forbid(unsafe_code)` unless its `optimization`
+  feature is on; sevenz-rust2 turns it on, which adds a bounded x86-64 /
+  aarch64 `asm!` range decoder (`range_dec.rs`, read-only, `nostack`).
+  Noted; protected by the lock file's checksum.
+- `deflate64 0.1` (anatawa12, NobodyXu; 78 million), `typed-path 0.13`
+  (chipsenkbeil; 105 million), `widestring 1` (VoidStarKat; 141 million):
+  small, pure Rust, no build scripts. Noted.
+- `unrar =0.5.8` with `unrar_sys 0.5.8` (muja; 0.9 million downloads, since
+  2015). **This compiles C++**: RARLAB's UnRAR source, vendored in
+  `unrar_sys/vendor/unrar`, built by `cc` with the build machine's MSVC.
+  Allowed because it is the desktop app only (users need no compiler; the
+  NAS crates stay pure Rust). Its build script only lists the `.cpp` files
+  and links `powrprof` and `shell32`. The C++ was grepped for networking,
+  process creation, `system`/`popen` and library loading: the only
+  `LoadLibrary` is `LoadSysLibrary`, which loads `Crypt32.dll` from System32
+  by full path; `getenv` reads `RAR` (command-line switches, not used by
+  the DLL interface) and `HOME`. UnRAR's licence allows any use except
+  building a RAR compressor. Single owner: pinned. `nix` and `winapi` come
+  with it (`nix` only on Unix).
+- Unpacking never runs anything from an archive, rejects names that leave
+  the install folder (`..`, absolute paths, drive letters) and stops at a
+  size and file-count limit.
+
 ### The egui app's credential store
 
 - `hyrust-app` asks for `windows-sys 0.61` directly (Windows only), with

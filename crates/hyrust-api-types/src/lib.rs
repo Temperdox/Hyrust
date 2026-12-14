@@ -842,6 +842,133 @@ pub struct QualityStats {
     pub running: bool,
 }
 
+/// How a fingerprint map is built: which pictures count, how they are
+/// split into quality tiers, and which tags get the detailed fingerprint.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct FingerprintSettings {
+    /// Pictures whose short side is under this are left out (px).
+    pub min_short_side: u32,
+    /// A tag's tier needs this many pictures; below it the tier uses the
+    /// tag's average over every tier.
+    pub min_group: u32,
+    /// How many of the most used tags also get the detailed fingerprint.
+    pub detailed_tags: u32,
+    /// The best scored part of the pictures that is the high tier (%).
+    pub high_percent: f32,
+    /// The worst scored part that is the low tier (%); the rest is mid.
+    pub low_percent: f32,
+}
+
+impl Default for FingerprintSettings {
+    fn default() -> Self {
+        Self { min_short_side: 512, min_group: 20, detailed_tags: 500, high_percent: 20.0, low_percent: 30.0 }
+    }
+}
+
+/// A new fingerprint map: its name, the search that picks its pictures and
+/// how it is built.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FingerprintBody {
+    pub name: String,
+    /// Search terms, as on a files page: `source:e621`, `species:dog`.
+    pub terms: Vec<String>,
+    #[serde(default)]
+    pub settings: FingerprintSettings,
+    /// What made the fingerprints, for the record: the encoder that made
+    /// the vectors and the one that scored the pictures.
+    #[serde(default)]
+    pub encoder: String,
+    #[serde(default)]
+    pub scorer: String,
+}
+
+/// A fingerprint map and how far it has got.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FingerprintInfo {
+    pub id: u64,
+    pub name: String,
+    pub terms: Vec<String>,
+    pub settings: FingerprintSettings,
+    pub encoder: String,
+    pub scorer: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub created_ms: u64,
+    /// `scoring` (pass one: a score and the small vector for each picture),
+    /// `detailing` (pass two: the detailed vectors for the top tags) or
+    /// `done`.
+    pub stage: String,
+    /// Pictures in the map, after the size floor.
+    pub files: u64,
+    /// Of those, scored so far, and passed over (would not decode).
+    pub scored: u64,
+    pub skipped: u64,
+    /// Pictures pass two needs, and how many it has.
+    pub detail_files: u64,
+    pub detailed: u64,
+    /// The lowest score in the high tier and in the mid tier.
+    pub high_from: Option<f32>,
+    pub mid_from: Option<f32>,
+    /// Tags with a fingerprint, and of those, with the detailed one.
+    pub tags: u64,
+    pub detailed_tags: u64,
+}
+
+/// The pictures the builder should do next.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FingerprintNext {
+    /// `scoring`, `detailing` or `done`.
+    pub stage: String,
+    pub files: Vec<FingerprintFile>,
+    /// Left in this stage, these included.
+    pub left: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FingerprintFile {
+    pub id: u32,
+    pub sha256: String,
+}
+
+/// Pass one's results: each picture's score and its small vector.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FingerprintScores {
+    pub items: Vec<FingerprintScore>,
+    /// Pictures that would not decode: left out of the map.
+    #[serde(default)]
+    pub skipped: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FingerprintScore {
+    pub id: u32,
+    pub score: f32,
+    /// The small vector, as little-endian 16-bit floats in base64.
+    pub vector: String,
+}
+
+/// One tag in a finished map.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FingerprintTag {
+    pub tag: String,
+    /// Pictures with the tag, and of those in each tier.
+    pub count: u32,
+    pub high: u32,
+    pub mid: u32,
+    pub low: u32,
+    /// The tiers with their own fingerprint (the rest use the tag's).
+    pub tiers: Vec<String>,
+    pub detailed: bool,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct DuplicateStats {
@@ -2497,6 +2624,11 @@ pub enum Change {
     Notice { notice: NoticeInfo },
     /// Notices were read, dismissed or cleared.
     NoticesChanged,
+    /// Games in Nexus were added, changed or removed.
+    GamesChanged { ids: Vec<u64> },
+    /// Nexus's queue on the server changed (a task added, moved, or a
+    /// running one's progress).
+    NexusTasksChanged,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3104,4 +3236,782 @@ pub struct RecoverScan {
     pub missing_with_urls: u64,
     /// Files in the files folder the database does not know.
     pub unknown: u64,
+}
+
+// ---------------------------------------------------------------- Nexus
+
+/// Where a game is published.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameSource {
+    /// `f95`, `itch`, `dlsite`, `tfgames`, or `web` for any other page.
+    /// Worked out from the address: what is sent is not kept.
+    #[serde(default)]
+    pub site: String,
+    /// The site's own id for the game (F95's thread number, DLsite's
+    /// product code, itch.io's `developer/game`); empty when it has none.
+    #[serde(default)]
+    pub id: String,
+    pub url: String,
+    /// When its page was last read for news, ms since 1970.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub checked_ms: Option<u64>,
+}
+
+/// One version of a game, as its site announced it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameRelease {
+    pub version: String,
+    /// The day the site gives for it, ms since 1970.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub date_ms: Option<u64>,
+    /// What changed, as the site says.
+    #[serde(default)]
+    pub notes: String,
+    /// When Nexus first saw it.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub seen_ms: u64,
+    /// Where its files are got from, as read off its page.
+    #[serde(default)]
+    pub links: Vec<GameLink>,
+}
+
+/// One place a release's files can be got from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameLink {
+    /// `windows`, `linux`, `mac`, `android`, or `any` when the page does
+    /// not say.
+    pub platform: String,
+    /// Who holds the file: `pixeldrain`, `gofile`, `mediafire`, `mega`,
+    /// `workupload`, `itch`, `dlsite`, or the host's own name.
+    pub host: String,
+    pub url: String,
+    /// What the page calls it ("Win/Linux", "Part 1", a file name).
+    #[serde(default)]
+    pub label: String,
+    /// `nas`: Nexus can fetch it to the NAS itself. `browser`: the host
+    /// wants a person (a captcha, a masked link, a sign-in), so it opens
+    /// in the browser and the companion extension sends the file back.
+    #[serde(default)]
+    pub how: String,
+}
+
+/// A game's archive kept on the NAS: a release as downloaded, or "your
+/// copy", the whole game folder packed when it was uninstalled.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameArchive {
+    /// Its file name in the game's archive folder.
+    pub name: String,
+    /// The version it holds.
+    #[serde(default)]
+    pub version: String,
+    /// `release` or `your-copy`.
+    pub kind: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub size_bytes: u64,
+    /// SHA-256 of the file, hex.
+    #[serde(default)]
+    pub sha256: String,
+    /// Where it came from: the address it was downloaded from, or
+    /// `uninstall`.
+    #[serde(default)]
+    pub from: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub added_ms: u64,
+}
+
+/// Where a game is installed on the PC, as the desktop app reported it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameInstall {
+    pub version: String,
+    /// The folder on the PC.
+    pub folder: String,
+    /// The PC's name.
+    #[serde(default)]
+    pub pc: String,
+    /// Save folders outside the game folder that belong to it
+    /// (Ren'Py's under `%APPDATA%\RenPy`, Unity's under `LocalLow`).
+    #[serde(default)]
+    pub saves: Vec<String>,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub at_ms: u64,
+}
+
+/// A game in Nexus, the game library.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct Game {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    pub title: String,
+    #[serde(default)]
+    pub developers: Vec<String>,
+    #[serde(default)]
+    pub description: String,
+    /// What it is made with: `renpy`, `unity`, `rpgm`, `html`, ... or
+    /// empty when not known.
+    #[serde(default)]
+    pub engine: String,
+    /// `game`, `comic`, `animation`, `asset` or `mod`.
+    #[serde(default)]
+    pub category: String,
+    /// How far you are: `not-started`, `in-progress`, `finished`,
+    /// `on-hold` or `dropped`.
+    #[serde(default)]
+    pub progress: String,
+    /// In the tag system's form (`namespace:tag`). Collections are
+    /// `collection:<name>` tags.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// The cover: the name of a picture Nexus keeps
+    /// (`GET /nexus/images/<name>`), or a web address not fetched yet.
+    #[serde(default)]
+    pub cover: String,
+    /// The wide picture across the top of its page, the same way. Empty:
+    /// the first screenshot, else the cover, stands in.
+    #[serde(default)]
+    pub banner: String,
+    /// Screenshots (its gallery), the same way.
+    #[serde(default)]
+    pub screenshots: Vec<String>,
+    /// 0 (not rated) to 5.
+    #[serde(default)]
+    pub rating: f32,
+    #[serde(default)]
+    pub favourite: bool,
+    #[serde(default)]
+    pub disliked: bool,
+    #[serde(default)]
+    pub sources: Vec<GameSource>,
+    /// Download pages: where its files are got from.
+    #[serde(default)]
+    pub links: Vec<String>,
+    /// Newest first.
+    #[serde(default)]
+    pub releases: Vec<GameRelease>,
+    /// What the site offers now.
+    #[serde(default)]
+    pub version: String,
+    /// What you have. Only you (and installing) set it; reading the site
+    /// never does.
+    #[serde(default)]
+    pub your_version: String,
+    /// Its folder in the game library on the NAS, from the library's top.
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub size_bytes: u64,
+    /// The file that starts it, inside its folder.
+    #[serde(default)]
+    pub launch: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub play_seconds: u64,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub last_played_ms: Option<u64>,
+    /// Your notes: a walkthrough, anything.
+    #[serde(default)]
+    pub notes: String,
+    /// Fields you set by hand (`title`, `cover`, ...), which reading the
+    /// site leaves alone.
+    #[serde(default)]
+    pub hand_edited: Vec<String>,
+    /// Where it was imported from (`gamevault:<id>`): importing again
+    /// updates it rather than adding it twice.
+    #[serde(default)]
+    pub imported_from: String,
+    /// Its place in each collection that keeps an order of its own.
+    #[serde(default)]
+    pub positions: std::collections::BTreeMap<String, u32>,
+    /// Its archives on the NAS, newest first.
+    #[serde(default)]
+    pub archives: Vec<GameArchive>,
+    /// Where it is installed on the PC; none when it is not.
+    #[serde(default)]
+    pub install: Option<GameInstall>,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub added_ms: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub updated_ms: u64,
+}
+
+/// A game as the library grid shows it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameCard {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    pub title: String,
+    /// The cover picture Nexus keeps for it (`GET /nexus/images/<name>`);
+    /// empty when there is none yet.
+    pub cover: String,
+    /// The first developer.
+    pub developer: String,
+    pub engine: String,
+    pub progress: String,
+    pub version: String,
+    pub your_version: String,
+    /// The site offers a version other than yours.
+    pub update: bool,
+    pub favourite: bool,
+    pub rating: f32,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub play_seconds: u64,
+    /// When the site's newest release was first seen, ms since 1970.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub released_ms: Option<u64>,
+    /// Installed on the PC.
+    #[serde(default)]
+    pub installed: bool,
+    /// The PC it is installed on (`installed` is any).
+    #[serde(default)]
+    pub installed_on: String,
+    /// Archives kept on the NAS.
+    #[serde(default)]
+    pub archives: u32,
+    /// Unpacked game folder kept in the NAS game library.
+    #[serde(default)]
+    pub has_folder: bool,
+}
+
+/// How the library's games are put in order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum GameSort {
+    #[default]
+    Title,
+    Added,
+    Updated,
+    LastPlayed,
+    PlayTime,
+    Rating,
+    /// Their place in the one collection searched for, where it keeps one.
+    Collection,
+}
+
+/// `POST /nexus/search`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameSearch {
+    /// Words the title or a developer must have.
+    #[serde(default)]
+    pub text: String,
+    /// Tags, the search's syntax: `-` in front for must not have, `*`
+    /// for anything, `namespace:*`.
+    #[serde(default)]
+    pub terms: Vec<String>,
+    #[serde(default)]
+    pub sort: GameSort,
+    #[serde(default)]
+    pub descending: bool,
+    #[serde(default)]
+    pub favourites: bool,
+    /// Only games whose site offers a version other than yours.
+    #[serde(default)]
+    pub updates: bool,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameList {
+    pub total: usize,
+    pub offset: usize,
+    pub games: Vec<GameCard>,
+}
+
+/// `POST /nexus/games/from-url`: a game added from its page on a site
+/// (F95zone, DLsite, itch.io, TFGamesSite or any other), which is then
+/// read for its title, pictures, tags and downloads.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameFromUrlBody {
+    pub url: String,
+}
+
+/// What `POST /nexus/games/from-url` did: the game (a new one, or the one
+/// that already has that page), and the reading of its page when queued.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameFromUrl {
+    pub game: Game,
+    /// The page was already a game's here: nothing was added.
+    pub existed: bool,
+    #[serde(default)]
+    pub task: Option<NexusTask>,
+}
+
+/// `POST /nexus/games/<id>/picture`: a game's cover or banner set from a
+/// picture kept for it (`image`, a name from `GET
+/// /nexus/games/<id>/pictures`) or from a web address the server fetches
+/// (`url`). One of the two.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GamePictureBody {
+    /// `cover` or `banner`; or `screenshot` with a `url`, added to the
+    /// gallery.
+    pub what: String,
+    #[serde(default)]
+    pub image: String,
+    #[serde(default)]
+    pub url: String,
+}
+
+/// `POST /nexus/games` (a new game: `title` needed) and
+/// `PATCH /nexus/games/<id>`: only what is given changes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameBody {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub developers: Option<Vec<String>>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub engine: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub progress: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub rating: Option<f32>,
+    #[serde(default)]
+    pub favourite: Option<bool>,
+    #[serde(default)]
+    pub disliked: Option<bool>,
+    #[serde(default)]
+    pub sources: Option<Vec<GameSource>>,
+    #[serde(default)]
+    pub links: Option<Vec<String>>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub your_version: Option<String>,
+    #[serde(default)]
+    pub launch: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+/// `GET`/`PUT /nexus/settings`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NexusSettings {
+    /// Read every game's sites for new releases this often; 0: only when
+    /// "check now" is pressed. Off until the owner turns it on.
+    #[serde(default)]
+    pub check_every_hours: u32,
+    /// An itch.io API key (itch.io > settings > API keys), for the
+    /// uploads of games you own. Never sent back: `itch_key_saved` says
+    /// whether one is kept, and an empty one sent leaves it as it is.
+    #[serde(default)]
+    pub itch_api_key: String,
+    #[serde(default)]
+    pub itch_key_saved: bool,
+    /// Send `true` with an empty key to forget the saved one.
+    #[serde(default)]
+    pub forget_itch_key: bool,
+    /// Where archives are kept on the server; empty: `nexus/archives` in
+    /// the library folder.
+    #[serde(default)]
+    pub archives: String,
+    /// The game library: the folder on the server the games are kept in,
+    /// unpacked, one folder each (a game's `folder` is under it); installs
+    /// copy from it. Empty: `nexus/games` in the library folder.
+    #[serde(default)]
+    pub library: String,
+    /// Where covers, banners and screenshots are kept on the server.
+    /// Empty: `nexus/images` in the library folder. Changed, the pictures
+    /// kept are moved there.
+    #[serde(default)]
+    pub images: String,
+    /// The folders in use (the ones set, or the defaults), as the server
+    /// gives them; ignored when sent.
+    #[serde(default)]
+    pub library_in_use: String,
+    #[serde(default)]
+    pub archives_in_use: String,
+    #[serde(default)]
+    pub images_in_use: String,
+    /// Not built yet (the owner's choice, 2026-12-11): the place for the
+    /// Ollama features (recommendations, chat, tag clean-up). Its address
+    /// and model are kept for when they are.
+    #[serde(default)]
+    pub ollama: String,
+    #[serde(default)]
+    pub ollama_model: String,
+}
+
+/// `GET /nexus/games/<id>/place`: where a game's files are in the game
+/// library, and whether they are there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameFolder {
+    /// The full path on the server: the game's folder, or where it will
+    /// go when it has none yet.
+    pub path: String,
+    /// The game has a folder of its own in the game library.
+    pub assigned: bool,
+    /// That folder is there.
+    pub exists: bool,
+    /// The game library's top folder.
+    pub library: String,
+}
+
+/// Someone with an account on the booru.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct Person {
+    pub user_id: u32,
+    pub name: String,
+}
+
+/// A friend request, either way.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FriendRequest {
+    pub user_id: u32,
+    pub name: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub sent_ms: u64,
+}
+
+/// `GET /api/friends`: one's friends, and the requests waiting.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FriendsInfo {
+    pub friends: Vec<Person>,
+    /// Sent to them, to accept or decline.
+    pub incoming: Vec<FriendRequest>,
+    /// Sent by them, not answered yet.
+    pub outgoing: Vec<FriendRequest>,
+}
+
+/// Who sees one part of the shared game library: everyone from a role
+/// up, the owner's friends, their friends' friends, less the people
+/// named in `except`. The owner always sees everything.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct Audience {
+    /// The lowest role that sees it; none: no role does by itself.
+    pub role: Option<Role>,
+    pub friends: bool,
+    pub friends_of_friends: bool,
+    /// Never these people, whatever else lets them.
+    pub except: Vec<Person>,
+}
+
+/// `GET`/`PUT /nexus/sharing`: who, on the booru, sees the game library
+/// and which of the owner's own marks. Notes, play time, installs,
+/// archives and saves are never shown to anyone else.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct NexusSharing {
+    /// The games themselves: their pages, pictures and links.
+    pub library: Audience,
+    /// The owner's "bad" mark (`disliked`).
+    pub bad: Audience,
+    pub rating: Audience,
+    pub favourite: Audience,
+    /// Not started, in progress, finished, on hold, dropped.
+    pub progress: Audience,
+}
+
+/// `GET /api/games/access`: what of the shared game library the caller sees.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GamesAccess {
+    pub library: bool,
+    pub bad: bool,
+    pub rating: bool,
+    pub favourite: bool,
+    pub progress: bool,
+    /// Whose library it is.
+    pub owner: String,
+}
+
+/// A game as someone else sees it on the booru (`/api/games`): what
+/// describes it and where it is got, never the owner's files. The marks
+/// are there only when the sharing settings show them to the caller.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct SharedGame {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    pub title: String,
+    pub developers: Vec<String>,
+    pub description: String,
+    pub engine: String,
+    pub category: String,
+    pub tags: Vec<String>,
+    /// A picture's name (`GET /api/games/images/<name>`) or a web address.
+    pub cover: String,
+    pub banner: String,
+    pub screenshots: Vec<String>,
+    pub sources: Vec<GameSource>,
+    pub links: Vec<String>,
+    pub releases: Vec<GameRelease>,
+    pub version: String,
+    pub bad: Option<bool>,
+    pub rating: Option<f32>,
+    pub favourite: Option<bool>,
+    pub progress: Option<String>,
+}
+
+/// A shared game as the grid shows it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct SharedGameCard {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    pub title: String,
+    pub cover: String,
+    pub developer: String,
+    pub engine: String,
+    pub version: String,
+    /// Its source pages, so an app can tell a game it already has.
+    pub sources: Vec<String>,
+    pub bad: Option<bool>,
+    pub rating: Option<f32>,
+    pub favourite: Option<bool>,
+    pub progress: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SharedGameList {
+    pub total: usize,
+    pub offset: usize,
+    pub games: Vec<SharedGameCard>,
+}
+
+/// `POST /nexus/games/take`: a game from someone else's library, kept
+/// in this one. `new` is false when a game with one of its source pages
+/// was here already, which then only gains what it lacked.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TakenGame {
+    pub game: Game,
+    pub new: bool,
+}
+
+/// What a Nexus task does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum NexusTaskKind {
+    /// Read games' sites for new releases, download links and pictures.
+    #[default]
+    Check,
+    /// Fetch one release file to the NAS.
+    Download,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum NexusTaskState {
+    #[default]
+    Queued,
+    Running,
+    Paused,
+    /// Needs a person: open `url` in the browser, and the companion
+    /// extension sends the file back.
+    Waiting,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+/// One task in Nexus's queue on the server: site checks and downloads to
+/// the NAS. Kept in the library, so a restart picks them up again.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NexusTask {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    pub kind: NexusTaskKind,
+    pub state: NexusTaskState,
+    /// What it is, in words: "check 12 games", "Lanterns 0.9.2 (pixeldrain)".
+    pub title: String,
+    /// The games it is about.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "Array<number>"))]
+    pub games: Vec<u64>,
+    /// A download's release version and link.
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub link: Option<GameLink>,
+    /// What it is doing now, or why it stopped.
+    #[serde(default)]
+    pub message: String,
+    /// Games checked, or bytes fetched.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub done: u64,
+    /// Games to check, or the file's size (0: not known yet).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub total: u64,
+    /// Bytes a second over the last few seconds, while it runs.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub speed: u64,
+    /// New releases a check found.
+    #[serde(default)]
+    pub found: u32,
+    /// Re-read metadata and re-download cover/banner/screenshots from source URLs.
+    #[serde(default)]
+    pub refetch: bool,
+    /// Where it was put in the queue: lower goes first.
+    #[serde(default)]
+    pub order: i64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub created_ms: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub updated_ms: u64,
+}
+
+/// `POST /nexus/check`: read these games' sites now (all of them when
+/// empty).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NexusCheckBody {
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "Array<number>"))]
+    pub games: Vec<u64>,
+    /// When true, overwrite metadata and re-download cover, banner, and screenshots from source URLs.
+    #[serde(default)]
+    pub refetch: bool,
+}
+
+/// `POST /nexus/games/<id>/download`: fetch one of a release's links to
+/// the NAS.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NexusDownloadBody {
+    pub version: String,
+    pub url: String,
+}
+
+/// `POST /nexus/tasks/<id>/<what>` moves a task: `pause`, `resume`,
+/// `cancel`, `first` (to the front of the queue).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NexusTasks {
+    pub tasks: Vec<NexusTask>,
+}
+
+/// `PUT /nexus/games/<id>/install` (the desktop app): where it was
+/// installed, or `null` when it was uninstalled; with the play time to
+/// add, when a play ended.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameInstallBody {
+    #[serde(default)]
+    pub install: Option<GameInstall>,
+    /// Set `your_version` to the installed version.
+    #[serde(default)]
+    pub set_your_version: bool,
+}
+
+/// `POST /nexus/games/<id>/played`: one play, as the desktop app timed it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GamePlayedBody {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub seconds: u64,
+}
+
+/// One file of a game's folder in the game library on the NAS, for an
+/// install that copies the folder (`GET /nexus/games/<id>/folder`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameFolderFile {
+    /// Inside the folder, `/` between parts.
+    pub path: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub size: u64,
+}
+
+/// A tag on games, and on how many.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameTag {
+    pub tag: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub count: u64,
+}
+
+/// `POST /nexus/import/gamevault`: GameVault's database and covers, as
+/// paths on the server.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameVaultImportBody {
+    /// `gamevault.db`, or one of GameVault's backups of it.
+    pub db: String,
+    /// GameVault's `covers` folder; absent: `covers` beside the database.
+    #[serde(default)]
+    pub covers: Option<String>,
+    /// GameVault's game library folder on this server (what it calls
+    /// `/library`): its games' folders are kept relative to it. Given, it
+    /// becomes Nexus's game library folder, so the games find their files.
+    #[serde(default)]
+    pub library: Option<String>,
+}
+
+/// What a GameVault import did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameVaultImport {
+    /// Games read from GameVault.
+    pub games: u64,
+    pub added: u64,
+    /// Already imported before: brought up to date.
+    pub updated: u64,
+    /// Cover and screenshot pictures copied in.
+    pub pictures: u64,
+    /// Pictures GameVault names but that were not in its covers folder.
+    pub pictures_missing: u64,
+    /// Pictures that are web addresses, left to fetch later.
+    pub pictures_remote: u64,
+    pub collections: u64,
+    /// Collections that kept an order of their own.
+    pub ordered_collections: u64,
+    /// Games whose folder is in the game library.
+    #[serde(default)]
+    pub folders_found: u64,
+    /// Games with a folder that is not there (or the server may not open).
+    #[serde(default)]
+    pub folders_missing: u64,
+    /// Of those found, games whose folder had moved: found by its name
+    /// elsewhere in the library (the only folder of that name).
+    #[serde(default)]
+    pub folders_moved: u64,
+    /// The game library folder the games' folders were looked for in.
+    #[serde(default)]
+    pub library: String,
+    /// What could not be read, one line each.
+    pub problems: Vec<String>,
 }

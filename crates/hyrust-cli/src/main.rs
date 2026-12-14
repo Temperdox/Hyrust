@@ -252,6 +252,9 @@ enum Cmd {
     /// Passwords are read from the first line of stdin.
     #[command(subcommand)]
     User(UserCmd),
+    /// Nexus, the game library (local library, daemon stopped).
+    #[command(subcommand)]
+    Nexus(NexusCmd),
     /// Library statistics.
     Stats,
     /// List services.
@@ -338,6 +341,34 @@ enum DownloadersCmd {
     /// Import Hydrus downloader objects from a JSON file (an object, a list,
     /// or a whole network domain manager dump).
     Import { path: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum NexusCmd {
+    /// Remove every game, task and kept picture, to import again.
+    /// Settings, archives and game folders stay. Requires --yes.
+    Clear {
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Import GameVault's games (as the app's "Import from GameVault").
+    ImportGamevault {
+        /// gamevault.db, or one of its backups.
+        #[arg(long)]
+        db: String,
+        /// GameVault's covers folder; default `covers` beside the database.
+        #[arg(long)]
+        covers: Option<String>,
+        /// GameVault's game library folder (its /library), which becomes Nexus's.
+        #[arg(long)]
+        library: Option<String>,
+    },
+    /// The newest games first, as "Recently added" lists them: where each
+    /// was imported from, and whether its folder is there. No titles.
+    Order {
+        #[arg(long, default_value_t = 10)]
+        count: usize,
+    },
 }
 
 #[derive(Subcommand)]
@@ -745,6 +776,39 @@ fn main() -> Result<()> {
                 }
             }
         },
+        Cmd::Nexus(cmd) => {
+            local_only("nexus")?;
+            let lib = Library::open(&cli.root)?;
+            match cmd {
+                NexusCmd::Clear { yes } => {
+                    if !yes {
+                        bail!("this removes every Nexus game: add --yes");
+                    }
+                    let (games, tasks, pictures) = lib.clear_games()?;
+                    println!("removed {games} games, {tasks} tasks, {pictures} pictures");
+                }
+                NexusCmd::ImportGamevault { db, covers, library } => {
+                    let r = lib.import_gamevault(&hyrust_api_types::GameVaultImportBody { db, covers, library }, None)?;
+                    println!(
+                        "read {} games: {} added, {} updated; pictures {} copied, {} on the web, {} missing; collections {} ({} ordered); folders {} found ({} moved), {} missing in {}",
+                        r.games, r.added, r.updated, r.pictures, r.pictures_remote, r.pictures_missing, r.collections, r.ordered_collections, r.folders_found, r.folders_moved, r.folders_missing, r.library
+                    );
+                    println!("{} problems", r.problems.len());
+                }
+                NexusCmd::Order { count } => {
+                    let search = hyrust_api_types::GameSearch { sort: hyrust_api_types::GameSort::Added, descending: true, ..Default::default() };
+                    let list = lib.search_games(&search, &[])?;
+                    let all = lib.games_all()?;
+                    println!("{} games", list.total);
+                    for card in list.games.iter().take(count) {
+                        let Some(g) = all.iter().find(|g| g.id == card.id) else { continue };
+                        let folder = if g.folder.is_empty() { "no folder" } else if lib.game_library_folder(g).is_ok() { "folder there" } else { "folder MISSING" };
+                        println!("{}\t{}\t{}", g.imported_from, g.added_ms, folder);
+                    }
+                }
+            }
+            Ok(())
+        }
         Cmd::User(cmd) => {
             local_only("user")?;
             let lib = Library::open(&cli.root)?;

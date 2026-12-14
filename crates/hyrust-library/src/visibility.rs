@@ -285,3 +285,46 @@ pub fn visible_ids(ids: &[FileId], hidden: Option<&RoaringBitmap>) -> Vec<FileId
 pub fn is_hidden(id: FileId, hidden: Option<&RoaringBitmap>) -> bool {
     hidden.is_some_and(|h| h.contains(id.raw()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file carrying these tags.
+    fn file(lib: &Library, bytes: &[u8], tags: &[&str]) -> u32 {
+        let id = lib.import_bytes(bytes.to_vec(), None, &Default::default()).unwrap().id;
+        let service = lib.services().unwrap().into_iter().find(|s| s.kind == hyrust_core::ServiceKind::LocalTags).unwrap().id;
+        let add = tags.iter().map(|t| hyrust_core::Tag::parse(t).unwrap()).collect();
+        lib.edit_tags(FileId::new(id), service, &crate::TagEdit { add, remove: Vec::new() }).unwrap();
+        id
+    }
+
+    fn hides(lib: &Library, tags: &[&str]) -> Vec<u32> {
+        let tags: Vec<String> = tags.iter().map(|t| t.to_string()).collect();
+        lib.hidden_files(&tags).unwrap().iter().collect()
+    }
+
+    /// The keys page's "view files" field is a search: a key sees only
+    /// files matching every term. It is kept as the hidden list with each
+    /// term's sign turned over, so "source:e621" hides what lacks it and
+    /// a wildcard works either way.
+    #[test]
+    fn a_hidden_list_with_exclusions_and_wildcards_keeps_a_key_to_a_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::init(dir.path()).unwrap();
+        let fox = file(&lib, b"fox", &["source:e621", "species:fox"]);
+        let wolf = file(&lib, b"wolf", &["source:e621", "rating:explicit", "species:wolf"]);
+        let bare = file(&lib, b"bare", &["source:furaffinity"]);
+        // "source:e621": every file without it is hidden
+        assert_eq!(hides(&lib, &["-source:e621"]), vec![bare]);
+        // "-rating:explicit": every file with it is hidden
+        assert_eq!(hides(&lib, &["rating:explicit"]), vec![wolf]);
+        // "species:*": every file with no species is hidden
+        assert_eq!(hides(&lib, &["-species:*"]), vec![bare]);
+        // "source:e621 -rating:explicit": only the fox is left
+        let mut both = hides(&lib, &["-source:e621", "rating:explicit"]);
+        both.sort_unstable();
+        assert_eq!(both, vec![wolf, bare]);
+        assert!(!both.contains(&fox));
+    }
+}

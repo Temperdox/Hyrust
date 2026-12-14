@@ -77,8 +77,11 @@ pub struct Host {
     pub api_port: u16,
     pub booru_port: u16,
     pub hydrus_port: u16,
-    /// Start hosting when the app starts.
+    /// Start hosting when the app starts. Only ever the user's choice.
     pub on_start: bool,
+    /// The question asked the first time "Host a server" is pressed (start
+    /// it when the app opens? at sign-in?) was answered: not asked again.
+    pub start_asked: bool,
     /// Stop the server when the window closes, instead of keeping it
     /// running from the tray icon.
     pub stop_on_close: bool,
@@ -107,6 +110,7 @@ impl Host {
             booru_port: BOORU_PORT,
             hydrus_port: HYDRUS_PORT,
             on_start: false,
+            start_asked: false,
             stop_on_close: false,
             https: false,
             tls_cert: String::new(),
@@ -145,6 +149,9 @@ impl Default for Host {
 #[serde(default)]
 pub struct Config {
     pub view: View,
+    /// The management view's connection shows Nexus, the game library,
+    /// in place of the file pages (the switch's third choice).
+    pub nexus: bool,
     /// The app is dark unless someone chooses light.
     pub dark: bool,
     /// The address of the server each view was last connected to: the one
@@ -179,10 +186,18 @@ pub struct Config {
     /// The booru grid's layout settings.
     #[serde(default)]
     pub booru_layout: crate::site::GridLayout,
-    /// Stream mode: what is blurred or hidden on this screen.
+    /// Stream mode: what is blurred or hidden on this screen, in the
+    /// management view.
     pub stream: crate::stream::Mode,
+    /// The booru view's own stream mode: its own profiles and switches,
+    /// apart from the management view's. A file from before it was kept
+    /// starts it as a copy of `stream`.
+    pub booru_stream: Option<crate::stream::Mode>,
     /// Which finished downloads have been looked at.
     pub downloads: crate::downloads::Acknowledged,
+    /// Which of the game library's finished work has been looked at.
+    #[serde(default, skip_serializing_if = "crate::downloads::Acknowledged::is_empty")]
+    pub nexus_downloads: crate::downloads::Acknowledged,
     #[serde(rename = "connection")]
     pub connections: Vec<Connection>,
     /// The apps this one replaces whose settings were brought in (once
@@ -238,6 +253,10 @@ fn connect_dir(data: &Path) -> Option<PathBuf> {
     (whole(data) == whole(&usual)).then(|| usual.with_file_name("Hyrust Connect"))
 }
 
+/// In `migrated`: starting the server with the app is only ever the
+/// user's own choice (see [`Config::migrate`]).
+const HOST_OPT_IN: &str = "host-opt-in";
+
 impl Config {
     /// Bring in the settings of the apps this one replaces, the first time
     /// it meets each: hyrust-desktop's server settings (`desktop.toml`, in
@@ -262,9 +281,9 @@ impl Config {
                 h.api_port = old.api_port.unwrap_or(h.api_port);
                 h.booru_port = old.booru_port.unwrap_or(h.booru_port);
                 h.hydrus_port = old.hydrus_port.unwrap_or(h.hydrus_port);
-                // the desktop app started its server whenever it opened,
-                // unless it showed one elsewhere
-                h.on_start = old.server.is_none();
+                // not `on_start`: the desktop app started its server
+                // whenever it opened, but nobody chose that, so it stays
+                // off until they tick it themselves
             }
             if let Some(server) = old.server.filter(|s| !s.trim().is_empty()) {
                 let booru = old.booru_server.unwrap_or_default();
@@ -274,6 +293,16 @@ impl Config {
                 }
             }
             self.migrated.push("desktop".into());
+            // nothing for the step below to undo
+            self.migrated.push(HOST_OPT_IN.into());
+            changed = true;
+        }
+        // Before HOST_OPT_IN, bringing in desktop.toml switched on starting
+        // the server with the app, unasked. Where that happened, switch it
+        // off once; ticking it again afterwards is kept.
+        if self.migrated.iter().any(|m| m == "desktop") && !self.migrated.iter().any(|m| m == HOST_OPT_IN) {
+            self.host.on_start = false;
+            self.migrated.push(HOST_OPT_IN.into());
             changed = true;
         }
         if !self.migrated.iter().any(|m| m == "connect")
@@ -316,9 +345,19 @@ impl Config {
     }
 }
 
+impl Config {
+    /// The stream mode a view keeps: each view has its own.
+    pub fn stream_of(&mut self, view: View) -> &mut crate::stream::Mode {
+        match view {
+            View::Hyrust => &mut self.stream,
+            View::Booru => self.booru_stream.get_or_insert_with(crate::stream::Mode::default),
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
-        Self { view: View::default(), dark: true, last_hyrust: String::new(), last_booru: String::new(), volume: 1.0, window: None, maximized: false, booru_query: String::new(), host: Host::default(), page: crate::search::PageState::default(), downloads: crate::downloads::Acknowledged::default(), duplicates: crate::duplicates::Kept::default(), backdrop: crate::backdrop::Settings::default(), stream: crate::stream::Mode::default(), search_folded: false, rail_admin_open: true, slideshow: crate::slideshow::Settings::default(), booru_layout: crate::site::GridLayout::default(), connections: Vec::new(), migrated: Vec::new() }
+        Self { view: View::default(), nexus: false, dark: true, last_hyrust: String::new(), last_booru: String::new(), volume: 1.0, window: None, maximized: false, booru_query: String::new(), host: Host::default(), page: crate::search::PageState::default(), downloads: crate::downloads::Acknowledged::default(), nexus_downloads: crate::downloads::Acknowledged::default(), duplicates: crate::duplicates::Kept::default(), backdrop: crate::backdrop::Settings::default(), stream: crate::stream::Mode::default(), booru_stream: None, search_folded: false, rail_admin_open: true, slideshow: crate::slideshow::Settings::default(), booru_layout: crate::site::GridLayout::default(), connections: Vec::new(), migrated: Vec::new() }
     }
 }
 
@@ -326,6 +365,9 @@ impl Config {
     pub fn load(data: &Path) -> Config {
         let read = std::fs::read_to_string(data.join("app.toml")).ok().and_then(|s| toml::from_str::<Config>(&s).ok());
         let mut config = read.unwrap_or_else(|| Config { host: Host::defaults(data), ..Config::default() });
+        if config.booru_stream.is_none() {
+            config.booru_stream = Some(config.stream.clone());
+        }
         if vault::AVAILABLE {
             let mut in_file = false;
             for c in &mut config.connections {
@@ -447,9 +489,26 @@ fn whole(data: &Path) -> PathBuf {
     }
 }
 
+/// The folder `--data-dir` named, for everything that asks [`data_dir`].
+static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Keep everything in `dir` (`--data-dir`): settings, Nexus's games folder,
+/// what the app writes beside them. Set once, before anything reads it.
+pub fn use_data_dir(dir: PathBuf) {
+    let _ = DATA_DIR.set(dir);
+}
+
 /// The data folder, shared with the desktop app. `HYRUST_APP_DATA` or
 /// `--data-dir` puts it elsewhere (tests never use the real one).
 pub fn data_dir() -> PathBuf {
+    match DATA_DIR.get() {
+        Some(d) => d.clone(),
+        None => usual_data_dir(),
+    }
+}
+
+/// The data folder when no `--data-dir` is given.
+pub fn usual_data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("HYRUST_APP_DATA").filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
     }
@@ -505,6 +564,16 @@ pub fn beside(address: &str, port: u16) -> String {
 mod tests {
     use super::*;
 
+    /// Each view keeps its own stream mode; the booru's has a default.
+    #[test]
+    fn each_view_keeps_its_own_stream_mode() {
+        let mut config = Config::default();
+        config.stream_of(View::Hyrust).enabled = true;
+        assert!(!config.stream_of(View::Booru).enabled);
+        config.stream_of(View::Booru).strength = 50;
+        assert_eq!((config.stream.strength, config.booru_stream.as_ref().map(|m| m.strength)), (28, Some(50)));
+    }
+
     #[test]
     fn this_computer_is_known_by_its_names() {
         assert!(is_this_computer("http://localhost:8787"));
@@ -545,7 +614,8 @@ mod tests {
     fn a_credential_is_kept_by_the_store_not_the_file() {
         // a folder of its own, so the store's entry is this test's alone
         let data = std::env::temp_dir().join(format!("hyrust-app-test-{}-{:?}", std::process::id(), std::thread::current().id()));
-        let mut c = Config { host: Host::defaults(&data), ..Config::default() };
+        // (the booru's stream mode as loading fills it in)
+        let mut c = Config { host: Host::defaults(&data), booru_stream: Some(crate::stream::Mode::default()), ..Config::default() };
         c.keep(Connection { name: "a".into(), hyrust: "http://a.invalid:1".into(), credential: "not a real key".into(), ..Connection::default() });
         // the store's entry goes even if something below fails: a failed
         // run used to leave it in the Credential Manager
@@ -598,7 +668,8 @@ mod tests {
         let mut c = Config { host: Host::defaults(&data), ..Config::default() };
         assert!(c.migrate(&data, Some(&connect)));
         assert_eq!(c.host.library, library);
-        assert!(c.host.others && c.host.on_start);
+        // the old app always started its server; nobody chose that here
+        assert!(c.host.others && !c.host.on_start);
         assert_eq!((c.host.api_port, c.host.booru_port), (9787, 9872));
         let places: Vec<_> = c.connections.iter().map(|k| (k.name.as_str(), k.hyrust.as_str(), k.booru.as_str())).collect();
         assert_eq!(places, [("NAS", "http://nas:8787", "http://nas:8872"), ("Friend", "http://friend:8787", "http://friend:9000")]);
@@ -609,6 +680,28 @@ mod tests {
         assert_eq!((c.host.api_port, c.connections.len()), (7000, 2));
         // the old files are left as they were
         assert!(data.join("desktop.toml").exists() && connect.join("connections.toml").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_server_start_brought_in_unasked_is_switched_off_once() {
+        let dir = tempfile_dir("migrate-optin");
+        let data = dir.join("Hyrust");
+        std::fs::create_dir_all(&data).unwrap();
+        // what an earlier version left: desktop.toml brought in, on_start on
+        let mut c = Config { host: Host::defaults(&data), migrated: vec!["desktop".into()], ..Config::default() };
+        c.host.on_start = true;
+        assert!(c.migrate(&data, None));
+        assert!(!c.host.on_start);
+        // ticked by the user afterwards: kept
+        c.host.on_start = true;
+        assert!(!c.migrate(&data, None));
+        assert!(c.host.on_start);
+        // never came from the desktop app: a tick is the user's own, kept
+        let mut own = Config { host: Host::defaults(&data), ..Config::default() };
+        own.host.on_start = true;
+        own.migrate(&data, None);
+        assert!(own.host.on_start);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

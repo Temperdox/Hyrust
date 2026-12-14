@@ -1338,6 +1338,34 @@ impl WriteTxn {
             .map(|g| String::from_utf8_lossy(g.value()).into_owned()))
     }
 
+    // Games (Nexus)
+
+    pub fn allocate_game_id(&mut self) -> Result<u64> {
+        self.allocate(tables::META_NEXT_GAME_ID, 1)
+    }
+
+    pub fn put_game(&mut self, id: u64, json: &[u8]) -> Result<()> {
+        self.txn.open_table(tables::GAMES)?.insert(id, json)?;
+        Ok(())
+    }
+
+    pub fn delete_game(&mut self, id: u64) -> Result<bool> {
+        Ok(self.txn.open_table(tables::GAMES)?.remove(id)?.is_some())
+    }
+
+    pub fn allocate_nexus_task_id(&mut self) -> Result<u64> {
+        self.allocate(tables::META_NEXT_NEXUS_TASK_ID, 1)
+    }
+
+    pub fn put_nexus_task(&mut self, id: u64, json: &[u8]) -> Result<()> {
+        self.txn.open_table(tables::NEXUS_TASKS)?.insert(id, json)?;
+        Ok(())
+    }
+
+    pub fn delete_nexus_task(&mut self, id: u64) -> Result<bool> {
+        Ok(self.txn.open_table(tables::NEXUS_TASKS)?.remove(id)?.is_some())
+    }
+
     // Subscriptions
 
     pub fn allocate_subscription_id(&mut self) -> Result<u64> {
