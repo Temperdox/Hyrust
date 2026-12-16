@@ -169,6 +169,12 @@ pub fn gradient_corners(painter: &Painter, rect: Rect, radii: [f32; 4], colour: 
     painter.add(gradient_mesh(painter.ctx().pixels_per_point(), rect, radii, colour));
 }
 
+/// [`gradient_corners`] as a shape, to set into a place kept under what is
+/// drawn after it.
+pub fn gradient_corners_shape(ctx: &eframe::egui::Context, rect: Rect, radii: [f32; 4], colour: impl Fn(Pos2) -> Color32) -> Shape {
+    gradient_mesh(ctx.pixels_per_point(), rect, radii, colour)
+}
+
 /// [`gradient`] as a shape, to set into a place kept under what is drawn
 /// after it.
 pub fn gradient_shape(ctx: &eframe::egui::Context, rect: Rect, radius: f32, degrees: f32, from: Color32, to: Color32) -> Shape {

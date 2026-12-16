@@ -711,6 +711,13 @@ work on bytes; `postcard` builds without default features, dropping
   script, no proc macro, `forbid(unsafe_code)`. **Accepted.**
 - Brought along: `der_derive 0.8` (same team) and `flagset 0.4` (Enarx).
 
+### Server proof (2026-12-15)
+
+No new crates. `hyrust-api-types` now uses the workspace `sha2` for the HMAC
+the server proves itself with (`hmac_sha256`, checked against RFC 4231's
+test vectors). `hyrust-client` uses `getrandom 0.4` for the nonce: the same
+version `hyrust-api` already uses.
+
 ### Blockly for the booru's search builder
 
 - `blockly@13.5.0` and `@blockly/block-dynamic-connection@13.5.0` (npm),

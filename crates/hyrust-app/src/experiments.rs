@@ -183,7 +183,7 @@ impl ExperimentsPage {
         let t = tokens(&ctx);
         self.take();
         if let Some(b) = booru
-            && self.asked.as_ref().is_none_or(|(server, at)| server != b.server() || at.elapsed() >= EVERY)
+            && self.asked.as_ref().is_none_or(|(server, at)| *server != b.server() || at.elapsed() >= EVERY)
         {
             self.ask(b, &ctx);
         }

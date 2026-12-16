@@ -45,6 +45,7 @@ pub mod shader;
 pub mod text;
 pub mod tokens;
 pub mod widgets;
+pub mod wheel;
 
 pub use tokens::{Accent, Mode, Tokens, tokens};
 pub use chrome::*;

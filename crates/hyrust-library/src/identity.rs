@@ -55,7 +55,39 @@ fn same_source(a: &UserSource, b: &UserSource) -> bool {
     }
 }
 
+/// Where the server's proof secret is kept (`Library::proof_secret`).
+const PROOF_KEY: &str = "server_proof";
+
 impl Library {
+    /// The secret this server proves itself with, made the first time it is
+    /// asked and kept from then on: the owner's app is given it over the
+    /// address it trusts, and asks a home network address to prove it holds
+    /// it before sending a password or token there.
+    pub fn proof_secret(&self) -> Result<[u8; 32]> {
+        let parse = |json: &str| -> Option<[u8; 32]> {
+            let hex: String = serde_json::from_str(json).ok()?;
+            let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect::<Option<_>>()?;
+            bytes.try_into().ok()
+        };
+        if let Some(json) = self.store.read()?.setting(PROOF_KEY)?
+            && let Some(key) = parse(&json)
+        {
+            return Ok(key);
+        }
+        let mut w = self.store.write()?;
+        // another asker may have made it meanwhile
+        if let Some(json) = w.setting(PROOF_KEY)?
+            && let Some(key) = parse(&json)
+        {
+            return Ok(key);
+        }
+        let key: [u8; 32] = rand::random();
+        let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        w.put_setting(PROOF_KEY, &serde_json::to_string(&hex).map_err(|e| LibraryError::Invalid(e.to_string()))?)?;
+        w.commit()?;
+        Ok(key)
+    }
+
     /// The identity settings with the OpenID Connect secret blanked out.
     pub fn identity_settings(&self) -> Result<IdentitySettings> {
         let mut s = self.identity_settings_secret()?;

@@ -17,13 +17,15 @@ struct Bench {
     frames: Vec<(f64, f64)>,
     /// What asked for the frames drawn while a script waited, and how often.
     causes: std::collections::BTreeMap<String, u32>,
+    /// Values noted by name as frames are drawn (`sample`).
+    samples: Vec<(f64, String, String)>,
 }
 
 static BENCH: Mutex<Option<Bench>> = Mutex::new(None);
 
 /// Start measuring; `start` is when the program began.
 pub fn begin(file: std::path::PathBuf, start: Instant) {
-    *BENCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(Bench { file, start, epoch: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0) - start.elapsed().as_secs_f64() * 1000.0, marks: Vec::new(), frames: Vec::new(), causes: Default::default() });
+    *BENCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(Bench { file, start, epoch: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0) - start.elapsed().as_secs_f64() * 1000.0, marks: Vec::new(), frames: Vec::new(), causes: Default::default(), samples: Vec::new() });
 }
 
 pub fn on() -> bool {
@@ -64,6 +66,18 @@ pub fn frame(began: Instant, ui_ms: f64) {
     }
 }
 
+/// A value noted by name this frame (such as where a grid's first row
+/// is), written as `sample,MS,NAME,VALUES`: for following movement frame by
+/// frame. Nothing unless `--bench` is on.
+pub fn sample(name: &str, values: &[f64]) {
+    if let Ok(mut b) = BENCH.lock()
+        && let Some(b) = b.as_mut()
+    {
+        let at = b.start.elapsed().as_secs_f64() * 1000.0;
+        b.samples.push((at, name.to_string(), values.iter().map(|v| format!("{v:.2}")).collect::<Vec<_>>().join(",")));
+    }
+}
+
 /// What asked for this frame (counted while the app should be at rest).
 pub fn causes(ctx: &eframe::egui::Context) {
     if let Ok(mut b) = BENCH.lock()
@@ -88,6 +102,9 @@ pub fn finish() {
         for (cause, n) in &b.causes {
             out.push_str(&format!("cause,{n},{}
 ", cause.replace(',', ";")));
+        }
+        for (at, name, values) in &b.samples {
+            out.push_str(&format!("sample,{at:.3},{name},{values}\n"));
         }
         for (at, ui) in &b.frames {
             out.push_str(&format!("frame,{at:.3},{ui:.3}\n"));

@@ -44,7 +44,7 @@ pub fn page<R>(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, body: 
 
 /// Make what the shapes `range` of `layer` paint fade out towards the
 /// top and the bottom of `rect`.
-fn mask(ctx: &Context, layer: LayerId, range: std::ops::Range<usize>, rect: Rect, size: f32, top: f32, bottom: f32) {
+pub(super) fn mask(ctx: &Context, layer: LayerId, range: std::ops::Range<usize>, rect: Rect, size: f32, top: f32, bottom: f32) {
     let taken: Vec<ClippedShape> = ctx.graphics_mut(|g| {
         let list = g.entry(layer);
         let mut taken = Vec::with_capacity(range.len());

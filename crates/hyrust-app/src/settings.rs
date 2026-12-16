@@ -588,7 +588,10 @@ impl SettingsPage {
                     if !head {
                         ui.painter().rect_filled(rect, 8.0, t.card_soft);
                         if share > 0.0 {
-                            ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(rect.width() * share.min(1.0), rect.height())), 8.0, t.accent.gamma_multiply(0.18));
+                            // the row's own rounded shape, cut where the share ends: a
+                            // small share keeps inside the row's rounded end
+                            let cut = rect.left() + rect.width() * share.min(1.0);
+                            ui.painter().with_clip_rect(Rect::from_min_max(rect.min, pos2(cut, rect.bottom())).intersect(ui.clip_rect())).rect_filled(rect, 8.0, t.accent.gamma_multiply(0.18));
                         }
                     }
                     let mut x = rect.left() + 8.0;

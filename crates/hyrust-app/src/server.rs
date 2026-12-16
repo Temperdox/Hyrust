@@ -338,28 +338,120 @@ impl ServerPage {
                 note(ui, t, "Nothing logged yet.");
                 return;
             }
-            let row = text::mono_line(12.0);
+            let row = text::mono_line(LOG_SIZE);
             let lines = &self.log;
-            egui::ScrollArea::vertical().id_salt("server-log").max_height(280.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for l in lines {
-                    let colour = if l.contains(" ERROR ") {
-                        t.danger
-                    } else if l.contains(" WARN ") {
-                        State::Paused.color(t)
-                    } else {
-                        t.muted
-                    };
-                    let g = text::wrapped_mono(ui.ctx(), l, 12.0, colour, ui.available_width() - 14.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y.max(row)), Sense::hover());
-                    ui.painter().galley(pos2(rect.left(), rect.top()), g, colour);
-                }
+            // a terminal: its own darker ground, the lines in colour by part
+            egui::Frame::NONE.fill(t.canvas).stroke(egui::Stroke::new(1.0, t.line)).corner_radius(kit::paint::corner(12.0)).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::ScrollArea::vertical().id_salt("server-log").max_height(LOG_HEIGHT).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    for l in lines {
+                        let g = ui.ctx().fonts_mut(|f| f.layout_job(log_line(l, t, ui.available_width() - 14.0)));
+                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y.max(row)), Sense::hover());
+                        ui.painter().galley(pos2(rect.left(), rect.top()), g, t.text);
+                    }
+                });
             });
         });
     }
 }
 
 // ------------------------------------------------------------ the parts
+
+/// The log's text size and how tall it may grow before it scrolls.
+const LOG_SIZE: f32 = 13.5;
+const LOG_HEIGHT: f32 = 520.0;
+
+/// One log line laid out in a terminal's colours: the time dim, the level
+/// in its own colour, where it came from muted, a field's name tinted, and
+/// the message bright. An error's report (`Error:`, `Caused by:` and the
+/// lines under them) reads in red and amber.
+fn log_line(line: &str, t: &Tokens, width: f32) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let format = |c: egui::Color32| TextFormat { font_id: text::mono_font(LOG_SIZE, false), line_height: Some(text::mono_line(LOG_SIZE)), color: c, ..TextFormat::default() };
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width;
+    job.wrap.break_anywhere = true;
+    let (red, amber, green, blue) = (State::Failed.color(t), State::Paused.color(t), State::Good.color(t), State::Busy.color(t));
+    let trimmed = line.trim_start();
+    // an error's report, as anyhow prints one
+    if trimmed.starts_with("Error:") || trimmed.starts_with("error:") || trimmed.starts_with("thread '") {
+        job.append(line, 0.0, format(red));
+        return job;
+    }
+    if trimmed.starts_with("Caused by:") {
+        job.append(line, 0.0, format(amber));
+        return job;
+    }
+    let mut rest = line;
+    // the time: 2026-12-15T10:00:00.123456Z
+    if let Some((stamp, after)) = rest.find(' ').map(|at| rest.split_at(at))
+        && stamp.len() >= 19
+        && stamp.as_bytes()[0].is_ascii_digit()
+        && stamp.contains('T')
+    {
+        job.append(stamp, 0.0, format(t.muted.gamma_multiply(0.75)));
+        rest = after;
+    } else if line.starts_with(char::is_whitespace) {
+        // a report's lines under its head
+        job.append(line, 0.0, format(t.text_soft));
+        return job;
+    }
+    // the level
+    let spaces = rest.len() - rest.trim_start().len();
+    let (level, after) = rest[spaces..].split_at(rest[spaces..].find(' ').unwrap_or(rest.len() - spaces));
+    let level_colour = match level {
+        "ERROR" => Some(red),
+        "WARN" => Some(amber),
+        "INFO" => Some(green),
+        "DEBUG" => Some(blue),
+        "TRACE" => Some(t.accent),
+        _ => None,
+    };
+    let Some(level_colour) = level_colour else {
+        job.append(rest, 0.0, format(t.text));
+        return job;
+    };
+    job.append(&rest[..spaces], 0.0, format(t.text));
+    job.append(level, 0.0, format(level_colour));
+    rest = after;
+    // where it came from: `hyrust_api::thing:` (and any span before it)
+    let lead = rest.len() - rest.trim_start().len();
+    if let Some(end) = rest[lead..].find(": ").map(|at| lead + at).filter(|&at| !rest[lead..at].contains(' ') || rest[lead..at].contains("::")) {
+        job.append(&rest[..lead], 0.0, format(t.text));
+        job.append(&rest[lead..=end], 0.0, format(t.muted));
+        rest = &rest[end + 1..];
+    }
+    // the message, a field's name (`name=`) tinted
+    let message = if level == "ERROR" { red } else if level == "WARN" { amber } else { t.text };
+    let mut word_start = true;
+    let mut from = 0;
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if word_start && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+            let mut j = i;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'.') {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'=' {
+                job.append(&rest[from..i], 0.0, format(message));
+                job.append(&rest[i..=j], 0.0, format(t.accent_2));
+                from = j + 1;
+                i = j + 1;
+                word_start = false;
+                continue;
+            }
+            i = j;
+            word_start = false;
+            continue;
+        }
+        word_start = bytes[i] == b' ';
+        i += 1;
+    }
+    job.append(&rest[from..], 0.0, format(message));
+    job
+}
 
 /// A card's head: the title, a link at the right if any (pressed?), a line.
 fn head(ui: &mut Ui, t: &Tokens, title: &str, link: Option<&str>) -> bool {
@@ -569,6 +661,23 @@ fn adapters() -> Vec<Address> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_coloured_log_line_keeps_every_letter() {
+        let t = Tokens::new(crate::kit::tokens::Mode::default(), crate::kit::tokens::Accent::default());
+        for line in [
+            "2026-12-15T10:00:00.123456Z  INFO hyrust_api::serve: listening addr=0.0.0.0:8787 took=3ms",
+            "2026-12-15T10:00:00.123456Z ERROR hyrustd: opening the library: Database already open. Cannot acquire lock.",
+            "2026-12-15T10:00:00Z  WARN request{method=GET uri=/x}: hyrust_api: slow é=1 naïve=é",
+            "Error: opening library at C:\\x",
+            "Caused by:",
+            "    Database already open.",
+            "plain words, no level",
+            "",
+        ] {
+            assert_eq!(log_line(line, &t, 400.0).text, line);
+        }
+    }
 
     #[test]
     fn log_lines_lose_their_colours() {

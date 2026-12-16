@@ -234,13 +234,28 @@ impl Booru {
     /// `server` is the booru's root, e.g. `http://nas:8872`. `credential`
     /// is an access key or an account's session token; none for a guest.
     pub fn new(server: &str, credential: Option<&str>) -> Result<Self> {
-        let mut inner = Client::new(server, credential)?;
-        inner.base = inner.server().to_string();
+        let inner = Client::new(server, credential)?;
+        inner.set_base(inner.server());
         Ok(Self { inner })
     }
 
-    pub fn server(&self) -> &str {
-        &self.inner.base
+    pub fn server(&self) -> String {
+        self.inner.base()
+    }
+
+    /// As [`Client::within`].
+    pub fn within(&self, d: std::time::Duration) -> Self {
+        Self { inner: self.inner.within(d) }
+    }
+
+    /// As [`Client::switch_to`], for the booru's root.
+    pub fn switch_to(&self, server: &str) -> Result<()> {
+        let trimmed = server.trim().trim_end_matches('/');
+        if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+            return Err(crate::ClientError::Url(server.to_string()));
+        }
+        self.inner.set_base(trimmed.to_string());
+        Ok(())
     }
 
     /// Sign in to an account; gives the session token to connect with.

@@ -237,26 +237,45 @@ pub fn rail_group(ui: &mut Ui, label: &str, open: &mut bool, buttons: &[GroupBut
         child.multiply_opacity(seen);
         child.spacing_mut().item_spacing.y = 8.0;
         let (arrow, a) = child.allocate_exact_size(vec2(btn, GROUP_ARROW_H), Sense::click());
+        // the buttons scrolled down: the arrow takes them back to the top;
+        // at the top it is a close, folding the group away
+        let scroll_id = child.make_persistent_id(id.with("scroll"));
+        let scrolled = egui::scroll_area::State::load(ui.ctx(), scroll_id).is_some_and(|st| st.clamped_offset().y > 1.0);
         let ah = fade(ui.ctx(), id.with("arrow"), a.hovered(), paint::QUICK);
         child.painter().rect_filled(arrow, corner(10.0), rgba(255, 255, 255, 0.08 * ah));
-        // a soft lift and back, over and over: it folds up
-        let lift = 2.5 * (0.5 - 0.5 * (now * TAU / 1.8).cos()) as f32;
-        icon::paint(child.painter(), &icon::CHEVRON_UP, arrow.center() - vec2(0.0, lift), lerp(t.rail_text, Color32::WHITE, ah));
+        let ink = lerp(t.rail_text, Color32::WHITE, ah);
+        if scrolled {
+            // a soft lift and back, over and over: there is more above
+            let lift = 2.5 * (0.5 - 0.5 * (now * TAU / 1.8).cos()) as f32;
+            icon::paint(child.painter(), &icon::CHEVRON_UP, arrow.center() - vec2(0.0, lift), ink);
+        } else {
+            icon::paint(child.painter(), &icon::Icon { size: 11.0, ..icon::CLOSE }, arrow.center(), ink);
+        }
+        let mut to_top = false;
         if *open {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
             if a.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            super::tooltip(ui, &a, &format!("fold the {label} buttons away"));
+            super::tooltip(ui, &a, &if scrolled { format!("back to the top of the {label} buttons") } else { format!("close: fold the {label} buttons away") });
             if a.clicked() {
-                *open = false;
+                if scrolled {
+                    to_top = true;
+                } else {
+                    *open = false;
+                }
             }
         }
         let left = (inner.bottom() - child.cursor().top()).max(0.0);
-        // the fades reach the box's edge, inside its line and its rounded foot
-        let list = Rect::from_min_max(pos2(rect.left() + 1.0, child.cursor().top()), rect.max - vec2(1.0, 1.0));
-        let out = egui::ScrollArea::vertical()
-            .id_salt(id.with("scroll"))
+        // Fade just the buttons. egui's rectangular fade and a second
+        // gradient over the panel would both darken its rounded corners.
+        child.spacing_mut().scroll.fade.strength = 0.0;
+        let mut area = egui::ScrollArea::vertical().id_salt(id.with("scroll"));
+        if to_top {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        let start = child.painter().add(egui::Shape::Noop);
+        let out = area
             .max_height(left)
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -277,10 +296,27 @@ pub fn rail_group(ui: &mut Ui, label: &str, open: &mut bool, buttons: &[GroupBut
                     }
                 });
             });
-        // more above or below: the buttons fade into the box's ground there
-        scroll_fades(child.painter(), list, &out, lerp(t.rail, Color32::WHITE, 0.07), 17.0, now);
+        let end = child.painter().add(egui::Shape::Noop);
+        let (above, below) = scroll_overflow(&out);
+        if above || below {
+            // Leave the last 15 points clear for the moving chevron.
+            let mut visible = out.inner_rect;
+            visible.max.y = rect.bottom() - 15.0;
+            let buttons = start.0 + 1..end.0;
+            super::scroll::mask(ui.ctx(), child.layer_id(), buttons, visible, 16.0, f32::from(above), f32::from(below));
+        }
+        if below {
+            scroll_chevron(child.painter(), rect.shrink(1.0), now);
+        }
+        // Keep the expanded group's accent outline at full strength.
+        ui.painter().with_clip_rect(rect.expand(1.0).intersect(ui.clip_rect())).rect_stroke(rect, corner(18.0), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     }
     pressed
+}
+
+fn scroll_overflow<R>(out: &egui::scroll_area::ScrollAreaOutput<R>) -> (bool, bool) {
+    let offset = out.state.clamped_offset().y;
+    (offset > 1.0, out.content_size.y - offset - out.inner_rect.height() > 1.0)
 }
 
 /// Where a scrolled list (`out`, shown in `area`) has more above or below,
@@ -288,24 +324,27 @@ pub fn rail_group(ui: &mut Ui, label: &str, open: &mut bool, buttons: &[GroupBut
 /// there is more to scroll to. `foot` rounds the area's bottom corners, so
 /// the fade keeps inside a rounded box's line. `now` is the time, in seconds.
 pub fn scroll_fades<R>(painter: &egui::Painter, area: Rect, out: &egui::scroll_area::ScrollAreaOutput<R>, ground: Color32, foot: f32, now: f64) {
-    let offset = out.state.clamped_offset().y;
-    let (above, below) = (offset, out.content_size.y - offset - out.inner_rect.height());
-    if above > 1.0 {
+    let (above, below) = scroll_overflow(out);
+    if above {
         let band = Rect::from_min_size(area.min, vec2(area.width(), 18.0));
         paint::gradient_by(painter, band, 0.0, |q| ground.gamma_multiply(1.0 - ((q.y - band.top()) / band.height()).clamp(0.0, 1.0)));
     }
-    if below > 1.0 {
+    if below {
         let band = Rect::from_min_max(pos2(area.left(), area.bottom() - 30.0), area.max);
         paint::gradient_corners(painter, band, [0.0, 0.0, foot, foot], |q| {
             // solid over the chevron's ground, fading above it
             let k = ((q.y - band.top()) / 16.0).clamp(0.0, 1.0);
             ground.gamma_multiply(k)
         });
-        let t = tokens(painter.ctx());
-        let sink = 2.0 * (0.5 - 0.5 * (now * std::f64::consts::TAU / 1.6).cos()) as f32;
-        icon::paint(painter, &icon::CHEVRON_DOWN, pos2(area.center().x, area.bottom() - 11.0 + sink), t.rail_text);
-        painter.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        scroll_chevron(painter, area, now);
     }
+}
+
+fn scroll_chevron(painter: &egui::Painter, area: Rect, now: f64) {
+    let t = tokens(painter.ctx());
+    let sink = 2.0 * (0.5 - 0.5 * (now * std::f64::consts::TAU / 1.6).cos()) as f32;
+    icon::paint(painter, &icon::CHEVRON_DOWN, pos2(area.center().x, area.bottom() - 11.0 + sink), t.rail_text);
+    painter.ctx().request_repaint_after(std::time::Duration::from_millis(33));
 }
 
 // ------------------------------------------------------------------- tabs
@@ -476,6 +515,8 @@ pub struct NotchCount {
     galley: std::sync::Arc<egui::Galley>,
     /// How much longer than a circle its pill is.
     pub len: f32,
+    /// Normalized intensity, from zero at 1 to one at 99+.
+    glow: f32,
 }
 
 impl NotchCount {
@@ -483,7 +524,7 @@ impl NotchCount {
         let many = words.chars().count() > 2;
         let galley = text::line(ctx, words, if many { 8.5 } else { 10.5 }, 800.0, Color32::WHITE, 1.0);
         let len = (galley.size().x + 10.0 - 2.0 * NOTCH_BADGE).max(0.0);
-        Self { galley, len }
+        Self { galley, len, glow: notch_glow(words) }
     }
 
     /// Where its pill is on a box `rect`.
@@ -491,6 +532,52 @@ impl NotchCount {
         let c = notch_centre(rect);
         Rect::from_min_max(pos2(c.x - self.len - NOTCH_BADGE, c.y - NOTCH_BADGE), pos2(c.x + NOTCH_BADGE, c.y + NOTCH_BADGE))
     }
+}
+
+/// Log scale so the first few counts make a visible difference too.
+fn notch_glow(words: &str) -> f32 {
+    let words = words.trim_end_matches('+');
+    let (number, scale) = words.strip_suffix(['k', 'K']).map_or((words, 1.0), |n| (n, 1000.0));
+    let n = number.parse::<f32>().unwrap_or_default() * scale;
+    if n.is_finite() { n.clamp(1.0, 99.0).ln() / 99.0_f32.ln() } else { 0.0 }
+}
+
+/// One continuous fade from the cut into the button. Each point along
+/// the bend leads down and left, keeping the gap clear at every count.
+fn notch_glow_mesh(rect: Rect, bend: &[egui::Pos2], len: f32, glow: f32, accent: Color32) -> egui::Mesh {
+    const STEPS: u32 = 10;
+    let centre = notch_centre(rect);
+    // Give the higher counts more room to grow after the logarithmic scale.
+    let depth = 4.5 + 11.0 * glow.powi(2);
+    let strength = 0.20 + 0.40 * glow;
+    let mut mesh = egui::Mesh::default();
+    mesh.reserve_vertices(bend.len() * (STEPS as usize + 1));
+    mesh.reserve_triangles(2 * bend.len() * STEPS as usize);
+    for (i, &edge) in bend.iter().enumerate() {
+        // Taper across each round, and stay inside even on a short bell.
+        let room = (edge.x - rect.left()).min(rect.bottom() - edge.y) - 1.0;
+        let reach = depth.min(room.max(0.0));
+        let taper = (i.min(bend.len() - i - 1) as f32 / 3.0).min(1.0);
+        let start = mesh.vertices.len() as u32;
+        for k in 0..=STEPS {
+            let t = k as f32 / STEPS as f32;
+            // Stay just inside the straight chords that approximate the arc.
+            let p = edge + vec2(-1.0, 1.0) * (0.1 + t * reach);
+            let axis = pos2(p.x.clamp(centre.x - len, centre.x), centre.y);
+            let distance = (p.distance(axis) - NOTCH_BADGE - NOTCH_GAP).max(0.0);
+            let fade = (1.0 - distance / depth).max(0.0).powi(2);
+            // Fade to zero even where the bottom of the box limits the reach.
+            let alpha = strength * taper * fade * (1.0 - t.powi(6));
+            mesh.colored_vertex(p, accent.gamma_multiply(alpha));
+            if start > 0 && k > 0 {
+                let a = start + k;
+                let b = a - STEPS - 1;
+                mesh.add_triangle(b - 1, b, a);
+                mesh.add_triangle(b - 1, a, a - 1);
+            }
+        }
+    }
+    mesh
 }
 
 /// What a box is filled with.
@@ -502,8 +589,7 @@ pub enum BoxFill {
 }
 
 /// A box with corners of `radius`, filled and lined, with `count` in a
-/// notch in its top-right corner (or plain, without one). The box's
-/// shadow is the caller's: [`notch_shadow_clips`] keeps one out of the cut.
+/// notch in its top-right corner (or plain, without one).
 pub fn notched_box(painter: &egui::Painter, rect: Rect, radius: f32, fill: BoxFill, line: Stroke, count: Option<&NotchCount>) {
     let t = tokens(painter.ctx());
     let Some(count) = count else {
@@ -518,7 +604,7 @@ pub fn notched_box(painter: &egui::Painter, rect: Rect, radius: f32, fill: BoxFi
         }
         return;
     };
-    let points = notched_outline(rect, radius, count.len);
+    let (points, bend) = notched_outline(rect, radius, count.len);
     let colour: Box<dyn Fn(egui::Pos2) -> Color32> = match fill {
         BoxFill::Solid(c) => Box::new(move |_| c),
         BoxFill::Gradient(deg, a, b) => {
@@ -530,33 +616,22 @@ pub fn notched_box(painter: &egui::Painter, rect: Rect, radius: f32, fill: BoxFi
         }
     };
     fill_outline(painter, &points, colour);
+    let glow = notch_glow_mesh(rect, &points[bend], count.len, count.glow, t.accent);
+    painter.add(egui::Shape::mesh(glow));
     if line.width > 0.0 && line.color != Color32::TRANSPARENT {
         painter.add(egui::Shape::closed_line(points, line));
     }
     let pill = count.pill(rect);
-    // box-shadow: 0 2px 6px, the accent at 45%
-    paint::shadow(painter, pill.translate(vec2(0.0, 2.0)), NOTCH_BADGE, super::tokens::Shade { y: 0.0, blur: 6.0, color: t.accent.gamma_multiply(0.45) });
     paint::gradient(painter, pill, NOTCH_BADGE, 135.0, t.grad.0, t.grad.1);
     painter.galley(pill.center() - count.galley.size() / 2.0, count.galley.clone(), Color32::WHITE);
-}
-
-/// Where a notched box's shadow may fall, so none shows in the cut: all
-/// below the notch, and left of it above.
-pub fn notch_shadow_clips(rect: Rect, count: &NotchCount) -> [Rect; 2] {
-    let below = NOTCH_IN + NOTCH_BADGE + NOTCH_GAP;
-    let left_of = rect.right() - NOTCH_IN - count.len - NOTCH_BADGE - NOTCH_GAP - NOTCH_JOIN;
-    let far = 80.0;
-    [
-        Rect::from_min_max(pos2(rect.left() - far, rect.top() + below), pos2(rect.right() + far, rect.bottom() + far)),
-        Rect::from_min_max(pos2(rect.left() - far, rect.top() - far), pos2(left_of, rect.top() + below)),
-    ]
 }
 
 /// The outline of a box with corners of `radius` and the notch in its
 /// top-right corner for a pill `len` longer than a circle, clockwise from
 /// the top of its left edge, inset half a point so a 1 pt line on it is
 /// crisp. Where the count's pill goes: [`NotchCount::pill`].
-pub fn notched_outline(rect: Rect, radius: f32, len: f32) -> Vec<egui::Pos2> {
+/// The range runs along the cut, including the rounds at both ends.
+fn notched_outline(rect: Rect, radius: f32, len: f32) -> (Vec<egui::Pos2>, std::ops::Range<usize>) {
     use std::f32::consts::{FRAC_PI_2, PI, TAU};
     let r = rect.shrink(0.5);
     let (l, t, rt, b) = (r.left(), r.top(), r.right(), r.bottom());
@@ -565,31 +640,35 @@ pub fn notched_outline(rect: Rect, radius: f32, len: f32) -> Vec<egui::Pos2> {
     let f = NOTCH_JOIN;
     let cr = notch_centre(rect);
     // each join's centre is f inside its edge and notch + f from its end's centre
-    let reach = ((notch + f).powi(2) - (NOTCH_IN - f).powi(2)).sqrt();
+    let reach = ((notch + f).powi(2) - (cr.y - t - f).powi(2)).sqrt();
     // the pill's left end, kept clear of the box's left edge
     let cl = pos2((cr.x - len.max(0.0)).max(l + f + reach), cr.y);
     let f1 = pos2(cl.x - reach, t + f);
     let f2 = pos2(rt - f, cr.y + reach);
     let angle = |from: egui::Pos2, to: egui::Pos2| (to.y - from.y).atan2(to.x - from.x);
-    let mut out = Vec::with_capacity(128);
+    let mut out: Vec<egui::Pos2> = Vec::with_capacity(128);
     // an arc in screen terms: clockwise is a growing angle (y runs down)
     let mut arc = |centre: egui::Pos2, radius: f32, from: f32, sweep: f32| {
-        if radius <= 0.0 {
-            out.push(centre);
-            return;
-        }
         let steps = ((sweep.abs() * radius / 2.0).ceil() as usize).clamp(4, 48);
+        let mut first = out.len();
         for i in 0..=steps {
             let a = from + sweep * i as f32 / steps as f32;
-            out.push(centre + vec2(a.cos(), a.sin()) * radius);
+            let p = centre + vec2(a.cos(), a.sin()) * radius;
+            // Adjacent arcs can share their endpoint. Keep it in both ranges.
+            if out.last().is_none_or(|q| q.distance(p) >= 1e-3) {
+                out.push(p);
+            } else if i == 0 {
+                first -= 1;
+            }
         }
+        first..out.len()
     };
     let cw = |from: f32, to: f32| (to - from).rem_euclid(TAU);
     // on a narrow box the top-left corner gives way to the left join
     let tl = big.min(f1.x - l).max(0.0);
     arc(pos2(l + tl, t + tl), tl, PI, FRAC_PI_2);
     let a1 = -FRAC_PI_2;
-    arc(f1, f, a1, cw(a1, angle(f1, cl)));
+    let start = arc(f1, f, a1, cw(a1, angle(f1, cl))).start;
     // the notch the long way round: down the pill's left end (counter-
     // clockwise), along under it, up its right end
     let n1 = angle(cl, f1);
@@ -597,13 +676,12 @@ pub fn notched_outline(rect: Rect, radius: f32, len: f32) -> Vec<egui::Pos2> {
     let n2 = angle(cr, f2);
     arc(cr, notch, FRAC_PI_2, -(FRAC_PI_2 - n2).rem_euclid(TAU));
     let a2 = angle(f2, cr);
-    arc(f2, f, a2, cw(a2, 0.0));
+    let end = arc(f2, f, a2, cw(a2, 0.0)).end;
     // on a short box the right join runs low: the corner under it gives way
     let low = (b - f2.y).clamp(0.0, big);
     arc(pos2(rt - low, b - low), low, 0.0, FRAC_PI_2);
     arc(pos2(l + big, b - big), big, FRAC_PI_2, FRAC_PI_2);
-    out.dedup_by(|a, b| a.distance(*b) < 1e-3);
-    out
+    (out, start..end)
 }
 
 /// Where a notched box's count sits: its pill's right end's centre (see
@@ -1133,13 +1211,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_glow_grows_with_the_count_and_stops_at_99() {
+        let levels = ["1", "10", "45", "99"].map(notch_glow);
+        assert_eq!(levels[0], 0.0);
+        assert!(levels.windows(2).all(|pair| pair[0] < pair[1]));
+        for words in ["99", "99+", "100", "1.2k"] {
+            assert_eq!(notch_glow(words), 1.0);
+        }
+    }
+
+    #[test]
+    fn the_glow_wraps_both_joins_and_stays_out_of_the_gap() {
+        // Short and regular bells, rail buttons and the folded admin group.
+        for (w, h, radius, len) in [
+            (60.0, 34.0, 12.0, 0.0), (60.0, 44.0, 12.0, 6.0),
+            (46.0, 46.0, 14.0, 8.0), (64.0, 64.0, 14.0, 8.0),
+            (56.0, 110.0, 18.0, 6.0), (74.0, 132.0, 18.0, 0.0),
+        ] {
+            let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(w, h));
+            let (points, bend) = notched_outline(rect, radius, len);
+            let c = notch_centre(rect);
+            let mut previous = 0;
+            for words in ["1", "10", "45", "99+"] {
+                let mesh = notch_glow_mesh(rect, &points[bend.clone()], len, notch_glow(words), Color32::WHITE);
+                let mut img = image::RgbaImage::new(w as u32, h as u32);
+                let prim = egui::ClippedPrimitive { clip_rect: rect, primitive: egui::epaint::Primitive::Mesh(mesh) };
+                crate::kit::page::raster(&mut img, 0, h as u32, vec![prim]);
+                let mut lit = 0;
+                let (mut top, mut right) = (false, false);
+                for (x, y, pixel) in img.enumerate_pixels() {
+                    if pixel[0] == 0 {
+                        continue;
+                    }
+                    let p = pos2(x as f32 + 0.5, y as f32 + 0.5);
+                    let axis = pos2(p.x.clamp(c.x - len, c.x), c.y);
+                    assert!(p.distance(axis) >= NOTCH_BADGE + NOTCH_GAP, "{words} at {p:?}");
+                    top |= p.y < c.y;
+                    right |= p.x > c.x;
+                    lit += 1;
+                }
+                assert!(top && right && lit > previous, "{w}x{h} {words}: {lit} pixels after {previous}");
+                previous = lit;
+            }
+        }
+    }
+
+    #[test]
     fn the_notched_box_is_filled_whole_and_once() {
         // the triangles cover the outline's area exactly: none missing, none twice
         // the bell's boxes, rail buttons (46, corners 14), and pills for
         // one or two digits (0) and for "1.2k" (8)
         for (w, h, radius, len) in [(60.0, 52.0, 12.0, 0.0), (60.0, 40.0, 12.0, 0.0), (60.0, 34.0, 12.0, 0.0), (90.0, 52.0, 12.0, 0.0), (46.0, 46.0, 14.0, 0.0), (46.0, 46.0, 14.0, 8.0), (90.0, 40.0, 12.0, 14.0)] {
             let rect = Rect::from_min_size(pos2(100.0, 20.0), vec2(w, h));
-            let pts = notched_outline(rect, radius, len);
+            let (pts, _) = notched_outline(rect, radius, len);
             let tri = triangulate(&pts);
             let shoelace: f32 = (0..pts.len()).map(|i| {
                 let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
@@ -1159,6 +1283,82 @@ mod tests {
             // and inside the box
             assert!(pts.iter().all(|p| rect.expand(0.01).contains(*p)), "{w}x{h} {len}");
         }
+    }
+
+    #[test]
+    fn scrolling_keeps_the_rail_group_border_even() {
+        use crate::kit::{Accent, Tokens};
+        // Three buttons fit exactly. A fourth brings up the down arrow
+        // without changing the panel's size.
+        for small in [false, true] {
+            let button = if small { RAIL_BTN_SMALL } else { RAIL_BTN };
+            let width = button + 2.0 * GROUP_SIDE;
+            let height = 2.0 * GROUP_PAD + GROUP_ARROW_H + 3.0 * (button + 8.0);
+            let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, height));
+            let render = |n| {
+                let ctx = egui::Context::default();
+                Tokens::new(Mode::Dark, Accent::Rose).apply(&ctx);
+                set_rail_small(&ctx, small);
+                let input = egui::RawInput { screen_rect: Some(rect), time: Some(0.0), ..Default::default() };
+                let mut full = ctx.run_ui(input, |ui| {
+                    let buttons: Vec<_> = (0..n).map(|_| GroupButton { icon: &icon::GEAR, hint: "", active: false, badge: None }).collect();
+                    let mut open = true;
+                    rail_group(ui, "admin", &mut open, &buttons, height, None);
+                });
+                full.textures_delta.clear();
+                let mut img = image::RgbaImage::new(width as u32, height as u32);
+                crate::kit::page::raster(&mut img, 0, height as u32, ctx.tessellate(full.shapes, 1.0));
+                img
+            };
+            let (plain, scrolling) = (render(3), render(4));
+            let (w, h) = plain.dimensions();
+            assert_ne!(plain.get_pixel(w / 2, h - 12), scrolling.get_pixel(w / 2, h - 12));
+            // Follow the two rounded edges, including their antialiased pixels.
+            let core = rect.shrink(18.0);
+            for (x, y, pixel) in plain.enumerate_pixels() {
+                let p = pos2(x as f32 + 0.5, y as f32 + 0.5);
+                if p.y > core.bottom() && !core.x_range().contains(p.x) && core.distance_to_pos(p) >= 16.0 {
+                    assert_eq!(pixel, scrolling.get_pixel(x, y), "{width} at {x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_rail_foot_lines_up_with_the_buttons_and_the_group() {
+        let ctx = egui::Context::default();
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            out.clear();
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 900.0))), ..Default::default() };
+            let mut full = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                    let rail_w = rail_w(ui.ctx());
+                    let btn = rail_btn(ui.ctx());
+                    let rail = Rect::from_min_size(pos2(0.0, 0.0), vec2(rail_w, 900.0));
+                    let inside = Rect::from_min_max(rail.min + vec2((rail_w - btn) / 2.0, 18.0), rail.max - vec2((rail_w - btn) / 2.0, 16.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(inside).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+                        egui::ScrollArea::vertical().id_salt("rail-buttons").max_height(600.0).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                            ui.vertical_centered(|ui| {
+                                let r = rail_button(ui, &icon::GEAR, false, None);
+                                out.push(("plain", r.rect));
+                                let mut open = true;
+                                let bs = [GroupButton { icon: &icon::GEAR, hint: "", active: false, badge: None }, GroupButton { icon: &icon::GEAR, hint: "", active: false, badge: None }];
+                                let g = ui.scope(|ui| { rail_group(ui, "admin", &mut open, &bs, 400.0, None); }).response.rect;
+                                out.push(("group", g));
+                            });
+                        });
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(inside).layout(egui::Layout::bottom_up(egui::Align::Center)), |ui| {
+                            let r = rail_button(ui, &icon::GEAR, false, None);
+                            out.push(("foot", r.rect));
+                        });
+                    });
+                });
+            });
+            full.textures_delta.clear();
+        }
+        let centre = out[0].1.center().x;
+        assert!(out.iter().all(|(_, r)| (r.center().x - centre).abs() < 0.5), "{out:?}");
     }
 
     #[test]

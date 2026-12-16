@@ -101,6 +101,49 @@ async fn call(
 }
 
 #[tokio::test]
+async fn only_the_owner_learns_the_servers_home_address() {
+    let fx = fixture(false);
+    let (status, _, _) = call(&fx, "GET", "/api/v1/server/local", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // an admin is not the owner
+    let (status, _, _) = call(&fx, "GET", "/api/v1/server/local", Some(&fx.key), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // the owner's account, signed in
+    fx.state.library.create_user(&owner_actor(), "boss", "password1", hyrust_core::Role::Owner).unwrap();
+    let (_, login, _) = call(&fx, "POST", "/api/v1/auth/login", None, Some(serde_json::json!({"name": "boss", "password": "password1"}))).await;
+    let as_owner = [("authorization", format!("Bearer {}", login["token"].as_str().unwrap()))];
+    let (status, json, _) = call_with(&fx, "GET", "/api/v1/server/local", &as_owner, None).await;
+    assert_eq!(status, StatusCode::OK);
+    // the same every time while the server runs
+    let instance = json["instance"].as_str().unwrap().to_string();
+    assert_eq!(instance.len(), 32);
+    let (_, again, _) = call_with(&fx, "GET", "/api/v1/server/local", &as_owner, None).await;
+    assert_eq!(again["instance"], instance);
+    // only home network addresses, never Tailscale's or loopback
+    for a in json["addresses"].as_array().unwrap() {
+        let host = a.as_str().unwrap().trim_start_matches("http://").trim_start_matches("https://").rsplit_once(':').unwrap().0.to_string();
+        assert!(hyrust_api::discovery::is_local_network(host.parse().unwrap()), "{host}");
+    }
+    // the server proves it holds the key it gave the owner, to anyone,
+    // without a key; the same key every time
+    let key_hex = json["proof_key"].as_str().unwrap().to_string();
+    assert_eq!(key_hex.len(), 64);
+    assert_eq!(again["proof_key"], key_hex);
+    let key: Vec<u8> = (0..64).step_by(2).map(|i| u8::from_str_radix(&key_hex[i..i + 2], 16).unwrap()).collect();
+    let nonce = "abcdef0123456789abcdef";
+    let (status, proved, _) = call(&fx, "GET", &format!("/api/v1/server/prove?nonce={nonce}"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let want = hyrust_api_types::to_hex(&hyrust_api_types::hmac_sha256(&key, format!("{}{nonce}", hyrust_api_types::PROOF_CONTEXT).as_bytes()));
+    assert_eq!(proved["proof"], want);
+    // a nonce too short to be one
+    let (status, _, _) = call(&fx, "GET", "/api/v1/server/prove?nonce=abc", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for (ip, local) in [("10.1.2.3", true), ("192.168.1.4", true), ("172.20.0.1", true), ("100.101.102.103", false), ("127.0.0.1", false), ("8.8.8.8", false)] {
+        assert_eq!(hyrust_api::discovery::is_local_network(ip.parse().unwrap()), local, "{ip}");
+    }
+}
+
+#[tokio::test]
 async fn version_is_open_and_everything_else_needs_a_key() {
     let fx = fixture(false);
     let (status, json, _) = call(&fx, "GET", "/api/v1/version", None, None).await;

@@ -43,6 +43,7 @@ mod pulse;
 mod quality;
 mod nexus_local;
 mod reach;
+mod recon;
 mod review;
 mod share;
 mod stats;
@@ -185,6 +186,8 @@ struct App {
     scripted: bool,
     /// Every frame drawn, for the rate printed with a picture.
     drawn: u32,
+    /// The wheel's glide (see `kit::wheel`).
+    glide: kit::wheel::Glide,
 }
 
 /// One thing `--do` plays, for a picture of the app in use:
@@ -253,18 +256,9 @@ fn steps(spec: &str) -> anyhow::Result<VecDeque<Step>> {
         .collect()
 }
 
-impl eframe::App for App {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
-        // `--pointer`: hold the pointer still where the picture wants it
-        if let Some(at) = self.pointer {
-            raw.events.push(egui::Event::PointerMoved(at));
-        }
-        if self.scripted {
-            // the window need not be the one in front for the script to type
-            // into it (egui drops the focus of a window that is not)
-            raw.focused = true;
-        }
-        // `--do`: one step every few frames, once the wait is over
+impl App {
+    /// `--do`: one step every few frames, once the wait is over.
+    fn script_step(&mut self, raw: &mut egui::RawInput) {
         if self.started.elapsed().as_secs_f32() < self.wait {
             return;
         }
@@ -322,9 +316,32 @@ impl eframe::App for App {
             None => {}
         }
     }
+}
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // `--pointer`: hold the pointer still where the picture wants it
+        if let Some(at) = self.pointer {
+            raw.events.push(egui::Event::PointerMoved(at));
+        }
+        if self.scripted {
+            // the window need not be the one in front for the script to type
+            // into it (egui drops the focus of a window that is not)
+            raw.focused = true;
+        }
+        self.script_step(raw);
+        // last, so a script's turns glide as a wheel's do
+        let line = ctx.options(|o| o.input_options.line_scroll_speed);
+        self.glide.take(raw, line);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let began = std::time::Instant::now();
+        // the last frame's whole time in eframe (layout, tessellation, painting)
+        if bench::on() {
+            bench::sample("cpu", &[frame.info().cpu_usage.unwrap_or(0.0) as f64 * 1000.0]);
+        }
+        self.glide.give(ui.ctx());
         match &mut self.showing {
             Showing::Gallery(g) => g.ui(ui),
             Showing::Shell(s) => s.ui(ui),
@@ -499,7 +516,7 @@ fn main() -> anyhow::Result<()> {
                 bench::mark("shell");
                 Showing::Shell(Box::new(shell))
             };
-            Ok(Box::new(App { showing, screenshot: args.screenshot, wait: args.wait, started: std::time::Instant::now(), frames: 0, saved: None, pointer: args.pointer, drawn: 0, scripted: !args.steps.is_empty(), steps: args.steps, held: None, gap: 0, until: None, shot: None }))
+            Ok(Box::new(App { showing, screenshot: args.screenshot, wait: args.wait, started: std::time::Instant::now(), frames: 0, saved: None, pointer: args.pointer, drawn: 0, scripted: !args.steps.is_empty(), steps: args.steps, held: None, gap: 0, until: None, shot: None, glide: Default::default() }))
         }),
     );
     bench::finish();

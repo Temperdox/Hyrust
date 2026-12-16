@@ -19,8 +19,9 @@
 //! - **itch.io**: the page's card and its "More information" table (the
 //!   Updated date stands for the version without an API key); with one,
 //!   the uploads API says each file's platform and build version.
-//! - **TFGamesSite**: the page's card, and its Version and Last Updated
-//!   lines.
+//! - **TFGamesSite**: the "Game Information" rows (engine, version, last
+//!   update, the theme lists as tags), the author, the current version's
+//!   download card, the full screenshots and the synopsis and changelog tabs.
 //! - Anything else: the OpenGraph card.
 
 use std::sync::LazyLock;
@@ -648,36 +649,118 @@ pub fn itch_uploads(json: &str) -> (Vec<GameLink>, Option<String>) {
 
 // ---------------------------------------------------------------- TFGamesSite
 
-/// Read a TFGamesSite game page.
+/// Read a TFGamesSite game page (its layout as of 2026-12, from a page the
+/// owner saved):
+/// - the "Game Information" box: `.viewgameinfo` rows of
+///   `.viewgameitemleft` (Engine, Version, Last Update, Release Date, the
+///   theme lists…) and `.viewgameitemright`; the theme rows' links are the
+///   tags;
+/// - the author's name: the first link of `.viewgamecontentauthor`;
+/// - the downloads: `.download-card`s, the current version's first and the
+///   rest `.older-version`; its links are `a.download-link-track`, the
+///   platforms the `fa-windows`/`fa-linux`/`fa-apple`/`fa-android` icons
+///   beside each;
+/// - the screenshots: `.screenshot-item`'s `data-full`, the full picture
+///   (the `<img>` is a thumbnail);
+/// - the tabs: `#tabs-1` the synopsis, the tab called Changelog the notes.
 pub fn tfgames(html: &str) -> SiteRead {
+    const SITE: &str = "https://tfgames.site";
     let doc = Html::parse_document(html);
     let (og_title, og_desc, og_image) = card(&doc);
-    let body = doc.select(&sel("body")).next().map(text_of).unwrap_or_default();
-    let mut read = SiteRead { title: og_title, description: og_desc, cover: og_image, ..Default::default() };
-    static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bVersion\s*:?\s*([vV]?[0-9][0-9A-Za-z.\-_ ]{0,20}?)(?:\s{2,}|\s+[A-Z][a-z]|$)").unwrap());
-    static UPDATED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bLast Updated\s*:?\s*([^|]{4,40})").unwrap());
-    static AUTHOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bAuthor\s*:?\s*([^|]{1,60}?)(?:\s{2,}|\s+(?:Version|Last|Released|Engine|Status)\b)").unwrap());
-    if let Some(c) = VERSION.captures(&body) {
-        read.version = Some(squeeze(&c[1]));
+    let absolute = |h: &str| {
+        let h = unescape(h.trim());
+        if h.starts_with("//") {
+            format!("https:{h}")
+        } else if h.starts_with('/') {
+            format!("{SITE}{h}")
+        } else {
+            h
+        }
+    };
+    let mut read = SiteRead { title: og_title, description: og_desc, cover: og_image.as_deref().map(absolute), ..Default::default() };
+    if let Some(h1) = doc.select(&sel("h1")).map(text_of).find(|t| !t.is_empty()) {
+        read.title = Some(h1);
     }
-    if let Some(c) = UPDATED.captures(&body) {
-        read.date_ms = date_ms(&c[1]);
-    }
-    if let Some(c) = AUTHOR.captures(&body) {
-        read.developers = vec![squeeze(&c[1])];
-    }
-    for a in doc.select(&sel("a[href*='module=browse'][href*='tag'], a[href*='/tags/']")) {
-        if let Some(t) = tag(&text_of(a)) {
-            read.tags.push(t);
+    // the information box
+    for row in doc.select(&sel(".viewgameinfo")) {
+        let (Some(left), Some(right)) = (row.select(&sel(".viewgameitemleft")).next(), row.select(&sel(".viewgameitemright")).next()) else { continue };
+        let label = text_of(left).trim_end_matches(':').to_lowercase();
+        let value = text_of(right);
+        match label.as_str() {
+            "engine" => read.engine = engine_of(&value).map(str::to_string),
+            "version" if !value.is_empty() => read.version = Some(value),
+            "last update" | "last updated" => read.date_ms = date_ms(&value).or(read.date_ms),
+            "release date" => read.date_ms = read.date_ms.or(date_ms(&value)),
+            // the theme lists: each link a tag (the suggest-tags pencil is not)
+            _ if label.contains("themes") || label == "multimedia" || label == "content warnings" => {
+                for a in right.select(&sel("a[href*='module=search']")) {
+                    if let Some(t) = tag(&text_of(a))
+                        && !read.tags.contains(&t)
+                    {
+                        read.tags.push(t);
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    // the site's own download links want the visitor: the browser's
-    for a in doc.select(&sel("a[href*='downloadgame'], a[href*='download']")) {
-        if let Some(h) = a.value().attr("href") {
-            let h = if h.starts_with('/') { format!("https://tfgames.site{h}") } else { unescape(h) };
-            if h.starts_with("http") && !read.links.iter().any(|l| l.url == h) {
-                read.links.push(link(&platform_of(&text_of(a)), &h, &text_of(a)));
+    if let Some(name) = doc.select(&sel(".viewgamecontentauthor a")).map(text_of).find(|n| !n.is_empty()) {
+        read.developers = vec![name];
+    } else if let Some(name) = doc.select(&sel("meta[name='author']")).find_map(|m| m.value().attr("content").map(|c| squeeze(&unescape(c)))).filter(|n| !n.is_empty()) {
+        read.developers = vec![name];
+    }
+    // the synopsis, paragraph by paragraph
+    let paragraphs = |panel: ElementRef<'_>| {
+        let ps: Vec<String> = panel.select(&sel("p")).map(text_of).filter(|p| !p.is_empty()).collect();
+        if ps.is_empty() { text_of(panel) } else { ps.join("\n\n") }
+    };
+    if let Some(d) = doc.select(&sel("#tabs-1")).next().map(paragraphs).filter(|d| !d.is_empty()) {
+        read.description = Some(d.chars().take(6000).collect());
+    }
+    // the tab called Changelog
+    for a in doc.select(&sel(".tabs-nav a[href^='#']")) {
+        if text_of(a).eq_ignore_ascii_case("changelog")
+            && let Some(id) = a.value().attr("href").map(|h| h.trim_start_matches('#'))
+            && let Ok(panel) = Selector::parse(&format!("#{id}"))
+            && let Some(t) = doc.select(&panel).next().map(paragraphs).filter(|t| !t.is_empty())
+        {
+            read.notes = Some(t.chars().take(4000).collect());
+        }
+    }
+    for item in doc.select(&sel(".screenshot-item[data-full]")) {
+        if let Some(full) = item.value().attr("data-full").map(absolute)
+            && !read.screenshots.contains(&full)
+        {
+            read.screenshots.push(full);
+        }
+    }
+    // the current version's downloads: the first card that is not an older version
+    let cards: Vec<ElementRef<'_>> = doc.select(&sel("#downloads .download-card, #downloads-list .download-card")).collect();
+    let current = cards.iter().find(|c| !c.value().classes().any(|k| k == "older-version")).or(cards.first());
+    if let Some(card) = current {
+        for a in card.select(&sel("a.download-link-track")) {
+            let Some(h) = a.value().attr("href").map(absolute) else { continue };
+            if !h.starts_with("http") || read.links.iter().any(|l| l.url == h) {
+                continue;
             }
+            // the icons beside the link, in its `.download-link`
+            let icons: Vec<&str> = a
+                .parent()
+                .and_then(ElementRef::wrap)
+                .map(|box_| {
+                    box_.select(&sel("i.platform-icon"))
+                        .filter_map(|i| {
+                            let c = i.value().attr("class").unwrap_or("");
+                            [("fa-windows", "windows"), ("fa-linux", "linux"), ("fa-apple", "mac"), ("fa-android", "android")].into_iter().find(|(k, _)| c.split_whitespace().any(|w| w == *k)).map(|(_, p)| p)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let platform = match icons.as_slice() {
+                [one] => (*one).to_string(),
+                _ => "any".to_string(),
+            };
+            read.links.push(link(&platform, &h, &text_of(a)));
         }
     }
     read

@@ -928,7 +928,7 @@ impl NexusPage {
                 Msg::Storage(Ok(place)) => {
                     // a game kept only as archives has no folder of its own yet
                     let path = if place.exists { place.path } else { place.library };
-                    if crate::config::is_this_computer(self.client.server()) {
+                    if crate::config::is_this_computer(&self.client.server()) {
                         if let Err(e) = show_folder(&path) {
                             self.error = Some(e);
                         }
@@ -4050,7 +4050,7 @@ impl NexusPage {
     /// server's folders too when the server runs on this PC; otherwise the
     /// server's own folders, listed by it.
     fn browse(&mut self, ctx: &Context, which: Where, start: &str) {
-        if which == Where::ThisPc || crate::config::is_this_computer(self.client.server()) {
+        if which == Where::ThisPc || crate::config::is_this_computer(&self.client.server()) {
             let owner = crate::choose::owner();
             let (tx, ctx) = (self.tx.clone(), ctx.clone());
             std::thread::spawn(move || {

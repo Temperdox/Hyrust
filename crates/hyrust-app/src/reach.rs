@@ -4,9 +4,7 @@
 //! connection page is showing, and not at all once none has been drawn
 //! for a while.
 //!
-//! The app never switches to another server by itself when the saved one
-//! does not answer (the owner, 2026-12-12): it says so here, keeps asking,
-//! and the owner presses Connect once it is online again.
+//! A connected server that stops answering is watched by `recon` instead.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -81,12 +79,6 @@ impl Reach {
         }
     }
 
-    /// Forget what was heard about `address`, so it shows as being
-    /// checked again (after a connection to it was lost).
-    pub fn forget(&self, address: &str) {
-        let mut s = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        s.answers.insert(address.to_string(), false);
-    }
 }
 
 /// Whether something of `view`'s kind answers at `address`. A booru that

@@ -59,6 +59,57 @@ pub struct Ports {
     pub booru_url: Option<String>,
 }
 
+/// `GET /api/v1/server/local` (the owner only): where the management API
+/// is on the server's own network, for an app that reaches it from
+/// further away (Tailscale, a domain) to keep as a way in should that
+/// route fail. `instance` is different every time the server starts: an
+/// app asks both addresses and compares it, so a local address that
+/// answers is known to be this same server.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct LocalAddresses {
+    pub instance: String,
+    /// Whole addresses, `http://10.0.0.5:8787`.
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    /// The key the server proves itself with (hex): a home network address
+    /// is asked to prove it (`GET /api/v1/server/prove`) before anything
+    /// secret is sent there.
+    #[serde(default)]
+    pub proof_key: String,
+}
+
+/// `GET /api/v1/server/prove?nonce=…` (open): HMAC-SHA256 under the
+/// server's proof key of `hyrust-server-proof:` and the nonce, in hex.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ServerProof {
+    pub proof: String,
+}
+
+/// What a server's proof is made over: this, then the nonce.
+pub const PROOF_CONTEXT: &str = "hyrust-server-proof:";
+
+/// HMAC-SHA256 (RFC 2104) of `message` under `key`, as the server proves
+/// itself with and the app checks it. Here so both use the one.
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut block = [0u8; 64];
+    if key.len() > 64 {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let pad = |with: u8| block.map(|b| b ^ with);
+    let inner = Sha256::new().chain_update(pad(0x36)).chain_update(message).finalize();
+    Sha256::new().chain_update(pad(0x5c)).chain_update(inner).finalize().into()
+}
+
+/// Lower-case hex.
+pub fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct VerifyResponse {
@@ -4020,4 +4071,19 @@ pub struct GameVaultImport {
     pub library: String,
     /// What could not be read, one line each.
     pub problems: Vec<String>,
+}
+
+#[cfg(test)]
+mod proof_tests {
+    use super::{hmac_sha256, to_hex};
+
+    #[test]
+    fn hmac_matches_rfc_4231() {
+        // test case 1
+        assert_eq!(to_hex(&hmac_sha256(&[0x0b; 20], b"Hi There")), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+        // test case 2
+        assert_eq!(to_hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+        // test case 6: a key longer than the block
+        assert_eq!(to_hex(&hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+    }
 }

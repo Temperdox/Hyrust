@@ -2,7 +2,7 @@
 //! head, the tag list, thumbnail cells, the status bar's pills, and
 //! dialogs. As elsewhere, each piece names the CSS rule it copies.
 
-use eframe::egui::{self, Area, Color32, CursorIcon, Frame, Id, Margin, Order, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, Vec2, pos2, vec2};
+use eframe::egui::{self, Area, Color32, CursorIcon, Frame, Id, Margin, Order, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, Vec2, pos2, vec2};
 
 use super::paint::{self, corner, fade, lerp};
 use super::text::{self, BODY, BOLD, SEMIBOLD, SMALL};
@@ -73,7 +73,16 @@ pub fn listbox<R>(ui: &mut Ui, id_salt: &str, height: f32, rows: impl FnOnce(&mu
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            egui::ScrollArea::vertical().id_salt(id_salt).max_height(height).auto_shrink([false, true]).show(ui, rows).inner
+            let room = keep_bar_room(ui);
+            egui::ScrollArea::vertical()
+                .id_salt(id_salt)
+                .max_height(height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.set_max_width(ui.available_width() - room);
+                    rows(ui)
+                })
+                .inner
         })
         .inner
 }
@@ -92,8 +101,24 @@ pub fn listbox_rows(ui: &mut Ui, id_salt: &str, height: f32, row_height: f32, co
             ui.set_width(ui.available_width());
             ui.set_min_height(height);
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            egui::ScrollArea::vertical().id_salt(id_salt).max_height(height).auto_shrink([false, true]).show_rows(ui, row_height, count, rows);
+            let room = keep_bar_room(ui);
+            egui::ScrollArea::vertical().id_salt(id_salt).max_height(height).auto_shrink([false, true]).show_rows(ui, row_height, count, |ui, range| {
+                ui.set_max_width(ui.available_width() - room);
+                rows(ui, range)
+            });
         });
+}
+
+/// The scroll bar's room, kept in a list box whether the bar shows or not:
+/// egui gives it only once the rows outgrow the box, and every row's
+/// right-hand side (a tag's count) then jumped left by it, the frame after
+/// the rows came (the owner, 2026-12-15). Returns the room, and has the
+/// box's scroll area take none of its own.
+fn keep_bar_room(ui: &mut Ui) -> f32 {
+    let scroll = &mut ui.spacing_mut().scroll;
+    let room = scroll.allocated_width();
+    scroll.floating_allocated_width = 0.0;
+    room
 }
 
 /// What happened to a row of the tag list.
@@ -164,6 +189,168 @@ pub fn tag_row_marked(ui: &mut Ui, tag: &str, count: Option<&str>, selected: boo
         painter.line_segment([pos2(left, mid + 1.0), pos2(left + w, mid + 1.0)], Stroke::new(1.0, ink));
     }
     TagRow { response, remove }
+}
+
+// -------------------------------------------------------- loading rows
+
+/// The sheen: a band this wide (its soft half-width), one every `PERIOD`
+/// points across the list, moving left to right at `SPEED` points a second.
+const SHEEN_HALF: f32 = 34.0;
+const SHEEN_PERIOD: f32 = 240.0;
+const SHEEN_SPEED: f32 = 150.0;
+/// How far the bands lean: each row down starts them this much further left.
+const SHEEN_LEAN: f32 = 0.35;
+
+/// How strongly a loading stand-in shows: fully from its first frame. A
+/// fade-in hid it behind an empty box for loads quicker than the fade, which
+/// was the very flicker the pills are there to end (the owner, 2026-12-15).
+fn skeleton_shown(ctx: &egui::Context, _id: Id) -> f32 {
+    // the sheen moves
+    ctx.request_repaint();
+    1.0
+}
+
+/// How much sheen is at a point now: the nearest band, soft edged.
+fn sheen_now(ctx: &egui::Context, shown: f32) -> impl Fn(Pos2) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let offset = (now as f32 * SHEEN_SPEED).rem_euclid(SHEEN_PERIOD);
+    move |p: Pos2| {
+        let x = (p.x + p.y * SHEEN_LEAN - offset).rem_euclid(SHEEN_PERIOD);
+        let d = x.min(SHEEN_PERIOD - x) / SHEEN_HALF;
+        (1.0_f32 - d * d).max(0.0).powi(2) * shown
+    }
+}
+
+/// The stand-in colours: the shape's, a softer one, and the sheen's.
+fn skeleton_colours(t: &Tokens, shown: f32, on_dark: bool) -> (Color32, Color32, Color32) {
+    if on_dark {
+        return (Color32::from_white_alpha(18).gamma_multiply(shown), Color32::from_white_alpha(12).gamma_multiply(shown), Color32::from_white_alpha(34));
+    }
+    let base = lerp(t.card_soft, t.text, 0.10).gamma_multiply(shown);
+    let soft = lerp(t.card_soft, t.text, 0.06).gamma_multiply(shown);
+    (base, soft, Color32::from_white_alpha(if t.mode == super::Mode::Dark { 40 } else { 90 }))
+}
+
+/// One shape with the sheen over it.
+fn skeleton_shape(painter: &egui::Painter, rect: Rect, radius: f32, fill: Color32, shine: Color32, sheen: &impl Fn(Pos2) -> f32) {
+    painter.rect_filled(rect, corner(radius), fill);
+    painter.add(sheen_strips(rect, radius, shine, sheen));
+}
+
+/// Stand-ins for tag rows while they load: a pill for the tag (each row its
+/// own width) and a small one for its count, as tall as [`tag_row`]'s, with
+/// a sheen running across them all left to right. `id` keeps when this
+/// loading began.
+pub fn skeleton_tag_rows(ui: &mut Ui, id: Id, rows: usize) {
+    let t = tokens(ui.ctx());
+    let ctx = ui.ctx().clone();
+    let shown = skeleton_shown(&ctx, id);
+    let (base, soft, shine) = skeleton_colours(&t, shown, false);
+    let sheen = sheen_now(&ctx, shown);
+    let painter = ui.painter().clone();
+    let height = tag_row_height();
+    for i in 0..rows {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let (part0, part1) = (row_part(i, 0), row_part(i, 8));
+        let room = (rect.width() - 20.0 - 50.0).max(40.0);
+        let name = Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 5.0), vec2(room * (0.32 + 0.45 * part0), 10.0));
+        let count_w = 20.0 + 18.0 * part1;
+        let count = Rect::from_min_size(pos2(rect.right() - 10.0 - count_w, rect.center().y - 4.0), vec2(count_w, 8.0));
+        skeleton_shape(&painter, name, 5.0, base, shine, &sheen);
+        skeleton_shape(&painter, count, 4.0, soft, shine, &sheen);
+    }
+}
+
+/// Stand-in lines of text in `rect`, top down: pills of varied widths, a
+/// short one now and then as a paragraph's end.
+pub fn skeleton_lines(ui: &Ui, id: Id, rect: Rect, lines: usize) {
+    let t = tokens(ui.ctx());
+    let ctx = ui.ctx().clone();
+    let shown = skeleton_shown(&ctx, id);
+    let (base, _, shine) = skeleton_colours(&t, shown, false);
+    let sheen = sheen_now(&ctx, shown);
+    let painter = ui.painter().with_clip_rect(rect);
+    for i in 0..lines {
+        let y = rect.top() + i as f32 * 22.0;
+        if y + 10.0 > rect.bottom() {
+            break;
+        }
+        let short = i % 4 == 3;
+        let w = rect.width() * if short { 0.25 + 0.2 * row_part(i, 0) } else { 0.7 + 0.28 * row_part(i, 0) };
+        skeleton_shape(&painter, Rect::from_min_size(pos2(rect.left(), y), vec2(w, 10.0)), 5.0, base, shine, &sheen);
+    }
+}
+
+/// A stand-in picture: one rounded block with the sheen. `on_dark`: over
+/// the full-window viewer's black.
+pub fn skeleton_block(ui: &Ui, id: Id, rect: Rect, radius: f32, on_dark: bool) {
+    let t = tokens(ui.ctx());
+    let ctx = ui.ctx().clone();
+    let shown = skeleton_shown(&ctx, id);
+    let (base, _, shine) = skeleton_colours(&t, shown, on_dark);
+    let sheen = sheen_now(&ctx, shown);
+    skeleton_shape(&ui.painter().with_clip_rect(rect.expand(1.0)), rect, radius, base, shine, &sheen);
+}
+
+/// Stand-in thumbnails filling `rect`: square cells `cell` wide, `gap`
+/// apart, one sheen across them all.
+pub fn skeleton_cells(ui: &Ui, id: Id, rect: Rect, cell: f32, gap: f32) {
+    let t = tokens(ui.ctx());
+    let ctx = ui.ctx().clone();
+    let shown = skeleton_shown(&ctx, id);
+    let (base, _, shine) = skeleton_colours(&t, shown, false);
+    let sheen = sheen_now(&ctx, shown);
+    let painter = ui.painter().with_clip_rect(rect);
+    let across = (((rect.width() - gap) / (cell + gap)).floor() as usize).max(1);
+    let cell = ((rect.width() - gap * (across + 1) as f32) / across as f32).floor();
+    let down = ((rect.height() - gap) / (cell + gap)).ceil().max(1.0) as usize;
+    for r in 0..down {
+        for c in 0..across {
+            let at = pos2(rect.left() + gap + c as f32 * (cell + gap), rect.top() + gap + r as f32 * (cell + gap));
+            skeleton_shape(&painter, Rect::from_min_size(at, vec2(cell, cell)), RADIUS_SM, base, shine, &sheen);
+        }
+    }
+}
+
+/// A steady number from 0 to 1 for row `i` (8 bits from `bits` on).
+fn row_part(i: usize, bits: u32) -> f32 {
+    let h = (i as u32).wrapping_mul(2_654_435_761).rotate_left(13);
+    (h >> bits & 0xff) as f32 / 255.0
+}
+
+/// The sheen over a rounded rectangle: thin upright strips inside its
+/// outline, each lit by `sheen` at its middle (a band narrower than the
+/// shape needs more than its corners to show).
+fn sheen_strips(rect: Rect, radius: f32, shine: Color32, sheen: &impl Fn(Pos2) -> f32) -> Shape {
+    const STEP: f32 = 3.0;
+    let r = radius.min(rect.height() / 2.0).min(rect.width() / 2.0);
+    let mut mesh = egui::Mesh::default();
+    let columns = (rect.width() / STEP).ceil().max(1.0) as u32;
+    // the half height at x: less within a corner
+    let half = |x: f32| {
+        let from_end = (x - rect.left()).min(rect.right() - x);
+        let flat = rect.height() / 2.0 - r;
+        if from_end >= r { flat + r } else { flat + (r * r - (r - from_end).powi(2)).max(0.0).sqrt() }
+    };
+    let mid = rect.center().y;
+    // a tall shape: the band's lean followed down it, a few points a column
+    let rows: u32 = if rect.height() > 40.0 { (rect.height() / 24.0).ceil() as u32 } else { 1 };
+    for c in 0..=columns {
+        let x = (rect.left() + c as f32 * STEP).min(rect.right());
+        let hh = (half(x) - 0.5).max(0.0);
+        for k in 0..=rows {
+            let y = mid - hh + 2.0 * hh * k as f32 / rows as f32;
+            mesh.colored_vertex(pos2(x, y), shine.gamma_multiply(sheen(pos2(x, y))));
+        }
+        if c > 0 {
+            let (a, b) = ((c - 1) * (rows + 1), c * (rows + 1));
+            for k in 0..rows {
+                mesh.add_triangle(a + k, a + k + 1, b + k);
+                mesh.add_triangle(a + k + 1, b + k + 1, b + k);
+            }
+        }
+    }
+    Shape::mesh(mesh)
 }
 
 // -------------------------------------------------------- thumbnail cells
@@ -383,6 +570,33 @@ pub fn dialog<R>(ctx: &egui::Context, id: Id, width: f32, head: &str, contents: 
     (area.inner, dismissed)
 }
 
+/// A card in the middle of `over` (a page's area), on a veil that takes
+/// every press on the page under it: the rail and the top bar beside it
+/// stay usable. As [`dialog`], without dismissing.
+pub fn cover<R>(ctx: &egui::Context, id: Id, over: Rect, width: f32, head: &str, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let t = tokens(ctx);
+    Area::new(id.with("veil")).order(Order::Middle).fixed_pos(over.min).show(ctx, |ui| {
+        let (rect, _) = ui.allocate_exact_size(over.size(), Sense::click_and_drag());
+        ui.painter().rect_filled(rect, corner(RADIUS), rgba(0, 0, 0, 0.45));
+    });
+    let width = width.min(over.width() * 0.94);
+    let area = Area::new(id).order(Order::Foreground).pivot(egui::Align2::CENTER_CENTER).fixed_pos(over.center()).show(ctx, |ui| {
+        let far = ui.painter().add(Shape::Noop);
+        let frame = Frame::NONE.fill(t.card).stroke(Stroke::new(1.0, t.line_strong)).corner_radius(corner(RADIUS)).inner_margin(Margin::same(17));
+        let out = frame.show(ui, |ui| {
+            ui.set_width(width - 34.0);
+            ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
+            if !head.is_empty() {
+                super::widgets::say(ui, head, 15.0, BOLD, t.text);
+            }
+            contents(ui)
+        });
+        ui.painter().set(far, paint::shadow_shape(out.response.rect, RADIUS, t.shadow_pop));
+        out.inner
+    });
+    area.inner
+}
+
 /// Enter was pressed in the dialog `id` this frame (not while typing, and
 /// not the press that opened it): a yes/no dialog takes it as yes, as the
 /// web's ConfirmDialog with its confirm button focused.
@@ -399,10 +613,122 @@ pub fn paragraph(ui: &mut Ui, text_: &str) -> Response {
     response
 }
 
+/// Test help: paint tessellated `prims` (vertex colours only, no textures)
+/// into `img` at row `y0`, `h` rows tall, over what is there.
+#[cfg(test)]
+pub(crate) fn raster(img: &mut image::RgbaImage, y0: u32, h: u32, prims: Vec<egui::ClippedPrimitive>) {
+    let w = img.width();
+    for prim in prims {
+        let egui::epaint::Primitive::Mesh(m) = prim.primitive else { continue };
+        for tri in m.indices.as_chunks::<3>().0 {
+            let v = [m.vertices[tri[0] as usize], m.vertices[tri[1] as usize], m.vertices[tri[2] as usize]];
+            let (lo, hi) = (v.iter().fold(vec2(f32::MAX, f32::MAX), |a, p| a.min(p.pos.to_vec2())), v.iter().fold(vec2(f32::MIN, f32::MIN), |a, p| a.max(p.pos.to_vec2())));
+            let area = (v[1].pos - v[0].pos).x * (v[2].pos - v[0].pos).y - (v[1].pos - v[0].pos).y * (v[2].pos - v[0].pos).x;
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            for py in lo.y.floor().max(0.0) as u32..(hi.y.ceil() as u32).min(h) {
+                for px in lo.x.floor().max(0.0) as u32..(hi.x.ceil() as u32).min(w) {
+                    let p = pos2(px as f32 + 0.5, py as f32 + 0.5);
+                    let wt = |a: Pos2, b: Pos2| ((b - a).x * (p - a).y - (b - a).y * (p - a).x) / area;
+                    let (l0, l1, l2) = (wt(v[1].pos, v[2].pos), wt(v[2].pos, v[0].pos), wt(v[0].pos, v[1].pos));
+                    if l0 < 0.0 || l1 < 0.0 || l2 < 0.0 {
+                        continue;
+                    }
+                    let c: [f32; 4] = std::array::from_fn(|i| l0 * v[0].color.to_array()[i] as f32 + l1 * v[1].color.to_array()[i] as f32 + l2 * v[2].color.to_array()[i] as f32);
+                    let under = img.get_pixel(px, y0 + py).0;
+                    // premultiplied over
+                    let a = c[3] / 255.0;
+                    let mixed: [u8; 4] = std::array::from_fn(|i| if i == 3 { 255 } else { (c[i] + under[i] as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8 });
+                    img.put_pixel(px, y0 + py, image::Rgba(mixed));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::kit::{Accent, Mode};
+
+    /// Where a tag row's right edge (where its count ends) sits, frame by
+    /// frame, as the box goes from loading to a list taller than itself.
+    #[test]
+    fn tag_counts_hold_still_when_the_tags_come() {
+        let ctx = egui::Context::default();
+        Tokens::new(Mode::Dark, Accent::Rose).apply(&ctx);
+        let mut edges = Vec::new();
+        for frame in 0..30 {
+            let input = egui::RawInput { time: Some(frame as f64 / 60.0), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
+            let mut edge = 0.0;
+            let mut full = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    listbox(ui, "probe-tags", 250.0, |ui| {
+                        ui.set_min_height(250.0);
+                        if frame < 5 {
+                            skeleton_tag_rows(ui, Id::unique("probe-loading"), 6);
+                        } else {
+                            for i in 0..40 {
+                                let r = tag_row(ui, &format!("tag {i}"), Some("1,234"), false, false, false).response;
+                                if i == 0 {
+                                    edge = r.rect.right();
+                                }
+                            }
+                        }
+                    });
+                });
+            });
+            full.textures_delta.clear();
+            if frame >= 5 {
+                edges.push(edge);
+            }
+        }
+        println!("{edges:?}");
+        assert!(edges.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01), "the rows' right edge moved: {edges:?}");
+    }
+
+    /// The loading rows drawn at five moments, one under the other, to
+    /// `HYRUST_SKELETON_FRAMES/skeleton.png` (dark and light), for looking at.
+    #[test]
+    #[ignore]
+    fn skeleton_frames() {
+        let Some(dir) = std::env::var_os("HYRUST_SKELETON_FRAMES") else { return };
+        let (w, h) = (380u32, 200u32);
+        for (scene, mode) in [(0, Mode::Dark), (0, Mode::Light), (1, Mode::Dark), (2, Mode::Light)] {
+            let mut img = image::RgbaImage::new(w, h * 5);
+            for (k, time) in [0.05, 0.3, 0.8, 1.3, 1.8].into_iter().enumerate() {
+                let ctx = egui::Context::default();
+                Tokens::new(mode, Accent::Rose).apply(&ctx);
+                let bg = tokens(&ctx).card_soft;
+                // a frame at 0 to begin the loading, then the moment wanted
+                let mut out = None;
+                for at in [0.0, time] {
+                    let input = egui::RawInput { time: Some(at), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32))), ..Default::default() };
+                    let mut full = ctx.run_ui(input, |ui| {
+                        egui::CentralPanel::default().frame(Frame::NONE.fill(bg)).show(ui, |ui| match scene {
+                            0 => skeleton_tag_rows(ui, Id::unique("probe"), 7),
+                            1 => {
+                                skeleton_cells(ui, Id::unique("probe"), Rect::from_min_size(pos2(0.0, 0.0), vec2(220.0, 200.0)), 60.0, 8.0);
+                                skeleton_block(ui, Id::unique("probe"), Rect::from_min_size(pos2(232.0, 20.0), vec2(136.0, 160.0)), 10.0, false);
+                            }
+                            _ => skeleton_lines(ui, Id::unique("probe"), Rect::from_min_size(pos2(14.0, 14.0), vec2(350.0, 180.0)), 12),
+                        });
+                    });
+                    full.textures_delta.clear();
+                    out = Some(ctx.tessellate(full.shapes, 1.0));
+                }
+                let y0 = k as u32 * h;
+                for x in 0..w {
+                    for y in 0..h {
+                        img.put_pixel(x, y0 + y, image::Rgba(bg.to_array()));
+                    }
+                }
+                raster(&mut img, y0, h, out.unwrap());
+            }
+            img.save(std::path::Path::new(&dir).join(format!("skeleton-{scene}-{mode:?}.png"))).unwrap();
+        }
+    }
 
     #[test]
     fn tags_take_their_namespace_colour() {

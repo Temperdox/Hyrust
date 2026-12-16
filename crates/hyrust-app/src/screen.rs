@@ -101,7 +101,10 @@ impl StreamCard {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 for p in &mode.profiles {
                     let mut used = mode.active.contains(&p.id);
-                    let ticked = kit::checkbox(ui, &mut used, "");
+                    // in the middle of the name's button beside it, not at the row's top
+                    let ticked = ui
+                        .allocate_ui_with_layout(vec2(18.0, kit::tokens::CONTROL_H), Layout::top_down(Align::Center).with_main_align(Align::Center), |ui| kit::checkbox(ui, &mut used, ""))
+                        .inner;
                     kit::tooltip(ui, &ticked, "use this profile");
                     if ticked.changed() {
                         if used {

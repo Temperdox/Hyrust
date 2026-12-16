@@ -828,24 +828,20 @@ pub fn rich(ctx: &Context, text: &str, size: f32, weight: f32, colour: Color32, 
 /// `.bell`: a round button with the bell and the unread count; a press
 /// opens the panel under it (and marks everything read).
 pub fn bell(ui: &mut Ui, unread: usize, open: bool, height: f32) -> egui::Response {
-    use crate::kit::chrome::{BoxFill, NotchCount, notch_shadow_clips, notched_box};
+    use crate::kit::chrome::{BoxFill, NotchCount, notched_box};
     let t = kit::tokens(ui.ctx());
-    // a card like the files and inbox counts beside it: their height, their
-    // corners and shadow. With unread notices the count is a circle in its
-    // top-right corner and the box's edge bends around it (the web app's
-    // notched bell, the same measures)
+    // Match the file and inbox cards. The top-right corner curves around
+    // the unread count using the same measurements as the web bell.
     let count = (unread > 0).then(|| NotchCount::new(ui.ctx(), &if unread > 99 { "99+".to_string() } else { unread.to_string() }));
     let (rect, response) = ui.allocate_exact_size(vec2((height + 8.0).max(60.0), height), Sense::click());
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || open, 0.12);
     let fill = tokens::mix(t.card_hover, hover, t.card);
     let line = Stroke::new(1.0, if open { t.line_strong } else { t.line });
     let painter = ui.painter();
-    // the box's own shadow, kept out of the notch's cut
-    let clips = count.as_ref().map_or([Rect::EVERYTHING, Rect::NOTHING], |c| notch_shadow_clips(rect, c));
-    for clip in clips {
-        let p = painter.with_clip_rect(clip);
-        paint::shadow(&p, rect, 12.0, t.shadow[1]);
-        paint::shadow(&p, rect, 12.0, t.shadow[0]);
+    // A rectangular shadow would show in the gap around the badge.
+    if count.is_none() {
+        paint::shadow(painter, rect, 12.0, t.shadow[1]);
+        paint::shadow(painter, rect, 12.0, t.shadow[0]);
     }
     notched_box(painter, rect, 12.0, BoxFill::Solid(fill), line, count.as_ref());
     icon::paint(painter, &icon::BELL, rect.center(), t.text);
@@ -927,5 +923,32 @@ mod tests {
             }
         }
         assert!(super::timer_strip(inner, r, 3.0, 0.5).is_empty(), "nothing left: nothing drawn");
+    }
+
+    /// The bell at 1, 10, 45 and 99+ unread, side by side, to
+    /// `HYRUST_BELL_FRAMES/bell.png`, for looking at its glow.
+    #[test]
+    #[ignore]
+    fn bell_glow_frames() {
+        let Some(dir) = std::env::var_os("HYRUST_BELL_FRAMES") else { return };
+        let (w, h) = (110u32, 90u32);
+        let counts = [1usize, 10, 45, 150];
+        let mut img = image::RgbaImage::new(w * counts.len() as u32, h);
+        for (k, unread) in counts.into_iter().enumerate() {
+            let ctx = egui::Context::default();
+            kit::Tokens::new(kit::Mode::Dark, kit::Accent::Rose).apply(&ctx);
+            let bg = kit::tokens(&ctx).canvas;
+            let mut part = image::RgbaImage::from_pixel(w, h, image::Rgba(bg.to_array()));
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(w as f32, h as f32))), ..Default::default() };
+            let mut full = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE.fill(bg).inner_margin(24.0)).show(ui, |ui| {
+                    bell(ui, unread, false, 44.0);
+                });
+            });
+            full.textures_delta.clear();
+            kit::page::raster(&mut part, 0, h, ctx.tessellate(full.shapes, 1.0));
+            image::imageops::replace(&mut img, &part, (k as u32 * w) as i64, 0);
+        }
+        img.save(std::path::Path::new(&dir).join("bell.png")).unwrap();
     }
 }

@@ -274,7 +274,7 @@ pub async fn authenticate(
     let path = req.uri().path().to_string();
     // `/ports` as the management API's layer sees it (inside `/api/v1`),
     // the full path as the booru's does
-    let open = path.ends_with("/version") || path == "/ports" || path.ends_with("/api/v1/ports") || crate::accounts::is_open(&path);
+    let open = path.ends_with("/version") || path == "/ports" || path.ends_with("/api/v1/ports") || path == "/server/prove" || path.ends_with("/api/v1/server/prove") || crate::accounts::is_open(&path);
     // Guests may browse the booru, never the rest of the API.
     let booru = path.contains("/hybooru/");
     let peer = req.extensions().get::<axum::extract::ConnectInfo<crate::tls::PeerAddr>>().map(|c| c.0.0);

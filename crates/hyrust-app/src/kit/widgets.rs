@@ -125,8 +125,18 @@ impl Widget for Button<'_> {
             painter.add(paint::ring_shape(rect, radius, 3.0, t.accent_ring));
         }
         let ink = match self.kind {
+            // raised off the card, so it reads as a button and not a label
+            // (the owner, 2026-12-15: filled with the card's own colour, only
+            // a faint line told them from the text beside them): the hover
+            // colour at rest, a brighter edge, a small shadow under it; a
+            // hover lifts it further
             Kind::Plain => {
-                painter.rect(rect, corner(radius), dim(lerp(t.card, t.card_hover, h)), Stroke::new(1.0, dim(t.line_strong)), StrokeKind::Inside);
+                if self.enabled {
+                    paint::shadow(painter, rect, radius, t.shadow[0]);
+                }
+                let fill = lerp(t.card_hover, mix(t.text, 0.10, t.card_hover), h);
+                let edge = mix(t.text, 0.18 + 0.12 * h, t.line_strong);
+                painter.rect(rect, corner(radius), dim(fill), Stroke::new(1.0, dim(edge)), StrokeKind::Inside);
                 t.text
             }
             Kind::Link => lerp(t.muted, t.text, h),

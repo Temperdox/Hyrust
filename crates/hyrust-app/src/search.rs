@@ -290,8 +290,6 @@ pub struct SearchPage {
     anchor: Option<u32>,
     /// What the preview box shows.
     preview: Option<Preview>,
-    /// "new page" was pressed: the shell opens this search beside this page.
-    open_new: bool,
     /// A file to open in the viewer once the search has answered: the one
     /// that was open when the app last closed.
     reopen: Option<u32>,
@@ -358,7 +356,6 @@ impl SearchPage {
             reopen: None,
             copied: Vec::new(),
             preview: None,
-            open_new: false,
             picked_tags: None,
             picked_asked: Vec::new(),
             tag_sort: 0,
@@ -412,13 +409,6 @@ impl SearchPage {
 
     pub fn loading(&self) -> bool {
         self.loading
-    }
-
-    /// True once after files were archived, sent to the inbox or trashed
-    /// from here: whoever shows the library's counts asks for them again.
-    /// "new page" was pressed in the search box since this was last asked.
-    pub fn take_new_page(&mut self) -> bool {
-        std::mem::take(&mut self.open_new)
     }
 
     /// A tag to open in a page of its own (a double click in the tag list,
@@ -1349,14 +1339,12 @@ impl SearchPage {
                     // .section-head-actions
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        let fold = ui.add(Button::new("").small().width(30.0).icon(&kit::icon::CHEVRON));
+                        // up: it folds the controls up, as the folded box's down arrow opens them
+                        let fold = ui.add(Button::new("").small().width(30.0).icon(&kit::icon::CHEVRON_UP));
                         kit::tooltip(ui, &fold, "hide the search and sort controls: more room for the tag list");
                         if fold.clicked() {
                             FOLDED.store(true, std::sync::atomic::Ordering::Relaxed);
                         }
-                        let new = ui.add(Button::new("new page").small());
-                        kit::tooltip(ui, &new, "open this search in a new page");
-                        self.open_new |= new.clicked();
                     });
                 });
             });

@@ -71,7 +71,8 @@ pub struct Me {
 
 #[derive(Clone)]
 pub struct Client {
-    base: String,
+    /// Shared by the client's clones: [`Client::switch_to`] moves them all.
+    base: std::sync::Arc<std::sync::RwLock<String>>,
     key: Option<String>,
     http: Http,
     /// Sent as `Hyrust-Client`, so the daemon knows an agent from a person.
@@ -152,7 +153,7 @@ impl Client {
         }
         let http = builder.build()?;
         Ok(Self {
-            base: format!("{trimmed}/api/v1"),
+            base: std::sync::Arc::new(std::sync::RwLock::new(format!("{trimmed}/api/v1"))),
             key: key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
             http,
             agent: None,
@@ -189,12 +190,32 @@ impl Client {
         Ok(Box::new(res))
     }
 
-    pub fn server(&self) -> &str {
-        self.base.trim_end_matches("/api/v1")
+    pub fn server(&self) -> String {
+        self.base().trim_end_matches("/api/v1").to_string()
+    }
+
+    fn base(&self) -> String {
+        self.base.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn set_base(&self, base: String) {
+        *self.base.write().unwrap_or_else(|p| p.into_inner()) = base;
+    }
+
+    /// Send this client's requests, and every clone's, to `server` from
+    /// now on: the same server at another address (its home network one,
+    /// the usual one having stopped answering, and back).
+    pub fn switch_to(&self, server: &str) -> Result<()> {
+        let trimmed = server.trim().trim_end_matches('/');
+        if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+            return Err(ClientError::Url(server.to_string()));
+        }
+        self.set_base(format!("{trimmed}/api/v1"));
+        Ok(())
     }
 
     fn url(&self, path: &str) -> String {
-        format!("{}{}", self.base, path)
+        format!("{}{}", self.base(), path)
     }
 
     /// The same client, its requests given up after `d`: for a press the
@@ -715,6 +736,32 @@ impl Client {
     /// booru: all answer at `/api/v1/ports`.
     pub fn ports(&self) -> Result<hyrust_api_types::Ports> {
         self.get_json("/ports", &[])
+    }
+
+    /// Whether the management API at `server` holds the proof key given
+    /// as `key_hex` (from [`Client::local_addresses`]): asked with a fresh
+    /// nonce and no key or token, so nothing secret goes to an address
+    /// before it has shown it is the same server.
+    pub fn proves(server: &str, key_hex: &str, within: Duration) -> bool {
+        let key: Option<Vec<u8>> = (0..key_hex.len()).step_by(2).map(|i| key_hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
+        let Some(key) = key.filter(|k| k.len() == 32) else { return false };
+        let mut raw = [0u8; 16];
+        if getrandom::fill(&mut raw).is_err() {
+            return false;
+        }
+        let nonce = hyrust_api_types::to_hex(&raw);
+        let Ok(asker) = Client::new(server, None) else { return false };
+        let said: Result<hyrust_api_types::ServerProof> = asker.within(within).get_json("/server/prove", &[("nonce", nonce.clone())]);
+        let Ok(said) = said else { return false };
+        let want = hyrust_api_types::to_hex(&hyrust_api_types::hmac_sha256(&key, format!("{}{nonce}", hyrust_api_types::PROOF_CONTEXT).as_bytes()));
+        // compared whole, not stopping at the first difference
+        said.proof.len() == want.len() && said.proof.bytes().zip(want.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+    }
+
+    /// Where the management API is on the server's own network, and what
+    /// this run of the server calls itself (the owner only).
+    pub fn local_addresses(&self) -> Result<hyrust_api_types::LocalAddresses> {
+        self.get_json("/server/local", &[])
     }
 
     pub fn verify(&self) -> Result<VerifyResponse> {
@@ -1657,6 +1704,28 @@ mod pinned {
             assert!(super::parse("abcd").is_err());
             assert!(super::parse(&"zz".repeat(32)).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::Client;
+    use super::booru::Booru;
+
+    #[test]
+    fn switching_one_copy_moves_them_all() {
+        let a = Client::new("https://nas.example.ts.net", Some("k")).unwrap();
+        let (b, c) = (a.clone(), a.within(std::time::Duration::from_secs(3)));
+        b.switch_to("http://10.0.0.5:8787/").unwrap();
+        assert_eq!((a.server(), c.server()), ("http://10.0.0.5:8787".to_string(), "http://10.0.0.5:8787".to_string()));
+        assert!(a.switch_to("10.0.0.5").is_err());
+        assert_eq!(a.server(), "http://10.0.0.5:8787");
+        // a client made apart is not moved
+        let d = Client::new("https://nas.example.ts.net", Some("k")).unwrap();
+        assert_eq!(d.server(), "https://nas.example.ts.net");
+        let booru = Booru::new("https://booru.example.ts.net", None).unwrap();
+        booru.within(std::time::Duration::from_secs(3)).switch_to("http://10.0.0.5:8872").unwrap();
+        assert_eq!(booru.server(), "http://10.0.0.5:8872");
     }
 }
 

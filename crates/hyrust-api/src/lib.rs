@@ -251,6 +251,8 @@ pub fn router(state: SharedState) -> Router {
     let api = Router::new()
         .route("/version", get(handlers::version))
         .route("/ports", get(discovery::on_api))
+        .route("/server/local", get(discovery::local))
+        .route("/server/prove", get(discovery::prove))
         .route("/verify", get(handlers::verify))
         .route("/services", get(handlers::services))
         .route("/stats", get(handlers::stats))

@@ -11,6 +11,9 @@ hyrust-api-types = { workspace = true }
 # crate, not only in ones where another crate happens to turn TLS on.
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 sha2 = { workspace = true }
+# the nonce a home network address proves itself over (already vetted:
+# hyrust-api uses the same version)
+getrandom = { version = "0.4", features = ["sys_rng"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

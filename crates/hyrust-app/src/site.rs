@@ -13,7 +13,7 @@ use eframe::egui::{self, Align, Color32, Context, Id, Layout, Pos2, Rect, Sense,
 use hyrust_api_types::{CollectionBody, NewReport, NewSubRequest, ProfilePatch, SubRequestInfo, SubRequestStatus};
 use hyrust_client::booru::{Account, Booru, BooruEvent, Collection, Place, Post, PostDetail, Posts, UserPage};
 
-use crate::kit::text::{self, BODY, BOLD, REGULAR, SEMIBOLD, SMALL};
+use crate::kit::text::{self, BOLD, REGULAR, SEMIBOLD, SMALL};
 use crate::kit::tokens::{RADIUS, Tokens};
 use crate::kit::{self, Button, Field, MenuItem, MenuSection, paint};
 use crate::search::{GAP, commas, size_words};
@@ -132,6 +132,8 @@ enum Msg {
     Account(Result<Account, String>),
     Collections(Vec<Collection>),
     Detail(u32, Option<PostDetail>),
+    /// A post beside the open one, fetched ahead for [`DetailCache`].
+    DetailAhead(u32, Option<PostDetail>),
     /// A post's tags, for the dialog that picks from them.
     PostTags(u32, Option<Vec<String>>),
     /// A post's tags for its hover text or list row.
@@ -220,6 +222,34 @@ impl Aim {
 }
 
 /// The picture shown large: in the viewer and on a post's page.
+/// How long a fetched post's details are used without asking again.
+const DETAIL_FRESH: Duration = Duration::from_secs(120);
+/// How many posts' details are kept.
+const DETAIL_KEPT: usize = 32;
+
+/// Posts' details fetched lately, by post, and the ones being fetched.
+#[derive(Default)]
+struct DetailCache {
+    kept: HashMap<u32, (Instant, PostDetail)>,
+    asked: HashSet<u32>,
+}
+
+impl DetailCache {
+    fn fresh(&self, id: u32) -> Option<PostDetail> {
+        self.kept.get(&id).filter(|(at, _)| at.elapsed() < DETAIL_FRESH).map(|(_, d)| d.clone())
+    }
+
+    fn keep(&mut self, id: u32, detail: PostDetail) {
+        self.asked.remove(&id);
+        self.kept.insert(id, (Instant::now(), detail));
+        // the oldest go first
+        while self.kept.len() > DETAIL_KEPT {
+            let Some(oldest) = self.kept.iter().min_by_key(|(_, (at, _))| *at).map(|(id, _)| *id) else { break };
+            self.kept.remove(&oldest);
+        }
+    }
+}
+
 struct Big {
     sha: String,
     texture: Option<egui::TextureHandle>,
@@ -426,6 +456,13 @@ pub struct Site {
     account: Option<Account>,
     collections: Vec<Collection>,
     detail: Option<(u32, Option<PostDetail>)>,
+    /// The tag panel's last full list and its title: kept on screen while
+    /// the next one loads, then swapped in one frame, so the panel never
+    /// stands empty between posts (the owner, 2026-12-15).
+    tags_shown: (String, Vec<(String, u64)>),
+    /// Posts' details (their tags) fetched lately, the open post's
+    /// neighbours ahead of time, so stepping shows them at once.
+    details: DetailCache,
     person: Option<(Result<UserPage, String>, Vec<SubRequestInfo>)>,
     avatars: HashMap<u32, Option<egui::TextureHandle>>,
     /// The viewer: which of the listing's posts is open.
@@ -595,6 +632,8 @@ impl Site {
             account: None,
             collections: Vec::new(),
             detail: None,
+            tags_shown: (String::new(), Vec::new()),
+            details: DetailCache::default(),
             person: None,
             avatars: HashMap::new(),
             viewing: None,
@@ -1084,6 +1123,10 @@ impl Site {
                 }
                 Msg::Copied(None) => self.say("could not copy the picture", true),
                 Msg::Detail(id, detail) => {
+                    self.details.asked.remove(&id);
+                    if let Some(d) = &detail {
+                        self.details.keep(id, d.clone());
+                    }
                     if self.detail.as_ref().is_some_and(|d| d.0 == id) {
                         match detail {
                             Some(d) => self.detail = Some((id, Some(d))),
@@ -1091,6 +1134,23 @@ impl Site {
                         }
                     }
                 }
+                Msg::DetailAhead(id, detail) => match detail {
+                    Some(d) => {
+                        // stepped onto it while it came: shown now
+                        if self.detail.as_ref().is_some_and(|(open, got)| *open == id && got.is_none()) {
+                            self.detail = Some((id, Some(d.clone())));
+                        }
+                        self.details.keep(id, d);
+                    }
+                    None => {
+                        self.details.asked.remove(&id);
+                        // stepped onto it and it did not come: asked as the open post
+                        if self.detail.as_ref().is_some_and(|(open, got)| *open == id && got.is_none()) {
+                            self.details.asked.insert(id);
+                            self.run(ctx, move |b| Msg::Detail(id, b.post(id).ok().flatten()));
+                        }
+                    }
+                },
                 Msg::PostTags(id, tags) => match (&mut self.dialog, tags) {
                     (Some(Dialog::Report { post, tags: slot, .. }), Some(got)) if *post == id => *slot = Some(got.into_iter().map(|t| (t, false)).collect()),
                     (Some(Dialog::Blacklist { post, tags: slot, .. }), Some(got)) if *post == id => *slot = Some(got),
@@ -1148,6 +1208,9 @@ impl Site {
                         (p.up, p.down) = (up, down);
                     }
                     if let Some((_, Some(d))) = self.detail.as_mut().filter(|d| d.0 == post) {
+                        (d.post.up, d.post.down) = (up, down);
+                    }
+                    if let Some((_, d)) = self.details.kept.get_mut(&post) {
                         (d.post.up, d.post.down) = (up, down);
                     }
                     self.read_account(ctx);
@@ -1218,11 +1281,26 @@ impl Site {
                     self.reveal = Some(at);
                     self.viewed.push(post.id);
                     self.want_big(&post, ctx);
-                    // its own tags, for the list beside it
+                    // its own tags, for the list beside it: kept ones at once
                     if self.detail.as_ref().is_none_or(|d| d.0 != post.id) {
                         let id = post.id;
-                        self.detail = Some((id, None));
-                        self.run(ctx, move |b| Msg::Detail(id, b.post(id).ok().flatten()));
+                        match self.details.fresh(id) {
+                            Some(d) => self.detail = Some((id, Some(d))),
+                            None => {
+                                self.detail = Some((id, None));
+                                // fetched ahead and on its way: that answer is taken
+                                if self.details.asked.insert(id) {
+                                    self.run(ctx, move |b| Msg::Detail(id, b.post(id).ok().flatten()));
+                                }
+                            }
+                        }
+                    }
+                    // the posts either side, ahead of stepping to them
+                    for near in [at.checked_sub(1), Some(at + 1)].into_iter().flatten() {
+                        let Some(id) = self.listing.posts.get(near).map(|p| p.id) else { continue };
+                        if self.details.fresh(id).is_none() && self.details.asked.insert(id) {
+                            self.run(ctx, move |b| Msg::DetailAhead(id, b.post(id).ok().flatten()));
+                        }
                     }
                 }
             }
@@ -1791,23 +1869,31 @@ impl Site {
             let follows: Vec<String> = self.account.as_ref().map(|a| a.profile.follows.clone()).unwrap_or_default();
             // a post open (one click on it): only the tags it has, by kind
             let open = self.viewing.and_then(|at| self.listing.posts.get(at)).map(|p| p.id);
-            let own: Option<Vec<(String, u64)>> = open.map(|id| match &self.detail {
+            // None: that post's tags have not come yet
+            let own: Option<Option<Vec<(String, u64)>>> = open.map(|id| match &self.detail {
                 Some((d, Some(detail))) if *d == id => {
                     let mut tags: Vec<(String, u64)> = detail.tags.iter().map(|(t, c)| (t.clone(), *c)).collect();
                     tags.sort_by(|a, b| kind_rank(&a.0).cmp(&kind_rank(&b.0)).then_with(|| a.0.cmp(&b.0)));
-                    tags
+                    Some(tags)
                 }
-                _ => Vec::new(),
+                _ => None,
             });
-            let title = open.map_or_else(|| "tags".to_string(), |id| format!("tags of post #{id}"));
-            let loading = own.as_ref().is_some_and(Vec::is_empty);
-            let tags = own.unwrap_or_else(|| self.listing.tags.clone());
+            let fresh = match own {
+                Some(Some(tags)) => Some((open.map_or_else(String::new, |id| format!("tags of post #{id}")), tags)),
+                Some(None) => None,
+                // the listing's, unless they are being fetched anew and none are here
+                None if self.listing.loading && self.listing.tags.is_empty() => None,
+                None => Some(("tags".to_string(), self.listing.tags.clone())),
+            };
+            // what came replaces what was shown; until then, what was shown stays
+            if let Some(fresh) = fresh {
+                self.tags_shown = fresh;
+            }
+            let (title, tags) = self.tags_shown.clone();
+            let title = if title.is_empty() { "tags".to_string() } else { title };
             kit::section(ui, &title, |_| {}, |ui| {
                 kit::listbox(ui, "site-tags", room, |ui| {
                     ui.set_min_height(room);
-                    if loading {
-                        kit::say(ui, "loading\u{2026}", 12.5, REGULAR, kit::tokens(ui.ctx()).muted);
-                    }
                     for (tag, count) in &tags {
                         let shown = tag.replace('_', " ");
                         let followed = follows.iter().any(|f| f == tag || *f == shown);
@@ -1842,6 +1928,19 @@ impl Site {
         ui.scope_builder(UiBuilder::new().max_rect(inside), |ui| {
             ui.set_clip_rect(inside.intersect(ui.clip_rect()));
             let ui = &mut ui.new_child(UiBuilder::new().ui_stack_info(egui::UiStackInfo::new(egui::UiKind::Frame).with_frame(egui::Frame::NONE.fill(t.card))));
+            if self.listing.posts.is_empty() && self.listing.loading && self.listing.error.is_none() {
+                // the grid's shape while the first posts come
+                let id = Id::unique("site-grid-loading");
+                if self.layout.list {
+                    for i in 0..((inside.height() / (84.0 + GAP)).ceil() as usize) {
+                        let top = inside.top() + 12.0 + i as f32 * (84.0 + GAP);
+                        kit::skeleton_block(ui, id, Rect::from_min_size(pos2(inside.left() + GAP, top), vec2(inside.width() - 2.0 * GAP, 84.0)), 10.0, false);
+                    }
+                } else {
+                    kit::skeleton_cells(ui, id, inside.with_min_y(inside.top() + 12.0 - GAP), [150.0, 200.0, 270.0][self.layout.size.min(2)], GAP);
+                }
+                return;
+            }
             if self.listing.posts.is_empty() {
                 kit::empty(ui, match (&self.listing.error, self.listing.loading, self.page) {
                     (Some(e), _, _) => e.as_str(),
@@ -2105,10 +2204,7 @@ impl Site {
                     }
                 }
                 (Some(texture), None) => fit(&painter, texture, screen),
-                (None, _) => {
-                    let g = text::line(ctx, "loading\u{2026}", BODY, REGULAR, Color32::from_white_alpha(160), text::NORMAL);
-                    painter.galley(screen.center() - g.size() / 2.0, g, Color32::WHITE);
-                }
+                (None, _) => kit::skeleton_block(ui, Id::unique("site-full-loading"), picture_box(&post, screen.shrink(24.0)), 12.0, true),
             }
             // a double click: into the zoom (2.4 times, as the web's), or out
             if stage.double_clicked() {
@@ -2303,10 +2399,7 @@ impl Site {
         painter.rect_filled(stage, 12.0, t.card_soft);
         match self.picture(&post, &ctx) {
             Some(texture) => fit(&painter, &texture, stage.shrink(8.0)),
-            None => {
-                let g = text::line(&ctx, "loading\u{2026}", BODY, REGULAR, t.muted, text::NORMAL);
-                painter.galley(stage.center() - g.size() / 2.0, g, t.muted);
-            }
+            None => kit::skeleton_block(ui, Id::unique("site-stage-loading"), picture_box(&post, stage.shrink(8.0)), 10.0, false),
         }
         self.controls(ui, stage, &post);
         // `#viewer.full`: the picture alone over the whole window
@@ -2379,7 +2472,14 @@ impl Site {
         let Some((id, detail)) = &self.detail else { return };
         let id = *id;
         let Some(detail) = detail.clone() else {
-            ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| kit::empty(ui, "loading\u{2026}"));
+            // the page's shape: its side of buttons, tags and details, and the picture
+            let side_w = if inner.width() >= 900.0 { 420.0 } else { (inner.width() * 0.4).max(240.0) };
+            let side = Rect::from_min_max(inner.min, pos2(inner.left() + side_w, inner.bottom()));
+            let content = Rect::from_min_max(pos2(side.right() + 16.0, inner.top()), inner.max);
+            let pills = Id::unique("site-post-page-loading");
+            kit::skeleton_lines(ui, pills, Rect::from_min_max(side.min + vec2(14.0, 18.0), side.max - vec2(14.0, 14.0)), 40);
+            let picture = self.listing.posts.iter().find(|p| p.id == id).map_or(content.shrink(40.0), |p| picture_box(p, content.shrink(12.0)));
+            kit::skeleton_block(ui, pills, picture, 10.0, false);
             return;
         };
         let post = detail.post.clone();
@@ -2485,10 +2585,7 @@ impl Site {
         let painter = ui.painter().with_clip_rect(stage);
         match self.picture(&post, &ctx) {
             Some(texture) => fit(&painter, &texture, stage),
-            None => {
-                let g = text::line(&ctx, "loading\u{2026}", BODY, REGULAR, t.muted, text::NORMAL);
-                painter.galley(stage.center() - g.size() / 2.0, g, t.muted);
-            }
+            None => kit::skeleton_block(ui, Id::unique("site-post-stage-loading"), picture_box(&post, stage), 10.0, false),
         }
         self.controls(ui, stage, &post);
     }
@@ -2566,7 +2663,8 @@ impl Site {
     fn person_page(&mut self, ui: &mut Ui, t: &Tokens, acts: &mut Vec<Do>) {
         let signed = self.signed();
         let Some((person, requests)) = &self.person else {
-            kit::empty(ui, "loading\u{2026}");
+            let area = ui.available_rect_before_wrap().shrink2(vec2(18.0, 18.0));
+            kit::skeleton_lines(ui, Id::unique("site-person-loading"), Rect::from_min_size(area.min, vec2(area.width().min(560.0), area.height())), 12);
             return;
         };
         let person = match person {
@@ -3498,6 +3596,18 @@ fn fit(painter: &egui::Painter, texture: &egui::TextureHandle, rect: Rect) {
     }
 }
 
+/// Where a post's picture will be in `rect`, by its size when the post
+/// says it, for its stand-in while it loads.
+fn picture_box(post: &hyrust_client::booru::Post, rect: Rect) -> Rect {
+    match (post.width, post.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => {
+            let size = vec2(w as f32, h as f32);
+            Rect::from_center_size(rect.center(), size * (rect.width() / size.x).min(rect.height() / size.y))
+        }
+        _ => Rect::from_center_size(rect.center(), rect.size() * 0.8),
+    }
+}
+
 /// A picture covering `rect`, its corners rounded.
 fn cover(painter: &egui::Painter, texture: &egui::TextureHandle, rect: Rect, radius: f32) {
     let size = texture.resolution_vec2();
@@ -3646,6 +3756,29 @@ pub fn sync_state(site: &Site) -> (&'static str, kit::page::State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A post's details as the booru sends them, with only its id and one tag.
+    fn detail_of(id: u32) -> PostDetail {
+        serde_json::from_value(serde_json::json!({ "id": id, "sha256": "ab", "mime": "image/png", "size": 1, "extension": ".png", "tags": { "tree": 3 } })).expect("a detail")
+    }
+
+    #[test]
+    fn kept_details_are_used_and_the_oldest_go() {
+        let mut cache = DetailCache::default();
+        cache.asked.insert(1);
+        cache.keep(1, detail_of(1));
+        // kept, and no longer counted as being fetched
+        assert!(cache.fresh(1).is_some());
+        assert!(!cache.asked.contains(&1));
+        assert!(cache.fresh(2).is_none());
+        for id in 2..=(DETAIL_KEPT as u32 + 5) {
+            cache.keep(id, detail_of(id));
+        }
+        assert_eq!(cache.kept.len(), DETAIL_KEPT);
+        // the first ones kept were the ones let go
+        assert!(cache.fresh(1).is_none());
+        assert!(cache.fresh(DETAIL_KEPT as u32 + 5).is_some());
+    }
 
     #[test]
     fn the_cropper_takes_the_square_under_the_circle() {

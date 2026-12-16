@@ -40,6 +40,18 @@ pub struct Connection {
     /// where there is a `vault`; written to the file where there is none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub credential: String,
+    /// The same server's management API and booru on its own network, for
+    /// the owner reaching it from further away (Tailscale, a domain): tried
+    /// when the usual address does not answer. Found by asking the server
+    /// (`/server/local`) and checked to be the same one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub local: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub local_booru: String,
+    /// The key the server proves itself with (hex): `local` is asked to
+    /// prove it holds it before the credential is sent there.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub proof_key: String,
 }
 
 impl Connection {
@@ -135,6 +147,7 @@ impl Host {
             hyrust: format!("{}://127.0.0.1:{}", self.scheme(), self.api_port),
             booru: format!("{}://127.0.0.1:{}", self.scheme(), self.booru_port),
             credential: credential.to_string(),
+            ..Connection::default()
         }
     }
 }
@@ -287,7 +300,7 @@ impl Config {
             }
             if let Some(server) = old.server.filter(|s| !s.trim().is_empty()) {
                 let booru = old.booru_server.unwrap_or_default();
-                self.bring(Connection { name: host_of(&server).to_string(), hyrust: server.clone(), booru, credential: String::new() });
+                self.bring(Connection { name: host_of(&server).to_string(), hyrust: server.clone(), booru, ..Connection::default() });
                 if self.last_hyrust.is_empty() {
                     self.last_hyrust = server;
                 }
@@ -316,7 +329,7 @@ impl Config {
                 let name = if c.name.trim().is_empty() { host_of(if c.hyrust.is_empty() { &c.booru } else { &c.hyrust }).to_string() } else { c.name.clone() };
                 // Connect put the booru beside the management address when none was given
                 let booru = if c.booru.is_empty() && !c.hyrust.is_empty() { beside(&c.hyrust, BOORU_PORT) } else { c.booru.clone() };
-                self.bring(Connection { name, hyrust: c.hyrust.clone(), booru, credential: String::new() });
+                self.bring(Connection { name, hyrust: c.hyrust.clone(), booru, ..Connection::default() });
             }
             if let Some(c) = old.active.and_then(|i| old.connections.get(i)) {
                 if self.last_hyrust.is_empty() && !c.hyrust.is_empty() {
@@ -454,6 +467,11 @@ impl Config {
                     // coming back without one (a guest on the booru) does
                     // not lose the key or session kept for the server
                     credential: if c.credential.is_empty() { old.credential.clone() } else { c.credential },
+                    // away from home the local address cannot be checked:
+                    // the one found before is kept
+                    local: if c.local.is_empty() { old.local.clone() } else { c.local },
+                    local_booru: if c.local_booru.is_empty() { old.local_booru.clone() } else { c.local_booru },
+                    proof_key: if c.proof_key.is_empty() { old.proof_key.clone() } else { c.proof_key },
                 };
                 self.connections[i] = merged;
                 i
@@ -607,6 +625,11 @@ mod tests {
         let j = c.keep(Connection { name: "friend".into(), hyrust: "http://f:8787".into(), booru: "http://f:8872".into(), ..Connection::default() });
         assert_eq!((i, j, c.connections.len()), (1, 1, 2));
         assert_eq!(c.connections[1].hyrust, "http://f:8787");
+        // the home network address found at home stays when connecting from
+        // away, where it cannot be checked
+        c.keep(Connection { name: "nas".into(), hyrust: "http://nas:8787".into(), local: "http://10.0.0.5:8787".into(), local_booru: "http://10.0.0.5:8872".into(), ..Connection::default() });
+        c.keep(Connection { name: "nas".into(), hyrust: "http://nas:8787".into(), ..Connection::default() });
+        assert_eq!((c.connections[0].local.as_str(), c.connections[0].local_booru.as_str()), ("http://10.0.0.5:8787", "http://10.0.0.5:8872"));
     }
 
     #[cfg(windows)]
@@ -713,7 +736,7 @@ mod tests {
         std::fs::write(data.join("desktop.toml"), "library = 'D:/elsewhere'\nhost = \"127.0.0.1\"\napi_port = 8787\nbooru_port = 8872\nhydrus_port = 45869\nserver = \"http://nas:8787\"\n").unwrap();
         let mut c = Config { host: Host::defaults(&data), ..Config::default() };
         c.host.https = true;
-        c.connections.push(Connection { name: "NAS".into(), hyrust: "http://NAS:8787/".into(), booru: String::new(), credential: String::new() });
+        c.connections.push(Connection { name: "NAS".into(), hyrust: "http://NAS:8787/".into(), ..Connection::default() });
         assert!(c.migrate(&data, None));
         assert_eq!(c.host.library, data.join("library"));
         assert_eq!(c.connections.len(), 1, "the same server is not saved twice");

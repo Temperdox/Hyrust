@@ -975,17 +975,13 @@ impl SubscriptionsPage {
             // quarter of the way across; lit when shown from the log
             let wash = paint::lerp(Color32::TRANSPARENT, ink, 0.22);
             let reach = (rect.width() * 0.26).max(1.0);
-            let mut mesh = egui::Mesh::default();
+            // the card's last row: its foot is the card's rounded one, and the
+            // wash keeps inside it (inside the card's 1px line)
+            let foot = if i + 1 == s.queries.len() && s.history.is_empty() { kit::tokens::RADIUS - 1.0 } else { 0.0 };
             let part = Rect::from_min_max(rect.min, pos2(rect.left() + reach, rect.bottom()));
-            mesh.colored_vertex(part.left_top(), wash);
-            mesh.colored_vertex(part.right_top(), Color32::TRANSPARENT);
-            mesh.colored_vertex(part.right_bottom(), Color32::TRANSPARENT);
-            mesh.colored_vertex(part.left_bottom(), wash);
-            mesh.add_triangle(0, 1, 2);
-            mesh.add_triangle(0, 2, 3);
-            let mut shapes = vec![Shape::mesh(mesh)];
+            let mut shapes = vec![paint::gradient_corners_shape(ui.ctx(), part, [0.0, 0.0, 0.0, foot], |p| paint::lerp(wash, Color32::TRANSPARENT, ((p.x - part.left()) / reach).clamp(0.0, 1.0)))];
             if flashed {
-                shapes.insert(0, Shape::rect_filled(rect, 0.0, t.select_soft()));
+                shapes.insert(0, paint::gradient_corners_shape(ui.ctx(), rect, [0.0, 0.0, foot, foot], |_| t.select_soft()));
                 if let Some(flash) = &mut self.flash
                     && !flash.3
                 {

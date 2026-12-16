@@ -108,21 +108,74 @@ fn an_itch_page_is_read() {
     assert_eq!(r.screenshots, ["https://img.itch.zone/s1.png"]);
 }
 
+/// Built like the site's real page (2026-12): the information rows, the
+/// author line, the download cards, the screenshots and the tabs, around
+/// a site menu whose links must not be taken for any of them.
 #[test]
 fn a_tfgames_page_is_read() {
-    let html = r#"<html><head><meta property="og:title" content="Saltwind"><meta property="og:description" content="Sail between islands."></head><body>
-<div class="viewgamecontentauthor">Author: Harbor Lights  </div>
-<div class="viewgameinfo">Version: 0.3.1  Last Updated: 12 May 2024 | Released: 01 Jan 2023</div>
-<a href="index.php?module=browse&amp;tag=sailing">Sailing</a>
-<a href="/index.php?module=downloadgame&amp;id=4321">Download (Windows)</a>
-</body></html>"#;
+    let html = r##"<html><head><meta property="og:title" content="Saltwind"><meta property="og:description" content="Short card text.">
+<meta property="og:image" content="https://tfgames.site/gameimages/12/header_9.jpg"><meta name="author" content="Harbor Lights"></head><body>
+<nav><a href="https://tfgames.site/?module=browse&amp;by=engine">Engine</a><a href="https://tfgames.site/?module=browse&amp;by=author">Author</a></nav>
+<div class="viewgamesidecontainer"><div class="viewgameinfocontainer"><div class="viewgameheader">Game Information</div>
+<div class="viewgameinfo"><div class="viewgameitemleft">Engine</div><div class="viewgameitemright">Ren'Py</div></div>
+<div class="viewgameinfo"><div class="viewgameitemleft">Release Date</div><div class="viewgameitemright">Wed Oct 27, 2021 4:32 pm</div></div>
+<div class="viewgameinfo"><div class="viewgameitemleft">Last Update</div><div class="viewgameitemright">Sat May 11, 2024 9:15 am</div></div>
+<div class="viewgameinfo"><div class="viewgameitemleft">Version</div><div class="viewgameitemright">0.3.1</div></div>
+<div class="viewgameinfo"><div class="viewgameitemleft">Likes</div><div class="viewgameitemright">12</div></div>
+<div class="viewgameinfo"><div class="viewgameitemleft">TF Themes</div><div class="viewgameitemright"><a href="https://tfgames.site/?module=search&amp;transformation=5">Sailing</a>, <a href="https://tfgames.site/?module=search&amp;transformation=8">Islands</a></div></div>
+<div class="viewgameinfo"><div class="viewgameitemleft">Multimedia</div><div class="viewgameitemright"><a href="https://tfgames.site/?module=search&amp;multimedia=2">Music</a></div></div>
+<div class="viewgameinfo"><div class="viewgameitemleft">&nbsp;</div><div class="viewgameitemright"><a id="suggest-tags-btn" href="#">Suggest tags</a></div></div>
+</div>
+<div id="downloads"><div id="downloads-list">
+<div class="download-card"><div class="download-card-header"><strong>Version 0.3</strong></div><div class="download-card-body"><div class="download-item"><div class="download-item-header">
+<div class="download-link"><i class="fa-solid fa-download download-arrow"></i><a class="download-link-track" href="https://pixeldrain.com/u/abc">pixeldrain.com</a><i class="platform-icon fa-brands fa-windows"></i></div>
+<div class="download-actions"><a class="ajax download-report" href="https://tfgames.site/modules/viewgame/reportdead.php?id=1">Report</a></div></div>
+<div class="download-note">Mirror: <a class="download-link-track" href="https://mega.nz/file/x">mega.nz</a></div></div>
+<div class="download-item"><div class="download-item-header"><div class="download-link"><a class="download-link-track" href="https://example.org/all.zip">example.org</a>
+<i class="platform-icon fa-brands fa-windows"></i><i class="platform-icon fa-brands fa-linux"></i></div></div></div></div></div>
+<div class="download-card older-version"><div class="download-card-header"><strong>Version 0.2</strong></div><div class="download-card-body">
+<div class="download-link"><a class="download-link-track" href="https://pixeldrain.com/u/old">pixeldrain.com</a></div></div></div>
+</div></div></div>
+<div class="viewgamecontentcontainer"><div class="viewgame-header-card"><h1 class="visually-hidden">Saltwind</h1>
+<div class="viewgamecontentauthor">by <a href="https://www.tfgames.site/phpbb3/memberlist.php?mode=viewprofile&amp;u=7">Harbor Lights</a> ( <a href="https://tfgames.site/index.php?module=search&amp;author=7">2 more by this author</a> )</div></div>
+<div id="screenshots"><div class="screenshots-grid">
+<div class="screenshot-item" data-full="/gameimages/12/ss_a.png"><img src="/gameimages/12/ss_a_thumb.jpg"></div>
+<div class="screenshot-item nsfw" data-full="/gameimages/12/ss_b.png"><img src="/gameimages/12/ss_b_thumb.jpg"></div></div></div>
+<div id="tabs"><ul class="tabs-nav"><li><a href="#tabs-1">Synopsis</a></li><li><a href="#tabs-4">Walkthrough</a></li><li><a href="#tabs-5">Changelog</a></li></ul>
+<div id="tabs-1"><p>Sail between islands.</p><p>Find the lighthouse.</p></div>
+<div id="tabs-4"><p>Go north.</p></div>
+<div id="tabs-5"><p>0.3.1: new harbour.</p></div></div>
+</div></body></html>"##;
     let r = read::tfgames(html);
     assert_eq!(r.title.as_deref(), Some("Saltwind"));
     assert_eq!(r.version.as_deref(), Some("0.3.1"));
-    assert_eq!(r.date_ms.map(read::day_string).as_deref(), Some("2024-05-12"));
+    assert_eq!(r.engine.as_deref(), Some("renpy"));
+    // the last update, not the release
+    assert_eq!(r.date_ms.map(read::day_string).as_deref(), Some("2024-05-11"));
     assert_eq!(r.developers, ["Harbor Lights"]);
-    assert_eq!(r.links.len(), 1);
-    assert_eq!((r.links[0].platform.as_str(), r.links[0].how.as_str()), ("windows", "browser"));
+    assert_eq!(r.tags, ["sailing", "islands", "music"]);
+    assert_eq!(r.description.as_deref(), Some("Sail between islands.\n\nFind the lighthouse."));
+    assert_eq!(r.notes.as_deref(), Some("0.3.1: new harbour."));
+    assert_eq!(r.cover.as_deref(), Some("https://tfgames.site/gameimages/12/header_9.jpg"));
+    assert_eq!(r.screenshots, ["https://tfgames.site/gameimages/12/ss_a.png", "https://tfgames.site/gameimages/12/ss_b.png"]);
+    // the current card's links only: none of the older version's, no report links
+    let links: Vec<(&str, &str)> = r.links.iter().map(|l| (l.platform.as_str(), l.url.as_str())).collect();
+    assert_eq!(links, [("windows", "https://pixeldrain.com/u/abc"), ("any", "https://mega.nz/file/x"), ("any", "https://example.org/all.zip")]);
+}
+
+/// A page saved from the site, `HYRUST_TFGAMES_PAGE`: what is read from it,
+/// by shape and count only, never its text or addresses past the host.
+#[test]
+#[ignore]
+fn tfgames_saved_page() {
+    let Some(path) = std::env::var_os("HYRUST_TFGAMES_PAGE") else { return };
+    let r = read::tfgames(&std::fs::read_to_string(path).unwrap());
+    let host = |u: &str| u.split('/').nth(2).unwrap_or("").to_string();
+    println!("title found: {}, developer found: {}, engine: {:?}, version: {:?}", r.title.is_some(), !r.developers.is_empty(), r.engine, r.version);
+    println!("date: {:?}", r.date_ms.map(read::day_string));
+    println!("tags: {}, description chars: {}, notes chars: {}", r.tags.len(), r.description.as_deref().map_or(0, str::len), r.notes.as_deref().map_or(0, str::len));
+    println!("cover: {:?}, screenshots: {} on {:?}", r.cover.as_deref().map(host), r.screenshots.len(), r.screenshots.iter().map(|s| host(s)).collect::<std::collections::BTreeSet<_>>());
+    println!("links: {:?}", r.links.iter().map(|l| (l.platform.clone(), host(&l.url), l.how.clone())).collect::<Vec<_>>());
 }
 
 // ---------------------------------------------------------------- the queue

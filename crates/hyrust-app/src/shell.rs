@@ -50,6 +50,9 @@ enum Msg {
     /// The Hyrust view's account picture, for the server it was asked of.
     Picture(String, Option<egui::ColorImage>),
     Booru(Result<Box<BooruIn>, String>),
+    /// A connected server's other address tried (`switch`): the view, the
+    /// address if it answered, and the one it was tried instead of.
+    Switch(View, Option<String>, String),
     Hosted(Result<Daemon, String>),
     /// The library's counts, asked for again after files were changed.
     Stats(Option<LibraryStats>),
@@ -101,6 +104,11 @@ enum Action {
     /// Leave a view: only back to its connections (`false`), or signing
     /// out as well (`true`).
     Leave(View, bool),
+    /// Connect a saved connection, by its place, in that view (a server
+    /// that came back online).
+    Reconnect(usize, View),
+    /// Ask a server that stopped answering again now.
+    AskAgain(View, String),
     /// Sign out of a view, the warning having been answered. `revoke`:
     /// have the server revoke the access key as well.
     SignOut { view: View, revoke: bool },
@@ -209,6 +217,16 @@ struct HyrustSession {
     games_changed: bool,
     /// Since when the server has not been heard from (`LOST_AFTER`).
     down_since: Option<Instant>,
+    /// The address the client uses when it is not the connection's own:
+    /// its home network one, the usual one having not answered.
+    via: String,
+    /// When the other address was last tried (`switch`).
+    tried_other: Option<Instant>,
+    /// Its home network address is being tried now.
+    trying_home: bool,
+    /// Down past its first hour: its own asking (the pulse, the events)
+    /// stops, and `recon` asks it in its windows instead.
+    resting: bool,
     /// The downloads panel is open.
     downloads_open: bool,
     /// The subscriptions button's menu was asked for at this place; with
@@ -223,6 +241,14 @@ struct HyrustSession {
     reminded: bool,
     /// Whether the tabs are kept in the library, for the footer's pill.
     sync: Sync,
+}
+
+/// A server that came back while its view was elsewhere.
+struct BackNote {
+    text: String,
+    /// The saved connection, and its view, to connect to.
+    connect: Option<(usize, View)>,
+    at: Instant,
 }
 
 /// The footer's "pages synced" pill (`SyncState`).
@@ -432,6 +458,7 @@ struct BooruIn {
     booru: Booru,
     connection: Connection,
     me: Me,
+    via: String,
 }
 
 struct BooruSession {
@@ -448,6 +475,11 @@ struct BooruSession {
     active: usize,
     /// Since when the booru has not answered (`LOST_AFTER`).
     down_since: Option<Instant>,
+    /// As [`HyrustSession::via`].
+    via: String,
+    tried_other: Option<Instant>,
+    trying_home: bool,
+    resting: bool,
 }
 
 #[derive(Clone)]
@@ -548,6 +580,12 @@ pub struct Shell {
     nexus: Option<(String, crate::nexus::NexusPage)>,
     /// Whether the saved connections answer, for the connection pages.
     reach: crate::reach::Reach,
+    /// Servers that stopped answering, asked until they come back.
+    recon: crate::recon::Recon,
+    /// "… is back online", with the saved connection to connect to.
+    back_notes: Vec<BackNote>,
+    /// Where the open view's page was drawn last frame, for the overlay.
+    page_area: Rect,
     /// The view whose stream mode is in force (`stream::set`): each view
     /// keeps its own.
     stream_for: View,
@@ -590,6 +628,9 @@ impl Shell {
             setup: None,
             nexus: None,
             reach: crate::reach::Reach::default(),
+            recon: crate::recon::Recon::default(),
+            back_notes: Vec::new(),
+            page_area: Rect::NOTHING,
             stream_for: View::Hyrust,
         };
         shell.look().apply(ctx);
@@ -877,6 +918,8 @@ impl Shell {
             View::Booru if self.booru_in.is_some() => self.booru_page(ui, &mut acts),
             View::Booru => self.booru_door(ui, &mut acts),
         }
+        self.down_cover(ui.ctx(), connected, &mut acts);
+        self.back_toasts(ui.ctx(), &mut acts);
         self.ask_about_leaving(ui.ctx(), &mut acts);
         self.ask_host(ui.ctx(), &mut acts);
         for a in acts {
@@ -885,45 +928,282 @@ impl Shell {
         self.remember(ui.ctx());
     }
 
-    /// A connected server that has not been heard from for `LOST_AFTER`
-    /// is left: its view goes back to its connection page, which says so
-    /// and shows the address offline until it answers again (the owner,
-    /// 2026-12-12). Connecting again is the owner's press.
+    /// A connected server that stops answering stays open, under an
+    /// overlay saying so and why (the owner, 2026-12-15): after
+    /// [`SWITCH_AFTER`] its home network address is tried (`switch`), and
+    /// `recon` asks the usual one on its schedule. When it answers, the
+    /// overlay goes; one that comes back after its view was left is told of.
     fn lost(&mut self, ctx: &Context) {
-        let gone = |up: bool, since: &mut Option<Instant>| {
-            if up {
-                *since = None;
-                return false;
-            }
-            since.get_or_insert_with(Instant::now).elapsed() >= LOST_AFTER
-        };
+        self.switch(ctx);
+        for (view, address, name) in self.recon.take_back() {
+            self.came_back(view, &address, &name, ctx);
+        }
+        let recon = self.recon.clone();
+        let rest = |phase: Option<crate::recon::Phase>| matches!(phase, Some(crate::recon::Phase::Waiting(_)));
         if let Some(s) = self.hyrust_in.as_mut() {
-            let up = s.live.as_ref().is_none_or(Live::up) && s.pulse.as_ref().is_none_or(Pulse::up);
-            if gone(up, &mut s.down_since) {
-                let (name, address) = (s.connection.name.clone(), s.connection.hyrust.clone());
-                self.hyrust_in = None;
-                self.nexus = None;
-                self.reach.forget(&address);
-                (self.hyrust.busy, self.hyrust.fix) = (false, None);
-                self.hyrust.error = Some(lost_said(&name, &address));
-                ctx.request_repaint();
-            } else if s.down_since.is_some() {
-                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            let up = !s.resting && s.live.as_ref().is_none_or(Live::up) && s.pulse.as_ref().is_none_or(Pulse::up);
+            if up {
+                if s.down_since.take().is_some() {
+                    recon.forget(View::Hyrust, &s.connection.hyrust);
+                }
+            } else {
+                let since = *s.down_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= SWITCH_AFTER {
+                    recon.watch(View::Hyrust, &s.connection.hyrust, &s.connection.name, &s.connection.credential, ctx);
+                    if !s.resting && rest(recon.status(View::Hyrust, &s.connection.hyrust).map(|st| st.phase)) {
+                        (s.resting, s.pulse, s.live) = (true, None, None);
+                    }
+                }
+                ctx.request_repaint_after(Duration::from_secs(1));
             }
         }
         if let Some(s) = self.booru_in.as_mut() {
-            let up = s.pulse.as_ref().is_none_or(Pulse::up);
-            if gone(up, &mut s.down_since) {
-                let (name, address) = (s.connection.name.clone(), s.connection.booru.clone());
-                self.leave_booru();
-                self.reach.forget(&address);
-                self.booru.busy = false;
-                self.booru.error = Some(lost_said(&name, &address));
-                ctx.request_repaint();
-            } else if s.down_since.is_some() {
-                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            let up = !s.resting && s.pulse.as_ref().is_none_or(Pulse::up);
+            if up {
+                if s.down_since.take().is_some() {
+                    recon.forget(View::Booru, &s.connection.booru);
+                }
+            } else {
+                let since = *s.down_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= SWITCH_AFTER {
+                    recon.watch(View::Booru, &s.connection.booru, &s.connection.name, &s.connection.credential, ctx);
+                    if !s.resting && rest(recon.status(View::Booru, &s.connection.booru).map(|st| st.phase)) {
+                        (s.resting, s.pulse) = (true, None);
+                    }
+                }
+                ctx.request_repaint_after(Duration::from_secs(1));
             }
         }
+    }
+
+    /// The open view's server not answering: a card over its page, saying
+    /// why as far as this computer can tell, what is being done, and that
+    /// other connections can be used meanwhile. The page under it waits.
+    fn down_cover(&mut self, ctx: &Context, connected: bool, acts: &mut Vec<Action>) {
+        use crate::recon::{Diagnosis, Phase};
+        if !connected || self.server_open || self.page_area == Rect::NOTHING {
+            return;
+        }
+        let view = self.config.view;
+        let (name, address, down, via, home, trying_home) = match view {
+            View::Hyrust => match &self.hyrust_in {
+                Some(s) => (s.connection.name.clone(), s.connection.hyrust.clone(), s.down_since, s.via.clone(), s.connection.local.clone(), s.trying_home),
+                None => return,
+            },
+            View::Booru => match &self.booru_in {
+                Some(s) => (s.connection.name.clone(), s.connection.booru.clone(), s.down_since, s.via.clone(), s.connection.local_booru.clone(), s.trying_home),
+                None => return,
+            },
+        };
+        // a moment's silence is not shown: the pulse misses one now and then
+        let Some(since) = down.filter(|d| d.elapsed() >= COVER_AFTER) else { return };
+        let shown = if via.is_empty() { address.clone() } else { via.clone() };
+        let status = self.recon.status(view, &address);
+        let diagnosis = status.as_ref().map_or(Diagnosis::Checking, |st| st.diagnosis);
+        let head = format!("Disconnected from {name}");
+        let t = tokens(ctx);
+        let (browse, again) = kit::cover(ctx, Id::unique("down-cover"), self.page_area, 520.0, &head, |ui| {
+            kit::paragraph(ui, &format!("{} has not answered for {}.", config::host_of(&shown), crate::recon::wait_said(since.elapsed()).trim_start_matches("in ")));
+            let why = match diagnosis {
+                Diagnosis::Checking => "Finding out why…".to_string(),
+                Diagnosis::NoNetwork => "This computer is not connected to any network. Check its Wi-Fi or network cable.".to_string(),
+                Diagnosis::NoInternet => "This computer's internet is down: its network does not reach the internet.".to_string(),
+                Diagnosis::NameUnknown => format!("The internet works, but {} cannot be found from this computer. If it is a Tailscale address, check that Tailscale is running here.", config::host_of(&address)),
+                Diagnosis::HostDown => "The internet works from this computer: the server, or the network it is on, has dropped the connection.".to_string(),
+            };
+            kit::paragraph(ui, &why);
+            if trying_home {
+                kit::paragraph(ui, &format!("Trying to connect over the home network, {}…", config::host_of(&home)));
+            } else if !via.is_empty() {
+                kit::paragraph(ui, &format!("The home network address, {}, does not answer either.", config::host_of(&via)));
+            }
+            let when = match status.as_ref().map(|st| st.phase) {
+                None | Some(Phase::Active) => format!("It is asked again every {} s for its first hour.", crate::recon::ACTIVE_EVERY.as_secs()),
+                Some(Phase::Window) => "It is being asked again now, for this hour.".to_string(),
+                Some(Phase::Waiting(d)) => format!("It is asked again three times a day for an hour; next {}.", crate::recon::wait_said(d)),
+            };
+            if matches!(diagnosis, Diagnosis::HostDown | Diagnosis::NameUnknown | Diagnosis::Checking) {
+                kit::paragraph(ui, &format!("{when} You can browse other connections meanwhile: you will be told when {name} is back online."));
+            } else {
+                kit::paragraph(ui, &format!("{when} It reconnects by itself once the connection is back."));
+            }
+            kit::say(ui, &format!("Tries so far: {}", status.as_ref().map_or(0, |st| st.tries)), kit::text::SMALL, kit::text::REGULAR, t.text_soft);
+            ui.horizontal(|ui| (ui.add(Button::new("Browse other connections")).clicked(), ui.add(Button::new("Try now")).clicked())).inner
+        });
+        if browse {
+            acts.push(Action::Leave(view, false));
+        }
+        if again {
+            acts.push(Action::AskAgain(view, address));
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
+    /// "… is back online" in the corner, with Connect, for servers that
+    /// came back while their view was elsewhere. Each goes after a minute.
+    fn back_toasts(&mut self, ctx: &Context, acts: &mut Vec<Action>) {
+        self.back_notes.retain(|n| n.at.elapsed() < BACK_NOTE_FOR);
+        if self.back_notes.is_empty() {
+            return;
+        }
+        let t = tokens(ctx);
+        let screen = ctx.content_rect();
+        let mut close = None;
+        for (i, note) in self.back_notes.iter().enumerate() {
+            let at = egui::pos2(screen.right() - 20.0, screen.bottom() - 60.0 - i as f32 * 64.0);
+            egui::Area::new(Id::unique(("back-note", i))).order(egui::Order::Foreground).pivot(egui::Align2::RIGHT_BOTTOM).fixed_pos(at).show(ctx, |ui| {
+                egui::Frame::NONE.fill(t.card).stroke(egui::Stroke::new(1.0, t.accent)).corner_radius(kit::paint::corner(kit::tokens::RADIUS)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        kit::say(ui, &note.text, kit::text::BODY, kit::text::SEMIBOLD, t.text);
+                        if let Some((at, view)) = note.connect
+                            && ui.add(Button::new("Connect")).clicked()
+                        {
+                            acts.push(Action::Reconnect(at, view));
+                        }
+                        if ui.add(Button::new("Dismiss")).clicked() {
+                            close = Some(i);
+                        }
+                    });
+                });
+            });
+        }
+        if let Some(i) = close {
+            self.back_notes.remove(i);
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
+    /// A server watched by `recon` answered: an open view of it carries on
+    /// (its asking started again); otherwise the owner is told, with a
+    /// button to connect.
+    fn came_back(&mut self, view: View, address: &str, name: &str, ctx: &Context) {
+        match view {
+            View::Hyrust => {
+                if let Some(s) = self.hyrust_in.as_mut().filter(|s| s.connection.hyrust == address) {
+                    // on the home address when that went too: back on the usual one
+                    if !s.via.is_empty() && s.client.switch_to(address).is_ok() {
+                        s.via.clear();
+                    }
+                    if s.down_since.is_some() || s.resting {
+                        s.note = Some((format!("{name} answers again"), Instant::now()));
+                    }
+                    (s.resting, s.down_since, s.pulse, s.live) = (false, None, None, None);
+                    ctx.request_repaint();
+                    return;
+                }
+            }
+            View::Booru => {
+                if let Some(s) = self.booru_in.as_mut().filter(|s| s.connection.booru == address) {
+                    if !s.via.is_empty() && s.booru.switch_to(address).is_ok() {
+                        s.via.clear();
+                    }
+                    (s.resting, s.down_since, s.pulse) = (false, None, None);
+                    ctx.request_repaint();
+                    return;
+                }
+            }
+        }
+        let at = self.config.connections.iter().position(|c| match view {
+            View::Hyrust => c.hyrust_address().as_deref() == Some(address),
+            View::Booru => c.booru_address().as_deref() == Some(address),
+        });
+        self.back_notes.retain(|n| n.connect != at.map(|i| (i, view)));
+        self.back_notes.push(BackNote { text: format!("{name} is back online"), connect: at.map(|i| (i, view)), at: Instant::now() });
+        ctx.request_repaint();
+    }
+
+    /// The owner's way round a route that fails: a connected server not
+    /// heard from for [`SWITCH_AFTER`] is tried at its other address (its
+    /// home network one, or back at the usual one), and the session moves
+    /// there if it answers, before [`LOST_AFTER`] gives it up. On the home
+    /// network address, the usual one is tried now and then, and taken
+    /// back as soon as it answers.
+    fn switch(&mut self, ctx: &Context) {
+        let due = |down: Option<Instant>, via: &str, tried: Option<Instant>| {
+            let wait = tried.is_none_or(|t| t.elapsed() >= RETRY_OTHER);
+            let lost = down.is_some_and(|d| d.elapsed() >= SWITCH_AFTER);
+            let home = !via.is_empty() && tried.is_none_or(|t| t.elapsed() >= BACK_AFTER);
+            wait && (lost || home)
+        };
+        let mut tries = Vec::new();
+        if let Some(s) = self.hyrust_in.as_mut().filter(|s| !s.resting) {
+            let other = if s.via.is_empty() { s.connection.local.clone() } else { s.connection.hyrust.clone() };
+            if !other.is_empty() && due(s.down_since, &s.via, s.tried_other) {
+                s.tried_other = Some(Instant::now());
+                s.trying_home = s.via.is_empty();
+                let from = s.client.server();
+                // the home address proves it is this server before the credential goes there
+                let prove = s.via.is_empty().then(|| (s.connection.local.clone(), s.connection.proof_key.clone()));
+                tries.push((View::Hyrust, other, from, s.connection.credential.clone(), prove));
+            }
+        }
+        if let Some(s) = self.booru_in.as_mut().filter(|s| !s.resting) {
+            let other = if s.via.is_empty() { s.connection.local_booru.clone() } else { s.connection.booru.clone() };
+            if !other.is_empty() && due(s.down_since, &s.via, s.tried_other) {
+                s.tried_other = Some(Instant::now());
+                s.trying_home = s.via.is_empty();
+                let from = s.booru.server();
+                let prove = s.via.is_empty().then(|| (s.connection.local.clone(), s.connection.proof_key.clone()));
+                tries.push((View::Booru, other, from, s.connection.credential.clone(), prove));
+            }
+        }
+        for (view, other, from, credential, prove) in tries {
+            self.spawn(ctx, move || {
+                if let Some((home, key)) = prove
+                    && (home.is_empty() || !Client::proves(&home, &key, LOCAL_WAIT))
+                {
+                    return Msg::Switch(view, None, from);
+                }
+                let answers = match view {
+                    View::Hyrust => Client::new(&other, Some(&credential)).ok().is_some_and(|c| c.within(LOCAL_WAIT).verify().is_ok()),
+                    View::Booru => Booru::new(&other, Some(&credential)).ok().is_some_and(|b| b.within(LOCAL_WAIT).me().is_ok()),
+                };
+                Msg::Switch(view, answers.then_some(other), from)
+            });
+        }
+        if self.hyrust_in.as_ref().is_some_and(|s| !s.via.is_empty()) || self.booru_in.as_ref().is_some_and(|s| !s.via.is_empty()) {
+            ctx.request_repaint_after(RETRY_OTHER);
+        }
+    }
+
+    /// The other address answered: the session's requests go there now,
+    /// unless it moved meanwhile.
+    fn switched(&mut self, view: View, to: &str, from: &str, ctx: &Context) {
+        match view {
+            View::Hyrust => {
+                if let Some(s) = self.hyrust_in.as_mut().filter(|s| s.client.server() == from)
+                    && s.client.switch_to(to).is_ok()
+                {
+                    let home = to != s.connection.hyrust;
+                    s.via = if home { to.to_string() } else { String::new() };
+                    s.trying_home = false;
+                    // the events' stream may hang on the old route: opened again
+                    s.live = None;
+                    s.down_since = None;
+                    s.tried_other = Some(Instant::now());
+                    s.note = Some((
+                        if home {
+                            format!("{} stopped answering: carrying on over the home network, {}", config::host_of(&s.connection.hyrust), config::host_of(to))
+                        } else {
+                            format!("{} answers again: back on it", config::host_of(to))
+                        },
+                        Instant::now(),
+                    ));
+                }
+            }
+            View::Booru => {
+                if let Some(s) = self.booru_in.as_mut().filter(|s| s.booru.server() == from)
+                    && s.booru.switch_to(to).is_ok()
+                {
+                    let home = to != s.connection.booru;
+                    s.via = if home { to.to_string() } else { String::new() };
+                    s.trying_home = false;
+                    s.down_since = None;
+                    s.tried_other = Some(Instant::now());
+                }
+            }
+        }
+        ctx.request_repaint();
     }
 
     /// The window's close button and the tray's menu. With a server hosted
@@ -1055,10 +1335,16 @@ impl Shell {
     /// say has changed: the counts, the jobs, the pages. The downloader's
     /// and the subscriptions' pages are told to ask for theirs.
     fn hear(&mut self, s: &mut HyrustSession, ctx: &Context) {
+        // down past its first hour: `recon` asks it in its windows
+        if s.resting {
+            return;
+        }
         let client = s.client.clone();
         // what stream mode's lists catch on this server
         crate::stream::tick(&client, &s.connection.hyrust, ctx);
-        let (pinged, asked) = (client.clone(), client.clone());
+        // a route that stops carrying anything (the internet gone) is noticed
+        // in seconds, not when a request's ten minutes run out
+        let (pinged, asked) = (client.within(PING_WAIT), client.clone());
         s.pulse.get_or_insert_with(|| Pulse::start(ctx, move || pinged.version().is_ok(), move || asked.uptime().ok()));
         let live = s.live.get_or_insert_with(|| Live::start(client, ctx));
         let now = Instant::now();
@@ -1288,8 +1574,23 @@ impl Shell {
                         tabs: vec![BooruTab { page: crate::site::Page::Posts, query: self.config.booru_query.clone(), title: "posts".to_string() }],
                         active: 0,
                         down_since: None,
+                        via: b.via,
+                        tried_other: None,
+                        trying_home: false,
+                        resting: false,
                     });
                     // what it was searching for last time
+                }
+                Msg::Switch(view, Some(to), from) => self.switched(view, &to, &from, ctx),
+                Msg::Switch(View::Hyrust, None, _) => {
+                    if let Some(s) = self.hyrust_in.as_mut() {
+                        s.trying_home = false;
+                    }
+                }
+                Msg::Switch(View::Booru, None, _) => {
+                    if let Some(s) = self.booru_in.as_mut() {
+                        s.trying_home = false;
+                    }
                 }
                 Msg::Booru(Err(e)) => {
                     self.booru.busy = false;
@@ -1429,7 +1730,22 @@ impl Shell {
                     };
                     // only the saved address: never another server found on the way
                     // (the owner, 2026-12-12); the page says when it is offline
-                    Msg::Hyrust(connect_hyrust(server, None, c.credential, Some(c.name)).map(Box::new))
+                    let first = connect_hyrust(server.clone(), None, c.credential.clone(), Some(c.name.clone()));
+                    Msg::Hyrust(match first {
+                        // not answering where it usually is: the owner's way in at home
+                        Err(e) if !c.local.is_empty() && !refused(&e) && Client::proves(&c.local, &c.proof_key, LOCAL_WAIT) => match connect_hyrust(c.local.clone(), None, c.credential.clone(), Some(c.name.clone())) {
+                            Ok(mut s) => {
+                                s.via = c.local.clone();
+                                s.note = Some((format!("{} did not answer: connected on the home network, {}", config::host_of(&server), config::host_of(&c.local)), Instant::now()));
+                                // still the same connection, kept as it is saved
+                                s.connection = Connection { credential: s.connection.credential, ..c };
+                                Ok(s)
+                            }
+                            Err(_) => Err(e),
+                        },
+                        other => other,
+                    }
+                    .map(Box::new))
                 });
             }
             (View::Booru, _, Some(server)) => {
@@ -1442,7 +1758,19 @@ impl Shell {
                     // same server where its booru is
                     let guessed = !c.hyrust.is_empty() && (c.booru.is_empty() || c.booru.trim_end_matches('/') == config::beside(&c.hyrust, config::BOORU_PORT));
                     let server = if guessed { crate::find::booru_beside(&c.hyrust).unwrap_or(server) } else { server };
-                    Msg::Booru(connect_booru(server, None, c.credential, Some(c.name)).map(Box::new))
+                    let first = connect_booru(server, None, c.credential.clone(), Some(c.name.clone()));
+                    Msg::Booru(match first {
+                        Err(e) if !c.local_booru.is_empty() && !refused(&e) && Client::proves(&c.local, &c.proof_key, LOCAL_WAIT) => match connect_booru(c.local_booru.clone(), None, c.credential.clone(), Some(c.name.clone())) {
+                            Ok(mut b) => {
+                                b.via = c.local_booru.clone();
+                                b.connection = Connection { credential: b.connection.credential, ..c };
+                                Ok(b)
+                            }
+                            Err(_) => Err(e),
+                        },
+                        other => other,
+                    }
+                    .map(Box::new))
                 });
             }
             _ => {}
@@ -1568,6 +1896,19 @@ impl Shell {
                     })
                 });
             }
+            Action::Reconnect(at, view) => {
+                self.back_notes.retain(|n| n.connect != Some((at, view)));
+                match view {
+                    View::Hyrust => {
+                        self.hyrust_in = None;
+                        self.nexus = None;
+                    }
+                    View::Booru => self.leave_booru(),
+                }
+                self.config.view = view;
+                self.connect_saved(at, view, ctx);
+            }
+            Action::AskAgain(view, address) => self.recon.now(view, &address),
             Action::Saved(at) => {
                 if self.hyrust.fix.as_ref().is_some_and(|f| f.at != at) {
                     self.hyrust.fix = None;
@@ -2012,6 +2353,11 @@ impl Shell {
             RailItem { icon: &icon::COG, hint: "settings: network routes, limits, cookies, tag rules", active: tab.kind == "settings", badge: None, count: 0, admin: true },
             RailItem { icon: &icon::REFRESH, hint: "refresh statistics", active: false, badge: None, count: 0, admin: false },
         ];
+        // devices or experiments open over the page: only their button is lit
+        let mut rail = rail;
+        if self.server_open || self.experiments_open {
+            rail.iter_mut().for_each(|item| item.active = false);
+        }
         let mut pressed = Pressed::default();
         // the pictures behind the pages, from the server this view is on
         if self.backdrop.as_ref().is_none_or(|b| b.0 != s.connection.hyrust) {
@@ -2029,8 +2375,11 @@ impl Shell {
             glow: None,
             view: View::Hyrust,
             nexus: false,
-            name: self.title_of(&s.connection.name, &s.connection.hyrust, self.config.host.api_port),
-            up: s.live.as_ref().is_none_or(Live::up) && s.pulse.as_ref().is_none_or(Pulse::up),
+            // the address in use: its home network one when on it
+            name: if s.via.is_empty() { self.title_of(&s.connection.name, &s.connection.hyrust, self.config.host.api_port) } else { config::host_of(&s.via).to_string() },
+            address: s.connection.hyrust_address().unwrap_or_default(),
+            via: s.via.clone(),
+            up: !s.resting && s.live.as_ref().is_none_or(Live::up) && s.pulse.as_ref().is_none_or(Pulse::up),
             pulse: s.pulse.as_ref().map(Pulse::view),
             rail,
             server: self.server_open,
@@ -2111,6 +2460,7 @@ impl Shell {
             }
             _ => {}
         });
+        self.page_area = space;
         // the user card's cog opens the account's own panel (where you are
         // signed in, password, recovery code), and so does the card; only an
         // account has those, so for a key the cog is the settings page
@@ -2239,8 +2589,6 @@ impl Shell {
         let tab_press = match (pressed.tab, keys) {
             _ if open_tag.is_some() => open_tag.map(|tag| TabPress::Tag(active, tag)),
             (Some(press), _) => Some(press),
-            // "new page" in a search box: the same search in a page beside it
-            _ if s.tabs.get_mut(active).and_then(|t| t.page.as_mut()).is_some_and(SearchPage::take_new_page) => Some(TabPress::Duplicate(active)),
             (None, (true, _)) => Some(TabPress::New),
             (None, (_, true)) if s.tabs.len() > 1 => Some(TabPress::Close(active)),
             _ => None,
@@ -2536,8 +2884,11 @@ impl Shell {
             glow: None,
             view: View::Hyrust,
             nexus: true,
-            name: self.title_of(&s.connection.name, &s.connection.hyrust, self.config.host.api_port),
-            up: s.live.as_ref().is_none_or(Live::up) && s.pulse.as_ref().is_none_or(Pulse::up),
+            // the address in use: its home network one when on it
+            name: if s.via.is_empty() { self.title_of(&s.connection.name, &s.connection.hyrust, self.config.host.api_port) } else { config::host_of(&s.via).to_string() },
+            address: s.connection.hyrust_address().unwrap_or_default(),
+            via: s.via.clone(),
+            up: !s.resting && s.live.as_ref().is_none_or(Live::up) && s.pulse.as_ref().is_none_or(Pulse::up),
             pulse: s.pulse.as_ref().map(Pulse::view),
             rail,
             server: self.server_open,
@@ -2578,6 +2929,7 @@ impl Shell {
             downloads: Some(DownloadsBar { picture: None, cards: cards.clone(), acknowledged: self.config.nexus_downloads.clone(), open: s.downloads_open }),
         };
         let space = app_frame(ui, acts, &bars, &mut pressed, |ui, space, _| page.ui(ui, space));
+        self.page_area = space;
         if (pressed.account.is_some() || pressed.cog) && s.session {
             s.account = Some(Account::new(s.client.clone(), format!("{} ({})", s.who, s.role), &ctx));
         }
@@ -2739,11 +3091,14 @@ impl Shell {
     fn booru_page(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
         let Some(mut s) = self.booru_in.take() else { return };
         let signed_in = s.me.kind == "session";
-        let (pinged, asked) = (s.booru.clone(), s.booru.clone());
-        s.pulse.get_or_insert_with(|| Pulse::start(ui.ctx(), move || pinged.me().is_ok(), move || asked.uptime().ok()));
+        let (pinged, asked) = (s.booru.within(PING_WAIT), s.booru.clone());
+        if !s.resting {
+            s.pulse.get_or_insert_with(|| Pulse::start(ui.ctx(), move || pinged.me().is_ok(), move || asked.uptime().ok()));
+        }
         use crate::site::Page;
         let (page, (title, count)) = (s.site.page(), s.site.title());
-        let lit = |p: Page| p == page || matches!((p, page), (Page::Posts, Page::Post(_)) | (Page::Collections, Page::Collection(_)) | (Page::Settings, Page::User(_)) | (Page::Games, Page::Game(_)));
+        let elsewhere = self.server_open || self.experiments_open;
+        let lit = |p: Page| !elsewhere && (p == page || matches!((p, page), (Page::Posts, Page::Post(_)) | (Page::Collections, Page::Collection(_)) | (Page::Settings, Page::User(_)) | (Page::Games, Page::Game(_))));
         // the libraries a shared game can be added to: saved connections
         // with a management address
         s.site.set_game_targets(
@@ -2772,9 +3127,11 @@ impl Shell {
             glow,
             view: View::Booru,
             nexus: false,
-            name: self.title_of(&s.connection.name, &s.connection.booru, self.config.host.booru_port),
+            name: if s.via.is_empty() { self.title_of(&s.connection.name, &s.connection.booru, self.config.host.booru_port) } else { config::host_of(&s.via).to_string() },
+            address: s.connection.booru_address().unwrap_or_default(),
+            via: s.via.clone(),
             // the booru has no stream to hear: it is there while it answers
-            up: s.pulse.as_ref().is_none_or(Pulse::up),
+            up: !s.resting && s.pulse.as_ref().is_none_or(Pulse::up),
             pulse: s.pulse.as_ref().map(Pulse::view),
             rail: crate::site::rail(s.site.signed())
                 .into_iter()
@@ -2833,6 +3190,7 @@ impl Shell {
         };
         let mut pressed = Pressed::default();
         let space = app_frame(ui, acts, &bars, &mut pressed, |ui, space, _| s.site.ui(ui, space));
+        self.page_area = space;
         // a page closed to this person is not shown, however it was opened
         if !bars.offer.0 {
             self.experiments_open = false;
@@ -2998,6 +3356,10 @@ struct Bars {
     nexus: bool,
     /// The server's name, in the title card.
     name: String,
+    /// Where it is: pressing the name copies it.
+    address: String,
+    /// The home network address in use instead, when it is.
+    via: String,
     /// The rail's buttons, from the top.
     rail: Vec<RailItem>,
     /// The Server page shows in the page's place.
@@ -3144,7 +3506,9 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
                 });
             // more of the rail above or below: it fades into the rail there
             kit::scroll_fades(ui.painter(), out.inner_rect.expand2(vec2((rail_w - btn) / 2.0, 0.0)), &out, t.rail, 0.0, ui.input(|i| i.time));
-            ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+            // in the rail's own column: the admin group, wider than a
+            // button, would push a layout here off the middle
+            ui.scope_builder(UiBuilder::new().max_rect(inside).layout(Layout::bottom_up(Align::Center)), |ui| {
                 // two ways out, apart so one is not pressed for the other:
                 // signing out at the very foot (it asks first), and
                 // disconnecting above it (at once, nothing lost)
@@ -3187,6 +3551,7 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
             // h1: a card 420 wide, 26px at weight 800, letter-spacing -0.02em
             let width = 420.0f32.min(top.width() * 0.4);
             let (rect, _) = ui.allocate_exact_size(vec2(width, title_h), egui::Sense::hover());
+            let copied_at = Id::unique("title-copied");
             let painter = ui.painter();
             painter.add(kit::paint::shadow_shape(rect, 16.0, t.shadow[1]));
             painter.add(kit::paint::shadow_shape(rect, 16.0, t.shadow[0]));
@@ -3229,6 +3594,27 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
                 (full, w)
             };
             let clipped = painter.with_clip_rect(Rect::from_min_max(rect.min, pos2((at.x + shown_w).min(rect.right() - 19.0), rect.bottom())));
+            // pressing the name copies where the server is: the name only,
+            // so the answer times and the uptime beside it keep their own tips
+            if !bars.address.is_empty() {
+                let over_name = Rect::from_min_size(at, vec2(shown_w.min(rect.right() - 19.0 - at.x), g.size().y));
+                let name_hit = ui.interact(over_name, Id::unique("title-name-copy"), egui::Sense::click());
+                if name_hit.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let hint = if bars.via.is_empty() {
+                    format!("{}: press to copy the address", bars.address)
+                } else {
+                    format!("{}, on the home network (the usual address, {}, did not answer): press to copy it", bars.via, bars.address)
+                };
+                kit::tooltip(ui, &name_hit, &hint);
+                if name_hit.clicked() {
+                    // the address in use
+                    ui.ctx().copy_text(if bars.via.is_empty() { bars.address.clone() } else { bars.via.clone() });
+                    let now = ui.input(|i| i.time);
+                    ui.data_mut(|d| d.insert_temp(copied_at, now));
+                }
+            }
             // the room right of the name: the answer times over the day's uptime
             let room = Rect::from_min_max(pos2((at.x + shown_w + 18.0).min(rect.right()), rect.top() + 9.0), pos2(rect.right() - 16.0, rect.bottom() - 9.0));
             if let Some(view) = &bars.pulse {
@@ -3247,6 +3633,18 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
                 }
             } else {
                 clipped.galley_with_override_text_color(at, g, t.danger);
+            }
+            // "copied", a moment after the name was pressed
+            if let Some(when) = ui.data(|d| d.get_temp::<f64>(copied_at)) {
+                let gone = ui.input(|i| i.time) - when;
+                if gone < 1.6 {
+                    let k = (1.0 - ((gone - 1.2) / 0.4).clamp(0.0, 1.0)) as f32;
+                    let word = text::line(ui.ctx(), "address copied", 11.5, text::BOLD, Color32::PLACEHOLDER, 1.2);
+                    let pill = Rect::from_min_size(pos2(rect.right() - 12.0 - word.size().x - 16.0, rect.center().y - 11.0), vec2(word.size().x + 16.0, 22.0));
+                    ui.painter().rect_filled(pill, 11.0, kit::State::Good.color(&t).gamma_multiply(0.9 * k));
+                    ui.painter().galley(pos2(pill.left() + 8.0, pill.center().y - word.size().y / 2.0), word, Color32::WHITE.gamma_multiply(k));
+                    ui.ctx().request_repaint();
+                }
             }
             // .tabs stretch: a tab is as tall as the title's box. They take
             // what room the counts at the right leave, and scroll sideways
@@ -3397,9 +3795,9 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
                 ui.spacing_mut().item_spacing.x = 12.0;
                 // no "connected" pill: the server card at the top already says so
                 // (owner, 2026-12-09); only a lost connection or work under way
-                match bars.busy {
+                match busy_shown(ui.ctx(), bars.busy) {
                     _ if !bars.up => drop(kit::state_pill(ui, "not connected", State::Failed)),
-                    Some(what) => drop(kit::state_pill(ui, what, State::Busy)),
+                    Some(what) => drop(kit::state_pill(ui, &what, State::Busy)),
                     None => {}
                 }
                 if let Some((label, state)) = bars.live.as_ref().filter(|_| status.width() >= 700.0) {
@@ -3432,6 +3830,40 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
             });
         });
     });
+    out
+}
+
+/// How long work must go on before its pill shows, and how long quiet
+/// before it goes: short reads come and go many times a second, and a pill
+/// flicking in and out shoves the footer's others back and forth.
+const BUSY_STEADY: f64 = 1.5;
+
+/// The busy pill's word to show now, if any, from what is under way
+/// (`busy`): shown once work has gone on [`BUSY_STEADY`], kept until it
+/// has been quiet as long.
+fn busy_shown(ctx: &egui::Context, busy: Option<&str>) -> Option<String> {
+    #[derive(Clone, Default)]
+    struct Seen {
+        /// Since when it has been busy, or quiet.
+        since: f64,
+        busy: bool,
+        shown: Option<String>,
+    }
+    let id = Id::unique("footer-busy");
+    let now = ctx.input(|i| i.time);
+    let mut seen = ctx.data(|d| d.get_temp::<Seen>(id)).unwrap_or_default();
+    if seen.busy != busy.is_some() {
+        seen.busy = busy.is_some();
+        seen.since = now;
+    }
+    let steady = now - seen.since >= BUSY_STEADY;
+    match busy {
+        Some(what) if seen.shown.is_some() || steady => seen.shown = Some(what.to_string()),
+        None if steady => seen.shown = None,
+        _ => ctx.request_repaint_after(Duration::from_secs_f64((BUSY_STEADY - (now - seen.since)).max(0.05))),
+    }
+    let out = seen.shown.clone();
+    ctx.data_mut(|d| d.insert_temp(id, seen));
     out
 }
 
@@ -3611,13 +4043,21 @@ fn sweep(client: &Client, trash: bool) -> Result<String, String> {
 /// How long a connected server may go unheard before its view goes back
 /// to the connection page: long enough for a restart (a deploy takes about
 /// 15 s), short enough that a server that is gone is said to be.
-const LOST_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a server is unheard before the overlay says so.
+const COVER_AFTER: Duration = Duration::from_secs(4);
+/// How long "… is back online" stays.
+const BACK_NOTE_FOR: Duration = Duration::from_secs(60);
+
+/// How long a connected server may go unheard before its other address
+/// is tried (`switch`), how long between tries, and how often the usual
+/// address is tried while on the home network one.
+const SWITCH_AFTER: Duration = Duration::from_secs(6);
+/// How long the pulse's small question may take before it counts as unanswered.
+const PING_WAIT: Duration = Duration::from_secs(5);
+const RETRY_OTHER: Duration = Duration::from_secs(8);
+const BACK_AFTER: Duration = Duration::from_secs(15);
 
 /// The connection page's words for a server that stopped answering.
-fn lost_said(name: &str, address: &str) -> String {
-    format!("The connection to {name} ({address}) stopped answering. It shows online below once it answers again; press Connect then.")
-}
-
 fn said(e: &ClientError, server: &str) -> String {
     match e {
         // a server that says only "not found" is some other server, or the other face of a Hyrust
@@ -3680,8 +4120,51 @@ fn connect_hyrust(server: String, sign_in: Option<(String, String)>, mut credent
     // its public address where it was reached by one (a Tailscale sidecar
     // gives the booru a name of its own), else beside on its port
     let booru = version.booru_port.map_or(String::new(), |port| crate::find::booru_beside(&server).unwrap_or_else(|| config::beside(&server, port)));
-    let connection = Connection { name: name.unwrap_or_else(|| config::host_of(&server).to_string()), hyrust: server, booru, credential };
-    Ok(HyrustSession { client, listed: Some(pages), tabs: Vec::new(), active: 0, connection, version: version.hyrust_version, who: who.name, role: format!("{:?}", who.role).to_lowercase(), session, picture: None, picture_asked: false, stats, rail_menu: None, rail_ask: None, sweeping: false, account: None, live: None, pulse: None, jobs: Arc::new(Vec::new()), jobs_asked: None, stale_jobs: None, stale_stats: None, stale_pages: None, games_changed: false, down_since: None, downloads_open: false, subs_menu: None, note: None, notices: None, reminded: false, sync })
+    // the owner, reaching it from further away: where it is on its own
+    // network, as a way in should the usual one fail
+    let (local, local_booru, proof_key) = if who.role == hyrust_api_types::Role::Owner { find_local(&server, &client, &credential, version.booru_port) } else { Default::default() };
+    let connection = Connection { name: name.unwrap_or_else(|| config::host_of(&server).to_string()), hyrust: server, booru, credential, local, local_booru, proof_key };
+    Ok(HyrustSession { client, listed: Some(pages), tabs: Vec::new(), active: 0, connection, version: version.hyrust_version, who: who.name, role: format!("{:?}", who.role).to_lowercase(), session, picture: None, picture_asked: false, stats, rail_menu: None, rail_ask: None, sweeping: false, account: None, live: None, pulse: None, jobs: Arc::new(Vec::new()), jobs_asked: None, stale_jobs: None, stale_stats: None, stale_pages: None, games_changed: false, down_since: None, via: String::new(), tried_other: None, trying_home: false, resting: false, downloads_open: false, subs_menu: None, note: None, notices: None, reminded: false, sync })
+}
+
+/// An answer that the server gave, refusing: another address of the same
+/// server would refuse as well.
+fn refused(e: &str) -> bool {
+    e.starts_with("401") || e.starts_with("403")
+}
+
+/// How long a home network address gets to answer: on the same network
+/// it answers at once, and away from it there is nothing to wait for.
+const LOCAL_WAIT: Duration = Duration::from_secs(3);
+
+/// The server's management API and booru on its own network, when this
+/// connection reached it some other way (Tailscale, a domain) and the
+/// address proves it holds the server's proof key, and then answers as
+/// the same run of it (the same `instance`): with the proof key. Empty when
+/// there is none, or it does not answer from where this is.
+fn find_local(here: &str, client: &Client, credential: &str, booru_port: Option<u16>) -> (String, String, String) {
+    let none = Default::default();
+    // already on the home network, or on this computer
+    if config::is_this_computer(here) || config::host_of(here).parse::<std::net::IpAddr>().is_ok_and(is_home_network) {
+        return none;
+    }
+    let Ok(said) = client.within(LOCAL_WAIT).local_addresses() else { return none };
+    for address in &said.addresses {
+        // nothing secret goes there before it has proved what it is
+        if !Client::proves(address, &said.proof_key, LOCAL_WAIT) {
+            continue;
+        }
+        let same = Client::new(address, Some(credential)).ok().and_then(|c| c.within(LOCAL_WAIT).local_addresses().ok()).is_some_and(|there| there.instance == said.instance);
+        if same {
+            return (address.clone(), booru_port.map_or(String::new(), |port| config::beside(address, port)), said.proof_key.clone());
+        }
+    }
+    none
+}
+
+/// An address on a home or office network (10/8, 172.16/12, 192.168/16).
+fn is_home_network(ip: std::net::IpAddr) -> bool {
+    matches!(ip, std::net::IpAddr::V4(v4) if v4.is_private())
 }
 
 /// Connect to a booru: sign in if a name and password are given, else
@@ -3698,6 +4181,6 @@ fn connect_booru(server: String, sign_in: Option<(String, String)>, mut credenti
     })?;
     // it answers as a booru does
     booru.posts("", 0).map_err(fail)?;
-    let connection = Connection { name: name.unwrap_or_else(|| config::host_of(&server).to_string()), hyrust: String::new(), booru: server, credential };
-    Ok(BooruIn { booru, connection, me })
+    let connection = Connection { name: name.unwrap_or_else(|| config::host_of(&server).to_string()), hyrust: String::new(), booru: server, credential, ..Connection::default() };
+    Ok(BooruIn { booru, connection, me, via: String::new() })
 }
