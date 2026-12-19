@@ -235,6 +235,19 @@ impl Library {
         Ok((game, out))
     }
 
+    /// Take site-ranking "tags" ([`crate::nexus::ranked`]) off the games that
+    /// got them before they were refused. Says how many games had any.
+    pub fn drop_ranked_tags(&self) -> Result<usize> {
+        let ids: Vec<u64> = self.games_all()?.iter().filter(|g| g.tags.iter().any(|t| crate::nexus::ranked(t))).map(|g| g.id).collect();
+        for id in &ids {
+            self.update_game(*id, |g| {
+                g.tags.retain(|t| !crate::nexus::ranked(t));
+                Ok(())
+            })?;
+        }
+        Ok(ids.len())
+    }
+
     /// Take what a game's page says: fields set by hand stay, a version
     /// not seen before becomes a release, newest first. `your_version` is
     /// never touched.
@@ -443,8 +456,9 @@ impl Library {
         Ok(())
     }
 
-    /// A new archive in the game's archive folder: `your-copy` replaces
-    /// the one before it (only the latest is kept, the owner's choice).
+    /// A new archive in the game's archive folder: `saves` (the
+    /// save files alone) and `your-copy` (a whole game, from uninstalls
+    /// before 2026-12-16) each replace the one of their kind before it (only the latest is kept, the owner's choice).
     pub fn add_game_archive(&self, id: u64, archive: GameArchive) -> Result<Game> {
         if !safe_name(&archive.name) {
             return Err(LibraryError::Invalid(format!("{:?} is not a file name", archive.name)));
@@ -452,9 +466,9 @@ impl Library {
         let dir = self.game_archive_dir(id)?;
         let (game, old) = self.update_game(id, |g| {
             let mut old = Vec::new();
-            if archive.kind == "your-copy" {
+            if matches!(archive.kind.as_str(), "your-copy" | "saves") {
                 g.archives.retain(|a| {
-                    let keep = a.kind != "your-copy" || a.name == archive.name;
+                    let keep = a.kind != archive.kind || a.name == archive.name;
                     if !keep {
                         old.push(a.name.clone());
                     }
@@ -483,6 +497,52 @@ impl Library {
             let _ = std::fs::remove_file(dir.join(name));
         }
         Ok(game)
+    }
+
+    /// Delete a game's files on the server: its folder in the game library
+    /// and its archives (its saves among them). Nothing outside those two
+    /// folders, never the library's top, never through a link, and never a
+    /// folder another game is in.
+    pub(crate) fn delete_game_files(&self, game: &Game) -> Result<()> {
+        if !game.folder.trim().is_empty() {
+            let rel = clean_folder_rel(&game.folder)?;
+            let within = |a: &str, b: &str| {
+                let (a, b) = (a.to_lowercase(), b.to_lowercase());
+                a == b || a.starts_with(&format!("{b}/"))
+            };
+            for other in self.games_all()?.iter().filter(|o| o.id != game.id && !o.folder.trim().is_empty()) {
+                if let Ok(theirs) = clean_folder_rel(&other.folder)
+                    && (within(&theirs, &rel) || within(&rel, &theirs))
+                {
+                    return Err(LibraryError::Invalid(format!(
+                        "{} and {} share the folder {rel} in the game library, so nothing was deleted: give one of them its own folder first",
+                        game.title, other.title
+                    )));
+                }
+            }
+            let root = self.game_library_root()?;
+            let path = root.join(&rel);
+            remove_folder(&path)?;
+            // the site's folder above it, when that is left empty
+            let mut up = path.parent().map(Path::to_path_buf);
+            while let Some(dir) = up.filter(|d| *d != root && d.starts_with(&root)) {
+                if std::fs::remove_dir(&dir).is_err() {
+                    break;
+                }
+                up = dir.parent().map(Path::to_path_buf);
+            }
+        }
+        remove_folder(&self.game_archive_dir(game.id)?)
+    }
+
+    /// A deleted game's waiting and finished tasks go; one running is left
+    /// to end by itself.
+    pub(crate) fn drop_game_tasks(&self, game: u64) {
+        for t in self.nexus_tasks().unwrap_or_default() {
+            if t.games == [game] && t.state != NexusTaskState::Running {
+                let _ = self.delete_nexus_task(t.id);
+            }
+        }
     }
 
     /// Where the desktop app installed a game, or that it was uninstalled.
@@ -635,6 +695,17 @@ fn move_pictures(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Delete a folder and all in it. One that is not there is done already;
+/// a link is refused, never followed.
+fn remove_folder(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path).map_err(|e| LibraryError::Invalid(format!("{} could not be deleted, so the game was kept: {e}", path.display()))),
+        Ok(_) => Err(LibraryError::Invalid(format!("{} is not a folder, so nothing was deleted", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(LibraryError::Invalid(format!("{}: {e}", path.display()))),
+    }
+}
+
 pub(crate) fn clean_folder_rel(raw: &str) -> Result<String> {
     let trimmed = raw.trim().replace('\\', "/");
     let parts: Vec<&str> = trimmed.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
@@ -731,6 +802,28 @@ mod tests {
     }
 
     #[test]
+    fn a_sites_top_list_is_never_a_games_tags() {
+        let (lib, dir) = lib();
+        let g = lib.add_game(&GameBody { title: Some("Lanterns".into()), ..Default::default() }, None).unwrap();
+        let tags: Vec<String> = ["1 sailing", "10 knitting", "4 3d works", "2d game", "2dcg", "3d", "100 rooms", "7", "fantasy"].map(String::from).to_vec();
+        let kept = ["100 rooms", "2d game", "2dcg", "3d", "7", "fantasy"];
+        let (read, _) = lib.apply_site_read(g.id, "x", SiteRead { tags: tags.clone(), ..Default::default() }).unwrap();
+        assert_eq!(read.tags, kept);
+        // a game that has them from before is cleaned, once
+        lib.update_game(g.id, |g| {
+            g.tags = tags;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(lib.drop_ranked_tags().unwrap(), 1);
+        let mut now = lib.game(g.id, &[]).unwrap().tags;
+        now.sort();
+        assert_eq!(now, kept);
+        assert_eq!(lib.drop_ranked_tags().unwrap(), 0);
+        drop(dir);
+    }
+
+    #[test]
     fn only_the_latest_copy_is_kept() {
         let (lib, dir) = lib();
         let g = lib.add_game(&GameBody { title: Some("A".into()), ..Default::default() }, None).unwrap();
@@ -744,6 +837,15 @@ mod tests {
         assert_eq!(g.archives.len(), 1);
         assert_eq!(g.archives[0].name, "copy-2.7z");
         assert!(!folder.join("copy-1.7z").exists());
+        // saves replace saves, never a copy or a release, and are no copy of the game
+        for (n, kind) in [("r.zip", "release"), ("s-1.zip", "saves"), ("s-2.zip", "saves")] {
+            std::fs::write(folder.join(n), b"x").unwrap();
+            lib.add_game_archive(g.id, GameArchive { name: n.into(), kind: kind.into(), ..Default::default() }).unwrap();
+        }
+        let g = lib.game(g.id, &[]).unwrap();
+        assert_eq!(g.archives.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["s-2.zip", "r.zip", "copy-2.7z"]);
+        assert!(!folder.join("s-1.zip").exists());
+        assert_eq!(crate::nexus::card(&g).archives, 2);
         drop(dir);
     }
 
@@ -850,6 +952,85 @@ mod tests {
         let (pb, rb) = lib.ensure_game_library_folder(b.id).unwrap();
         assert!(pb.is_dir());
         assert_ne!(ra, rb);
+        drop(dir);
+    }
+
+    #[test]
+    fn deleting_a_game_deletes_its_files_and_remembers_it() {
+        let (lib, dir) = lib();
+        let page = "https://example.com/games/lanterns";
+        let (a, _) = lib.add_game_from_url(page, false, None).unwrap();
+        let other = lib.add_game(&GameBody { title: Some("Harbour".into()), ..Default::default() }, None).unwrap();
+        let (pa, ra) = lib.ensure_game_library_folder(a.id).unwrap();
+        std::fs::create_dir_all(pa.join("www")).unwrap();
+        std::fs::write(pa.join("www").join("game.exe"), b"x").unwrap();
+        lib.finish_game_folder_upload(a.id, ra, None, 1).unwrap();
+        let (po, ro) = lib.ensure_game_library_folder(other.id).unwrap();
+        std::fs::write(po.join("keep.txt"), b"x").unwrap();
+        lib.finish_game_folder_upload(other.id, ro, None, 1).unwrap();
+        let archives = lib.game_archive_dir(a.id).unwrap();
+        std::fs::create_dir_all(&archives).unwrap();
+        std::fs::write(archives.join("saves.zip"), b"x").unwrap();
+        let root = lib.game_library_root().unwrap();
+
+        assert!(lib.delete_game(a.id, true, &[], None).unwrap());
+        assert!(!pa.exists(), "its folder in the game library is gone");
+        assert!(!archives.exists(), "its archives are gone");
+        assert!(root.is_dir() && po.join("keep.txt").is_file(), "the library and the other game stay");
+        assert!(lib.game(a.id, &[]).is_err());
+        let kept = lib.deleted_games().unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].id, kept[0].sources[0].url.as_str()), (a.id, page));
+
+        // its page is refused, with or without a slash at its end, until asked again
+        let refused = lib.add_game_from_url(&format!("{page}/"), false, None).unwrap_err().to_string();
+        assert!(refused.starts_with(hyrust_api_types::DELETED_GAME), "{refused}");
+        assert_eq!(lib.games_all().unwrap().len(), 1);
+        let (back, existed) = lib.add_game_from_url(page, true, None).unwrap();
+        assert!(!existed && back.id != a.id && back.folder.is_empty());
+        assert!(lib.deleted_games().unwrap().is_empty(), "added again: no longer a deleted game");
+
+        // deleted and not marked bad: remembered, and added again as any other
+        assert!(lib.delete_game(back.id, false, &[], None).unwrap());
+        assert_eq!(lib.deleted_games().unwrap().len(), 1);
+        assert!(lib.deleted_among(&[page.to_string()]).unwrap().is_empty());
+        let (plain, _) = lib.add_game_from_url(page, false, None).unwrap();
+        assert!(lib.deleted_games().unwrap().is_empty());
+        // marked bad afterwards: refused; unmarked: added
+        assert!(lib.delete_game(plain.id, false, &[], None).unwrap());
+        assert!(lib.mark_deleted_game(plain.id, true).unwrap());
+        assert!(lib.add_game_from_url(page, false, None).is_err());
+        assert!(lib.mark_deleted_game(plain.id, false).unwrap());
+        let (liked, _) = lib.add_game_from_url(page, false, None).unwrap();
+        // marked Disliked, then deleted: bad without being asked
+        lib.edit_game(liked.id, &GameBody { disliked: Some(true), ..Default::default() }, &[], None).unwrap();
+        assert!(lib.delete_game(liked.id, false, &[], None).unwrap());
+        assert!(lib.deleted_games().unwrap()[0].bad);
+        assert!(lib.add_game_from_url(page, false, None).is_err());
+        drop(dir);
+    }
+
+    #[test]
+    fn a_folder_two_games_are_in_is_never_deleted() {
+        let (lib, dir) = lib();
+        let a = lib.add_game(&GameBody { title: Some("Lanterns".into()), ..Default::default() }, None).unwrap();
+        let b = lib.add_game(&GameBody { title: Some("Harbour".into()), ..Default::default() }, None).unwrap();
+        let (pa, ra) = lib.ensure_game_library_folder(a.id).unwrap();
+        std::fs::write(pa.join("game.exe"), b"x").unwrap();
+        lib.finish_game_folder_upload(a.id, ra.clone(), None, 1).unwrap();
+        // the other is in the folder above it, and in the same one
+        for theirs in [ra.split('/').next().unwrap().to_string(), ra.to_uppercase()] {
+            lib.update_game(b.id, |g| {
+                g.folder = theirs.clone();
+                Ok(())
+            })
+            .unwrap();
+            assert!(lib.delete_game(a.id, false, &[], None).is_err());
+            assert!(lib.delete_game(b.id, false, &[], None).is_err());
+            assert!(pa.join("game.exe").is_file());
+            assert_eq!(lib.games_all().unwrap().len(), 2);
+        }
+        assert!(lib.deleted_games().unwrap().is_empty());
         drop(dir);
     }
 }

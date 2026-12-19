@@ -97,6 +97,7 @@ pub fn router(state: SharedState, dir: Option<PathBuf>) -> Router {
         .merge(accounts::public_router())
         .merge(api)
         .layer(middleware::from_fn_with_state(Arc::clone(&state), authenticate))
+        .layer(middleware::from_fn(crate::safe_headers::add))
         .layer(crate::compression())
         .with_state(state)
 }
@@ -251,6 +252,7 @@ async fn authenticate(State(state): State<SharedState>, mut req: Request, next: 
     let path = req.uri().path().to_string();
     let open = is_open(&path);
     let peer = req.extensions().get::<axum::extract::ConnectInfo<crate::tls::PeerAddr>>().map(|c| c.0.0);
+    crate::auth::refuse_other_sites(&state, &req)?;
     let mut caller = if state.config.no_auth {
         if crate::auth::foreign_origin(req.headers(), &state.config.allowed_origins) {
             return Err(ApiError::forbidden(

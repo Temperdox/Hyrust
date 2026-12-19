@@ -890,7 +890,52 @@ pub async fn files_purge(
     Ok(Json(blocking(move || lib.purge(&ids)).await?))
 }
 
+/// Download files deleted for good again, from the urls kept for each.
+pub async fn files_download_again(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<IdsBody>,
+) -> ApiResult<Json<hyrust_api_types::DownloadAgain>> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let hidden = crate::visibility::hidden(&state, &caller).await?;
+    let lib = Arc::clone(&state.library);
+    let ids = visible_ids(&body.ids, hidden.as_deref());
+    let (items, without_link, still_here) = blocking(move || {
+        let (mut items, mut without_link, mut still_here) = (Vec::new(), 0, 0);
+        for id in ids {
+            if !lib.is_deleted_for_good(id)? {
+                still_here += 1;
+            } else if lib.recover_target(id)?.is_none_or(|(.., urls)| urls.is_empty()) {
+                without_link += 1;
+            } else {
+                items.push(format!("again:{}", id.raw()));
+            }
+        }
+        Ok((items, without_link, still_here))
+    })
+    .await?;
+    let job = if items.is_empty() {
+        None
+    } else {
+        let name = format!("download {} deleted file{} again", items.len(), if items.len() == 1 { "" } else { "s" });
+        Some(job_info(&state.jobs.create(hyrust_core::JobKind::RecoverFiles, &name, &ImportJobParams::default(), items).await?))
+    };
+    Ok(Json(hyrust_api_types::DownloadAgain { job, without_link, still_here }))
+}
+
 // Import
+
+/// Whether files deleted for good are let back in, from now on. (`GET
+/// /stats` says how it stands.)
+pub async fn import_deleted_put(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<hyrust_api_types::DeletedLetIn>,
+) -> ApiResult<Json<hyrust_api_types::DeletedLetIn>> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(hyrust_api_types::DeletedLetIn { enabled: blocking(move || lib.set_deleted_let_in(body.enabled)).await? }))
+}
 
 fn import_options(
     lib: &hyrust_library::Library,
@@ -901,7 +946,7 @@ fn import_options(
 ) -> hyrust_library::Result<ImportOptions> {
     let mut opts = ImportOptions {
         archived,
-        allow_deleted,
+        allow_deleted: allow_deleted || lib.deleted_let_in()?,
         ..Default::default()
     };
     opts.tags = tags
@@ -960,7 +1005,7 @@ pub async fn import_paths(
             body.archived,
             body.allow_deleted,
         )?;
-        let files = hyrust_library::Library::collect_paths(&body.paths);
+        let files = hyrust_library::Library::collect_paths(&body.paths)?;
         let mut results = Vec::new();
         let summary = lib.import_paths(&files, &opts, 64, &mut |path, r| {
             results.push(match r {
@@ -1550,7 +1595,7 @@ pub async fn jobs_create(
             }
             let paths = body.paths.clone();
             let files =
-                blocking(move || Ok(hyrust_library::Library::collect_paths(&paths))).await?;
+                blocking(move || hyrust_library::Library::collect_paths(&paths)).await?;
             if files.is_empty() {
                 return Err(ApiError::bad_request("no files under those paths"));
             }
@@ -1979,7 +2024,9 @@ pub async fn activity(
     caller.require(Permission::SearchForAndFetchFiles)?;
     let lib = Arc::clone(&state.library);
     let days = q.days.unwrap_or(365);
-    Ok(Json(blocking(move || lib.activity(days)).await?))
+    // games and stories count as the caller may see them
+    let hidden = crate::nexus::hidden(&state, &caller).await?;
+    Ok(Json(blocking(move || lib.activity(days).and_then(|a| lib.with_content(a, &hidden))).await?))
 }
 
 // Events: every change the library commits, as server-sent events. The
@@ -2035,7 +2082,13 @@ pub(crate) fn event_stream(
                     if view == EventView::Booru {
                         match &ev.change {
                             Change::FilesAdded { .. } | Change::FilesChanged { .. } | Change::FilesPurged { .. } => {}
-                            Change::ContentRulesChanged | Change::TagRulesChanged { .. } | Change::IndexRebuilt | Change::AccountsChanged => {
+                            // games and stories are posts too: what changed is read again
+                            Change::ContentRulesChanged
+                            | Change::TagRulesChanged { .. }
+                            | Change::IndexRebuilt
+                            | Change::AccountsChanged
+                            | Change::GamesChanged { .. }
+                            | Change::StoriesChanged { .. } => {
                                 return Some((Ok(Event::default().event("resync").data("{}")), (rx, lib, sees, prefix, guard)));
                             }
                             _ => continue,
@@ -2079,6 +2132,7 @@ pub(crate) fn event_stream(
                         Change::JobChanged { .. } => "job_changed",
                         Change::SubscriptionChanged { .. } => "subscription_changed",
                         Change::NetworkChanged => "network_changed",
+                        Change::ImportsChanged => "imports_changed",
                         Change::ContentRulesChanged => "content_rules_changed",
                         Change::AccountsChanged => "accounts_changed",
                         Change::RequestsChanged => "requests_changed",
@@ -2091,6 +2145,7 @@ pub(crate) fn event_stream(
                         Change::NoticesChanged => "notices_changed",
                         Change::GamesChanged { .. } => "games_changed",
                         Change::NexusTasksChanged => "nexus_tasks_changed",
+                        Change::StoriesChanged { .. } => "stories_changed",
                     };
                     let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".into());
                     return Some((Ok(Event::default().event(name).id(ev.seq.to_string()).data(data)), (rx, lib, sees, prefix, guard)));

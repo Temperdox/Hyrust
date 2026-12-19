@@ -22,19 +22,17 @@ use crate::kit::page::State;
 use crate::kit::text::{BODY, BOLD, REGULAR, SEMIBOLD, SMALL};
 use crate::kit::tokens::Tokens;
 use crate::kit::{self, Button, Field, icon, text, tokens};
+use crate::control::ControlPage;
 use crate::dialogs::Account;
 use crate::downloader::DownloaderPage;
 use crate::downloads;
 use crate::live::Live;
 use crate::pulse::{self, Pulse};
-use crate::settings::SettingsPage;
+use crate::stream::Scope;
 use crate::duplicates::DuplicatesPage;
+use crate::files_settings::FilesSettings;
 use crate::search::{SearchPage, Shown, commas, shown_of};
-use crate::accounts::AccountsPage;
-use crate::audit::AuditPage;
-use crate::keys::KeysPage;
 use crate::quality::{self, QualityBar};
-use crate::stats::StatsPage;
 use crate::subs::SubscriptionsPage;
 
 /// The height a connection page is centred as: the switch and the
@@ -75,11 +73,24 @@ enum Msg {
     Stopped,
 }
 
+/// What the management view's connection shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Face {
+    Files,
+    /// Nexus, the game library.
+    Nexus,
+    /// Vellum, the stories.
+    Vellum,
+    /// Control, the server's own pages.
+    Control,
+}
+
 /// What a press asks for; done after the frame is drawn.
 enum Action {
     Switch(View),
-    /// Show Nexus on the management view's connection, or the file pages.
-    Nexus(bool),
+    /// What the management view's connection shows: the file pages,
+    /// Nexus or Vellum.
+    Face(Face),
     /// Change the view's connection to another saved one (the top bar's
     /// connections box), by its place among the saved.
     Connection(usize),
@@ -215,6 +226,11 @@ struct HyrustSession {
     stale_pages: Option<Instant>,
     /// Nexus's games changed on the server since its page last looked.
     games_changed: bool,
+    /// Vellum's stories changed on the server since its page last looked.
+    stories_changed: bool,
+    /// Hyrust's own settings page, made when first opened and kept, so
+    /// tag rules half written are there when it is opened again.
+    settings: Option<FilesSettings>,
     /// Since when the server has not been heard from (`LOST_AFTER`).
     down_since: Option<Instant>,
     /// The address the client uses when it is not the connection's own:
@@ -274,8 +290,8 @@ impl Sync {
 struct Tab {
     /// What the server knows it by.
     id: String,
-    /// "search", "downloader" or "subscriptions": the kinds of page this
-    /// app has.
+    /// "search", "downloader", "subscriptions", "duplicates", "quality" or
+    /// "settings": the kinds of page this app has.
     kind: &'static str,
     name: String,
     /// The search it opens with; the page's own once it is open.
@@ -285,11 +301,6 @@ struct Tab {
     page: Option<SearchPage>,
     downloader: Option<DownloaderPage>,
     subs: Option<SubscriptionsPage>,
-    stats: Option<StatsPage>,
-    keys: Option<KeysPage>,
-    audit: Option<AuditPage>,
-    accounts: Option<AccountsPage>,
-    settings: Option<SettingsPage>,
     duplicates: Option<DuplicatesPage>,
     /// The scan's bar over a low quality page's files.
     quality: Option<QualityBar>,
@@ -314,7 +325,7 @@ impl Tab {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         // as the web app names its own: the time, then a count
-        Self { id: format!("{now:x}-a{}", NEXT.fetch_add(1, Ordering::Relaxed)), kind: "search", name: name.to_string(), query: query.clone(), page: None, downloader: None, subs: None, stats: None, keys: None, quality: None, audit: None, accounts: None, settings: None, duplicates: None, saved: query, changed: None }
+        Self { id: format!("{now:x}-a{}", NEXT.fetch_add(1, Ordering::Relaxed)), kind: "search", name: name.to_string(), query: query.clone(), page: None, downloader: None, subs: None, quality: None, duplicates: None, saved: query, changed: None }
     }
 
     /// A new page of a kind that has no search: the downloader, the
@@ -385,13 +396,9 @@ fn merge_pages(s: &mut HyrustSession, mut pages: Vec<PageInfo>) {
             "search" => "search",
             "downloader" => "downloader",
             "subscriptions" => "subscriptions",
-            "stats" => "stats",
-            "keys" => "keys",
-            "audit" => "audit",
-            "accounts" => "accounts",
-            "settings" => "settings",
             "duplicates" => "duplicates",
             "quality" => "quality",
+            "settings" => "settings",
             _ => continue,
         };
         match s.tabs.iter_mut().find(|t| t.id == p.id) {
@@ -402,7 +409,7 @@ fn merge_pages(s: &mut HyrustSession, mut pages: Vec<PageInfo>) {
                     (tab.query, tab.saved, tab.page) = (p.query.clone(), p.query, None);
                 }
             }
-            None => s.tabs.push(Tab { id: p.id, kind, name: p.name, query: p.query.clone(), page: None, downloader: None, subs: None, stats: None, keys: None, quality: None, audit: None, accounts: None, settings: None, duplicates: None, saved: p.query, changed: None }),
+            None => s.tabs.push(Tab { id: p.id, kind, name: p.name, query: p.query.clone(), page: None, downloader: None, subs: None, quality: None, duplicates: None, saved: p.query, changed: None }),
         }
     }
 }
@@ -568,7 +575,8 @@ pub struct Shell {
     host: Hosting,
     /// The colours of the management view and of the booru.
     /// The management view's, the booru's and Nexus's colours.
-    looks: (Tokens, Tokens, Tokens),
+    looks: (Tokens, Tokens, Tokens, Tokens),
+    control_look: Tokens,
     /// The pictures behind the management view, for the server named.
     backdrop: Option<(String, crate::backdrop::Show)>,
     /// The picture in the downloads pill.
@@ -578,6 +586,17 @@ pub struct Shell {
     setup: Option<(String, crate::library::Library)>,
     /// Nexus, the game library, on the server named.
     nexus: Option<(String, crate::nexus::NexusPage)>,
+    /// Vellum, the stories, on the server named.
+    vellum: Option<(String, crate::vellum::VellumPage)>,
+    /// Control, the server's own pages, on the server named.
+    control: Option<(String, ControlPage)>,
+    /// The page of Control something asked for, until it is drawn.
+    control_wanted: Option<usize>,
+    /// What was pressed in a notice in another view, for Hyrust to open.
+    notice_wanted: Option<crate::notices::Press>,
+    /// A story (true) or game the booru asked to open, waiting for Vellum
+    /// or Nexus to be there.
+    item_wanted: Option<(bool, u64)>,
     /// Whether the saved connections answer, for the connection pages.
     reach: crate::reach::Reach,
     /// Servers that stopped answering, asked until they come back.
@@ -586,9 +605,6 @@ pub struct Shell {
     back_notes: Vec<BackNote>,
     /// Where the open view's page was drawn last frame, for the overlay.
     page_area: Rect,
-    /// The view whose stream mode is in force (`stream::set`): each view
-    /// keeps its own.
-    stream_for: View,
     /// Where the connection card was drawn (for comparing it with the web
     /// page's).
     pub card: Option<Rect>,
@@ -621,25 +637,32 @@ impl Shell {
             experiments: crate::experiments::ExperimentsPage::default(),
             open_in: [(false, false); 2],
             server: crate::server::ServerPage::default(),
-            looks: (look.clone(), Tokens::booru(look.mode), Tokens::nexus(look.mode)),
+            control_look: Tokens::control(look.mode),
+            looks: (look.clone(), Tokens::booru(look.mode), Tokens::nexus(look.mode), Tokens::vellum(look.mode)),
             card: None,
             backdrop: None,
             pill_picture: downloads::Picture::default(),
             setup: None,
             nexus: None,
+            vellum: None,
+            control: None,
+            control_wanted: None,
+            notice_wanted: None,
+            item_wanted: None,
             reach: crate::reach::Reach::default(),
             recon: crate::recon::Recon::default(),
             back_notes: Vec::new(),
             page_area: Rect::NOTHING,
-            stream_for: View::Hyrust,
         };
         shell.look().apply(ctx);
-        shell.stream_for = shell.config.view;
-        crate::stream::set(shell.config.stream_of(shell.stream_for).clone());
+        for scope in Scope::ALL {
+            scope.set(shell.config.stream_of(scope).clone());
+        }
         crate::search::FOLDED.store(shell.config.search_folded, Ordering::Relaxed);
         ADMIN_OPEN.store(shell.config.rail_admin_open, Ordering::Relaxed);
         crate::slideshow::set(shell.config.slideshow.clone());
         crate::site::set_layout(shell.config.booru_layout.clone());
+        crate::vellum::AUTHORS_HERO.store(shell.config.vellum_authors_hero, Ordering::Relaxed);
         crate::backdrop::set(shell.config.backdrop.clone());
         #[cfg(feature = "video")]
         crate::video::set_volume(shell.config.volume);
@@ -846,21 +869,24 @@ impl Shell {
         }
     }
 
-    /// Stream mode is the open view's own: on a switch, the one going
-    /// out is kept and the one coming in is put in force.
-    fn stream_follow(&mut self) {
-        let view = self.config.view;
-        if view == self.stream_for {
-            return;
+    /// The colours of the view that is open.
+    /// What the management view's connection shows.
+    fn face(&self) -> Face {
+        if self.config.control {
+            Face::Control
+        } else if self.config.vellum {
+            Face::Vellum
+        } else if self.config.nexus {
+            Face::Nexus
+        } else {
+            Face::Files
         }
-        *self.config.stream_of(self.stream_for) = crate::stream::mode();
-        crate::stream::set(self.config.stream_of(view).clone());
-        self.stream_for = view;
     }
 
-    /// The colours of the view that is open.
     fn look(&self) -> Tokens {
         match self.config.view {
+            View::Hyrust if self.config.control => self.control_look.clone(),
+            View::Hyrust if self.config.vellum => self.looks.3.clone(),
             View::Hyrust if self.config.nexus => self.looks.2.clone(),
             View::Hyrust => self.looks.0.clone(),
             View::Booru => self.looks.1.clone(),
@@ -883,7 +909,8 @@ impl Shell {
 
     pub fn ui(&mut self, ui: &mut Ui) {
         self.poll(ui.ctx());
-        self.stream_follow();
+        // stream mode is the open view's own
+        crate::stream::show(self.config.stream_scope());
         self.lost(ui.ctx());
         self.closing(ui.ctx());
         if self.host.hidden {
@@ -899,6 +926,12 @@ impl Shell {
             return;
         }
         let mut acts = Vec::new();
+        // a game or story from the booru: its own app, where it opens
+        if let Some((story, id)) = crate::site::take_open_item() {
+            self.item_wanted = Some((story, id));
+            acts.push(Action::Switch(View::Hyrust));
+            acts.push(Action::Face(if story { Face::Vellum } else { Face::Nexus }));
+        }
         // the booru out of sight plays nothing: whether the management view
         // shows its pages or its connect page
         if self.config.view == View::Hyrust
@@ -912,6 +945,8 @@ impl Shell {
         };
         match self.config.view {
             _ if self.server_open && !connected => self.server_door(ui, &mut acts),
+            View::Hyrust if self.hyrust_in.is_some() && self.config.control => self.control_page(ui, &mut acts),
+            View::Hyrust if self.hyrust_in.is_some() && self.config.vellum => self.vellum_page(ui, &mut acts),
             View::Hyrust if self.hyrust_in.is_some() && self.config.nexus => self.nexus_page(ui, &mut acts),
             View::Hyrust if self.hyrust_in.is_some() => self.hyrust_page(ui, &mut acts),
             View::Hyrust => self.hyrust_door(ui, &mut acts),
@@ -1340,7 +1375,7 @@ impl Shell {
             return;
         }
         let client = s.client.clone();
-        // what stream mode's lists catch on this server
+        // what stream mode's lists catch on this server: files, games, stories
         crate::stream::tick(&client, &s.connection.hyrust, ctx);
         // a route that stops carrying anything (the internet gone) is noticed
         // in seconds, not when a request's ten minutes run out
@@ -1401,9 +1436,18 @@ impl Shell {
             }
             match change {
                 Change::FilesAdded { .. } | Change::FilesPurged { .. } | Change::FilesChanged { field: ChangedField::Inbox | ChangedField::Domain | ChangedField::Tags, .. } => s.stale_stats = s.stale_stats.or(Some(now)),
+                Change::ImportsChanged => {
+                    s.stale_stats = s.stale_stats.or(Some(now));
+                    if let Some(settings) = &s.settings {
+                        settings.nudge(ctx);
+                    }
+                }
                 Change::JobChanged { .. } => s.stale_jobs = s.stale_jobs.or(Some(now)),
                 Change::PageChanged { .. } => s.stale_pages = s.stale_pages.or(Some(now)),
-                Change::GamesChanged { .. } | Change::ContentRulesChanged | Change::NexusTasksChanged => s.games_changed = true,
+                Change::GamesChanged { .. } | Change::NexusTasksChanged => s.games_changed = true,
+                // hidden tags change what both libraries show
+                Change::ContentRulesChanged => (s.games_changed, s.stories_changed) = (true, true),
+                Change::StoriesChanged { .. } => s.stories_changed = true,
                 Change::PageDeleted { id } => {
                     // closed elsewhere; the last tab is kept, a view needs one
                     if s.tabs.len() > 1
@@ -1429,10 +1473,8 @@ impl Shell {
         if due(&mut s.stale_stats, BURST, ctx) {
             let client = s.client.clone();
             self.spawn(ctx, move || Msg::Stats(client.stats().ok()));
-            for tab in &mut s.tabs {
-                if let Some(stats) = &mut tab.stats {
-                    stats.nudge();
-                }
+            if let Some((_, control)) = &mut self.control {
+                control.nudge();
             }
         }
         if due(&mut s.stale_pages, BURST, ctx) {
@@ -1483,11 +1525,14 @@ impl Shell {
         {
             next.duplicates = page.kept();
         }
-        *next.stream_of(self.stream_for) = crate::stream::mode();
+        for scope in Scope::ALL {
+            *next.stream_of(scope) = scope.mode();
+        }
         next.search_folded = crate::search::FOLDED.load(Ordering::Relaxed);
         next.rail_admin_open = ADMIN_OPEN.load(Ordering::Relaxed);
         next.slideshow = crate::slideshow::get();
         next.booru_layout = crate::site::layout();
+        next.vellum_authors_hero = crate::vellum::AUTHORS_HERO.load(Ordering::Relaxed);
         next.backdrop = crate::backdrop::get();
         #[cfg(feature = "video")]
         {
@@ -1819,11 +1864,11 @@ impl Shell {
                 self.look().apply(ctx);
                 self.save();
             }
-            Action::Nexus(on) => {
-                if self.config.nexus != on {
+            Action::Face(face) => {
+                if self.face() != face {
                     (self.server_open, self.experiments_open) = (false, false);
                 }
-                self.config.nexus = on;
+                (self.config.nexus, self.config.vellum, self.config.control) = (face == Face::Nexus, face == Face::Vellum, face == Face::Control);
                 self.look().apply(ctx);
                 self.save();
             }
@@ -1902,6 +1947,7 @@ impl Shell {
                     View::Hyrust => {
                         self.hyrust_in = None;
                         self.nexus = None;
+                        self.vellum = None;
                     }
                     View::Booru => self.leave_booru(),
                 }
@@ -2059,7 +2105,7 @@ impl Shell {
             let place = Rect::from_min_size(pos2(left, space.top() + top), vec2(width, 1.0));
             ui.scope_builder(UiBuilder::new().max_rect(place).layout(Layout::top_down(Align::Center)), |ui| {
                 ui.set_width(width);
-                view_switch(ui, self.config.view, self.config.nexus, acts, Switch::Large);
+                view_switch(ui, self.config.view, self.face(), acts, Switch::Large);
                 // the cards start on a whole pixel
                 let under = ui.cursor().top();
                 ui.add_space((under + 18.0).ceil() - under);
@@ -2102,7 +2148,13 @@ impl Shell {
         let out = ui.scope(|ui| {
             kit::card(ui, 28.0, |ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 14.0);
-                kit::say(ui, if t.palette == tokens::Palette::Nexus { "Nexus" } else { "Hyrust" }, 27.0, BOLD, t.text);
+                let name = match t.palette {
+                    tokens::Palette::Nexus => "Nexus",
+                    tokens::Palette::Vellum => "Vellum",
+                    tokens::Palette::Control => "Control",
+                    _ => "Hyrust",
+                };
+                kit::say(ui, name, 27.0, BOLD, t.text);
                 if let Some(r) = &mut d.recover {
                     match recover_form(ui, &mut d.server, &mut d.name, r, "http://nas:8787") {
                         RecoverPress::Go => acts.push(Action::Recover(View::Hyrust)),
@@ -2253,11 +2305,11 @@ impl Shell {
         }
         // the tabs are the server's pages; with none, the page everything opens on
         if let Some(listed) = s.listed.take() {
-            // the kinds of page this app has; the others are the web app's for now
-            const KINDS: [&str; 10] = ["search", "downloader", "subscriptions", "stats", "keys", "quality", "audit", "accounts", "settings", "duplicates"];
+            // the kinds of page this view has; the server's own pages are Control's here
+            const KINDS: [&str; 6] = ["search", "downloader", "subscriptions", "quality", "duplicates", "settings"];
             let mut listed: Vec<(&'static str, PageInfo)> = listed.into_iter().filter_map(|p| Some((*KINDS.iter().find(|k| **k == p.kind)?, p))).collect();
             listed.sort_by_key(|(_, p)| p.position);
-            s.tabs = listed.into_iter().map(|(kind, p)| Tab { id: p.id, kind, name: p.name, query: p.query.clone(), page: None, downloader: None, subs: None, stats: None, keys: None, quality: None, audit: None, accounts: None, settings: None, duplicates: None, saved: p.query, changed: None }).collect();
+            s.tabs = listed.into_iter().map(|(kind, p)| Tab { id: p.id, kind, name: p.name, query: p.query.clone(), page: None, downloader: None, subs: None, quality: None, duplicates: None, saved: p.query, changed: None }).collect();
             if s.tabs.is_empty() {
                 let tab = Tab::new("files", Shown::Files.query());
                 let (client, id, body) = (s.client.clone(), tab.id.clone(), tab.body(0, tab.query.clone()));
@@ -2282,13 +2334,9 @@ impl Shell {
                 let icon = match t.kind {
                     "downloader" => &icon::IMPORT,
                     "subscriptions" => &icon::CALENDAR_CHECK,
-                    "stats" => &icon::BAR_CHART,
-                    "keys" => &icon::ROUND_KEY,
-                    "audit" => &icon::AUDIT,
-                    "accounts" => &icon::USERS,
-                    "settings" => &icon::COG,
                     "duplicates" => &icon::DUPLICATES,
                     "quality" => &icon::QUALITY,
+                    "settings" => &icon::COG,
                     _ => &icon::GRID,
                 };
                 (t.name.clone(), count, icon)
@@ -2314,15 +2362,7 @@ impl Shell {
         } else if tab.kind == "duplicates" {
             tab.duplicates.get_or_insert_with(|| DuplicatesPage::new(client, &ctx, &self.config.duplicates));
         } else if tab.kind == "settings" {
-            tab.settings.get_or_insert_with(|| SettingsPage::new(client, &ctx));
-        } else if tab.kind == "accounts" {
-            tab.accounts.get_or_insert_with(|| AccountsPage::new(client, &ctx));
-        } else if tab.kind == "audit" {
-            tab.audit.get_or_insert_with(|| AuditPage::new(client, &ctx));
-        } else if tab.kind == "keys" {
-            tab.keys.get_or_insert_with(|| KeysPage::new(client, &ctx));
-        } else if tab.kind == "stats" {
-            tab.stats.get_or_insert_with(|| StatsPage::new(client, &ctx));
+            s.settings.get_or_insert_with(|| FilesSettings::new(client, &ctx));
         } else if tab.kind == "subscriptions" {
             tab.subs.get_or_insert_with(|| SubscriptionsPage::new(client, &ctx));
         } else {
@@ -2337,21 +2377,19 @@ impl Shell {
         let shown = tab.shown();
         let (inbox, trash) = s.stats.as_ref().map_or((0, 0), |stats| (stats.inbox, stats.domains.iter().find(|d| d.service.kind == "Trash").map_or(0, |d| d.files)));
         let badge = |n: u64| (n > 0).then(|| compact(n));
+        let let_in = s.stats.as_ref().is_some_and(|stats| stats.deleted_let_in);
         let rail = vec![
             RailItem { icon: &icon::GRID, hint: "files: everything, inbox and archive", active: shown == Some(Shown::Files), badge: None, count: 0, admin: false },
             RailItem { icon: &icon::INBOX_TRAY, hint: "inbox (right-click: archive all)", active: shown == Some(Shown::Inbox), badge: badge(inbox), count: inbox, admin: false },
             RailItem { icon: &icon::ARCHIVE_BOX, hint: "archive: files you kept, out of the inbox", active: shown == Some(Shown::Archive), badge: None, count: 0, admin: false },
             RailItem { icon: &icon::TRASH_CAN, hint: "trash (right-click: empty it)", active: shown == Some(Shown::Trash), badge: badge(trash), count: trash, admin: false },
+            RailItem { icon: &icon::TRASH_GONE, hint: "deleted for good: what you deleted permanently, to download it again", active: shown == Some(Shown::Deleted), badge: None, count: 0, admin: false },
             RailItem { icon: &icon::IMPORT, hint: "downloader: import files, urls, galleries", active: tab.kind == "downloader", badge: None, count: 0, admin: false },
             RailItem { icon: &icon::CALENDAR_CHECK, hint: "subscriptions: searches that repeat (right-click: pause all)", active: tab.kind == "subscriptions", badge: None, count: 0, admin: false },
-            RailItem { icon: &icon::DUPLICATES, hint: "duplicates: decide the pairs that look alike", active: tab.kind == "duplicates", badge: None, count: 0, admin: true },
-            RailItem { icon: &icon::QUALITY, hint: "low quality: small pictures and enlarged ones", active: tab.kind == "quality", badge: None, count: 0, admin: true },
-            RailItem { icon: &icon::BAR_CHART, hint: "statistics", active: tab.kind == "stats", badge: None, count: 0, admin: true },
-            RailItem { icon: &icon::ROUND_KEY, hint: "agents & access keys", active: tab.kind == "keys", badge: None, count: 0, admin: true },
-            RailItem { icon: &icon::USERS, hint: "accounts: who signs in, sign-up, invites, kicks and bans", active: tab.kind == "accounts", badge: None, count: 0, admin: true },
-            RailItem { icon: &icon::AUDIT, hint: "logs: what was done, by whom, with undo; and the server's own log", active: tab.kind == "audit", badge: None, count: 0, admin: true },
-            RailItem { icon: &icon::COG, hint: "settings: network routes, limits, cookies, tag rules", active: tab.kind == "settings", badge: None, count: 0, admin: true },
+            RailItem { icon: &icon::DUPLICATES, hint: "duplicates: decide the pairs that look alike", active: tab.kind == "duplicates", badge: None, count: 0, admin: false },
+            RailItem { icon: &icon::QUALITY, hint: "low quality: small pictures and enlarged ones", active: tab.kind == "quality", badge: None, count: 0, admin: false },
             RailItem { icon: &icon::REFRESH, hint: "refresh statistics", active: false, badge: None, count: 0, admin: false },
+            RailItem { icon: &icon::COG, hint: "settings: deleted files, tags, stream mode, background pictures", active: tab.kind == "settings", badge: None, count: 0, admin: false },
         ];
         // devices or experiments open over the page: only their button is lit
         let mut rail = rail;
@@ -2370,11 +2408,11 @@ impl Shell {
             n.set_nexus(false);
         }
         let pill_picture = self.pill_picture.frame(&s.client, &s.connection.hyrust, &cards, &self.config.downloads, &ctx);
-        let bars = Bars {
+        let mut bars = Bars {
             behind,
             glow: None,
             view: View::Hyrust,
-            nexus: false,
+            face: Face::Files,
             // the address in use: its home network one when on it
             name: if s.via.is_empty() { self.title_of(&s.connection.name, &s.connection.hyrust, self.config.host.api_port) } else { config::host_of(&s.via).to_string() },
             address: s.connection.hyrust_address().unwrap_or_default(),
@@ -2384,8 +2422,8 @@ impl Shell {
             rail,
             server: self.server_open,
             experiments: self.experiments_open,
-            // the management view's own: both always offered
-            offer: (true, true),
+            // in Control, with the server's other pages
+            offer: (false, false),
             places: self.places(View::Hyrust, &s.connection),
             tabs,
             active,
@@ -2394,11 +2432,7 @@ impl Shell {
             status: match (&tab.page, &tab.downloader, &tab.subs) {
                 _ if self.server_open => self.server_status(),
                 _ if s.note.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(8)) => s.note.as_ref().map(|(said, _)| said.clone()).unwrap_or_default(),
-                _ if tab.stats.is_some() => tab.stats.as_ref().map(StatsPage::status).unwrap_or_default(),
-                _ if tab.keys.is_some() => tab.keys.as_ref().map(KeysPage::status).unwrap_or_default(),
-                _ if tab.audit.is_some() => tab.audit.as_ref().map(AuditPage::status).unwrap_or_default(),
-                _ if tab.accounts.is_some() => tab.accounts.as_ref().map(AccountsPage::status).unwrap_or_default(),
-                _ if tab.settings.is_some() => tab.settings.as_ref().map(SettingsPage::status).unwrap_or_default(),
+                _ if tab.kind == "settings" => s.settings.as_ref().map(FilesSettings::status).unwrap_or_default(),
                 _ if tab.duplicates.is_some() => tab.duplicates.as_ref().map(DuplicatesPage::status).unwrap_or_default(),
                 (_, Some(d), _) => d.status(),
                 (_, _, Some(subs)) => subs.status(),
@@ -2411,36 +2445,23 @@ impl Shell {
                 (Some(page), _, _) => page.loading().then_some("searching"),
                 _ => None,
             },
-            account: Some(Who { name: s.who.clone(), role: Some(s.role.clone()), line: if s.session { String::new() } else { "key".to_string() }, picture: s.picture.clone(), guest: false }),
+            account: Some(Who { name: s.who.clone(), role: Some(s.role.clone()), line: if s.session { String::new() } else { "key".to_string() }, picture: s.picture.clone() }),
             bell: s.notices.as_ref().map(|n| (n.unread(), n.panel_open())),
             sync: Some(s.sync),
             live: None,
             who: format!("{} ({}) \u{b7} Hyrust {}", s.who, s.role, s.version),
             downloads: Some(DownloadsBar { picture: pill_picture, cards, acknowledged: self.config.downloads.clone(), open: s.downloads_open }),
         };
+        // said as long as it is on, so it is not left on unnoticed
+        if let_in && !self.server_open && s.note.as_ref().is_none_or(|(_, at)| at.elapsed() >= Duration::from_secs(8)) {
+            if !bars.status.is_empty() {
+                bars.status += " \u{b7} ";
+            }
+            bars.status += "deleted files are let back in";
+        }
         let space = app_frame(ui, acts, &bars, &mut pressed, |ui, space, _| match (&mut tab.page, &mut tab.downloader, &mut tab.subs) {
-            _ if tab.stats.is_some() => {
-                if let Some(stats) = &mut tab.stats {
-                    stats.ui(ui, space);
-                }
-            }
-            _ if tab.keys.is_some() => {
-                if let Some(keys) = &mut tab.keys {
-                    keys.ui(ui, space);
-                }
-            }
-            _ if tab.audit.is_some() => {
-                if let Some(audit) = &mut tab.audit {
-                    audit.ui(ui, space);
-                }
-            }
-            _ if tab.accounts.is_some() => {
-                if let Some(accounts) = &mut tab.accounts {
-                    accounts.ui(ui, space);
-                }
-            }
-            _ if tab.settings.is_some() => {
-                if let Some(settings) = &mut tab.settings {
+            _ if tab.kind == "settings" => {
+                if let Some(settings) = &mut s.settings {
                     settings.ui(ui, space);
                 }
             }
@@ -2463,9 +2484,9 @@ impl Shell {
         self.page_area = space;
         // the user card's cog opens the account's own panel (where you are
         // signed in, password, recovery code), and so does the card; only an
-        // account has those, so for a key the cog is the settings page
+        // account has those, so for a key the cog is the server's settings
         if pressed.cog && !s.session {
-            pressed.rail = Some((12, None));
+            self.open_control(0, acts);
         }
         if (pressed.account.is_some() || pressed.cog) && s.session {
             s.account = Some(Account::new(s.client.clone(), format!("{} ({})", s.who, s.role), &ctx));
@@ -2492,7 +2513,11 @@ impl Shell {
             self.setup = None;
             acts.push(Action::Leave(View::Hyrust, false));
         }
-        const BUTTONS: [Shown; 4] = [Shown::Files, Shown::Inbox, Shown::Archive, Shown::Trash];
+        const BUTTONS: [Shown; 5] = [Shown::Files, Shown::Inbox, Shown::Archive, Shown::Trash, Shown::Deleted];
+        /// The rail's after those; the empty one is the counts', not a page.
+        const PAGES: [&str; 6] = ["downloader", "subscriptions", "duplicates", "quality", "", "settings"];
+        const SUBSCRIPTIONS: usize = BUTTONS.len() + 1;
+        const COUNTS: usize = BUTTONS.len() + 4;
         let mut again = tab.page.as_mut().is_some_and(SearchPage::take_changed) | tab.downloader.as_mut().is_some_and(DownloaderPage::take_changed);
         // the server is told of a changed search a moment after it settles
         if let Some(query) = tab.page.as_ref().map(SearchPage::query)
@@ -2514,7 +2539,7 @@ impl Shell {
         let mut open_job = tab.downloader.as_mut().and_then(DownloaderPage::take_opened).or_else(|| tab.subs.as_mut().and_then(SubscriptionsPage::take_opened));
         // the notices: the bell, its panel, the toasts above the status bar
         // and the site-setup dialog, and what their buttons ask for
-        let (mut notice_inbox, mut notice_kind) = (false, None);
+        let (mut notice_inbox, mut notice_kind, mut control) = (false, None, false);
         {
             let notices = s.notices.get_or_insert_with(|| crate::notices::Notices::new(s.client.clone()));
             // `INBOX_REMINDER_AT`: once a visit, when the inbox has piled up
@@ -2537,11 +2562,11 @@ impl Shell {
                 notices.toggle();
             }
             let bottom = ctx.content_rect().bottom() - 32.0;
-            for press in notices.overlays(&ctx, pressed.bell.map(|(rect, _)| rect), bottom) {
+            for press in notices.overlays(&ctx, pressed.bell.map(|(rect, _)| rect), bottom).into_iter().chain(self.notice_wanted.take()) {
                 match press {
                     crate::notices::Press::OpenJob(job, name) => open_job = Some((job, name)),
                     crate::notices::Press::OpenInbox => notice_inbox = true,
-                    crate::notices::Press::OpenSettings => notice_kind = Some("settings"),
+                    crate::notices::Press::OpenSettings => control = true,
                     crate::notices::Press::OpenSubscriptions => notice_kind = Some("subscriptions"),
                     // the game library's notices do not show here
                     crate::notices::Press::OpenGame(_) => {}
@@ -2684,18 +2709,18 @@ impl Shell {
             // a rail button shows that in the open page
             Some((at, None)) if at < BUTTONS.len() => open_as = Some(BUTTONS[at]),
             // the downloader's page or the subscriptions', or a new one
-            Some((at @ (4..=12), None)) => {
-                let kind = ["downloader", "subscriptions", "duplicates", "quality", "stats", "keys", "accounts", "audit", "settings"][at - 4];
+            Some((at, None)) if at != COUNTS && at - BUTTONS.len() < PAGES.len() => {
+                let kind = PAGES[at - BUTTONS.len()];
                 // `switchPage`: the open page becomes that page. A rail
                 // button never adds a page (only "new page" and Ctrl+T do)
                 if s.tabs.get(s.active).is_none_or(|t| t.kind != kind) {
                     replace = Some(Tab::of_kind(kind));
                 }
             }
-            Some((13, None)) => again = true,
+            Some((COUNTS, None)) => again = true,
             // a right-click on the subscriptions opens their menu, once the
             // server has said how many run and how many were paused together
-            Some((5, Some(place))) => {
+            Some((SUBSCRIPTIONS, Some(place))) => {
                 s.subs_menu = Some((place, None));
                 let client = s.client.clone();
                 self.spawn(&ctx, move || {
@@ -2711,6 +2736,9 @@ impl Shell {
             _ => {}
         }
         // a notice's "open inbox", "open settings" or "open subscriptions"
+        if control {
+            self.open_control(0, acts);
+        }
         if notice_inbox {
             open_as = Some(Shown::Inbox);
         }
@@ -2850,6 +2878,10 @@ impl Shell {
             Some((server, page)) if server == s.connection.hyrust => (server, page),
             _ => (s.connection.hyrust.clone(), crate::nexus::NexusPage::new(s.client.clone(), &ctx)),
         };
+        if let Some((false, id)) = self.item_wanted {
+            self.item_wanted = None;
+            page.show_game(&ctx, id);
+        }
         if std::mem::take(&mut s.games_changed) {
             page.changed(&ctx);
         }
@@ -2857,7 +2889,8 @@ impl Shell {
         let elsewhere = self.server_open || self.experiments_open;
         let active = page.active();
         let rail = vec![
-            RailItem { icon: &icon::GRID, hint: "library: every game", active: !elsewhere && !page.on_downloads() && !page.on_settings(), badge: None, count: 0, admin: false },
+            RailItem { icon: &icon::GRID, hint: "library: every game", active: !elsewhere && !page.on_downloads() && !page.on_settings() && !page.on_collections(), badge: None, count: 0, admin: false },
+            RailItem { icon: &icon::LAYERS, hint: "collections: sets of games you name", active: !elsewhere && page.on_collections(), badge: None, count: 0, admin: false },
             RailItem {
                 icon: &icon::DOWNLOAD_RAIL,
                 hint: "downloads: site checks, downloads to the server, installs here",
@@ -2866,7 +2899,7 @@ impl Shell {
                 count: active as u64,
                 admin: false,
             },
-            RailItem { icon: &icon::COG, hint: "settings: where games, archives and pictures are kept", active: !elsewhere && page.on_settings(), badge: None, count: 0, admin: false },
+            RailItem { icon: &icon::COG, hint: "settings: where games, archives and pictures are kept, stream mode", active: !elsewhere && page.on_settings(), badge: None, count: 0, admin: false },
         ];
         let mut pressed = Pressed::default();
         // the game library's own work and notices, not the files'
@@ -2883,7 +2916,7 @@ impl Shell {
             behind: None,
             glow: None,
             view: View::Hyrust,
-            nexus: true,
+            face: Face::Nexus,
             // the address in use: its home network one when on it
             name: if s.via.is_empty() { self.title_of(&s.connection.name, &s.connection.hyrust, self.config.host.api_port) } else { config::host_of(&s.via).to_string() },
             address: s.connection.hyrust_address().unwrap_or_default(),
@@ -2893,7 +2926,7 @@ impl Shell {
             rail,
             server: self.server_open,
             experiments: self.experiments_open,
-            offer: (true, true),
+            offer: (false, false),
             places: self.places(View::Hyrust, &s.connection),
             tabs: vec![(
                 if self.server_open {
@@ -2902,14 +2935,18 @@ impl Shell {
                     self.experiments.title()
                 } else if page.on_settings() {
                     "settings".to_string()
+                } else if page.on_collections() {
+                    "collections".to_string()
                 } else if page.on_downloads() {
                     "downloads".to_string()
                 } else {
                     "games".to_string()
                 },
-                count.filter(|_| !elsewhere && !page.on_downloads() && !page.on_settings()).map(|n| commas(n as u64)),
+                count.filter(|_| !elsewhere && !page.on_downloads() && !page.on_settings() && !page.on_collections()).map(|n| commas(n as u64)),
                 if page.on_settings() && !elsewhere {
                     &icon::COG
+                } else if page.on_collections() && !elsewhere {
+                    &icon::LAYERS
                 } else if page.on_downloads() && !elsewhere {
                     &icon::DOWNLOAD_RAIL
                 } else {
@@ -2921,7 +2958,7 @@ impl Shell {
             pills: count.map(|n| vec![("games", commas(n as u64), None)]).unwrap_or_default(),
             status: if self.server_open { self.server_status() } else { page.status() },
             busy: page.loading().then_some("reading"),
-            account: Some(Who { name: s.who.clone(), role: Some(s.role.clone()), line: if s.session { String::new() } else { "key".to_string() }, picture: s.picture.clone(), guest: false }),
+            account: Some(Who { name: s.who.clone(), role: Some(s.role.clone()), line: if s.session { String::new() } else { "key".to_string() }, picture: s.picture.clone() }),
             bell: s.notices.as_ref().map(|n| (n.unread(), n.panel_open())),
             sync: Some(s.sync),
             live: None,
@@ -2936,8 +2973,9 @@ impl Shell {
         if pressed.rail.is_some() || pressed.tab.is_some() {
             (self.server_open, self.experiments_open) = (false, false);
             match pressed.rail {
-                Some((1, _)) => page.downloads(),
-                Some((2, _)) => page.settings(),
+                Some((1, _)) => page.show_collections(),
+                Some((2, _)) => page.downloads(),
+                Some((3, _)) => page.settings(),
                 Some(_) => page.library(),
                 None => {}
             }
@@ -2990,6 +3028,251 @@ impl Shell {
             s.account = None;
         }
         self.nexus = Some((server, page));
+        self.hyrust_in = Some(s);
+    }
+
+    // ------------------------------------------------------ Vellum
+
+    /// Vellum, the stories, on the management view's connection: its own
+    /// rail and page in the same frame, with the same bell and account.
+    fn vellum_page(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        let Some(mut s) = self.hyrust_in.take() else { return };
+        let ctx = ui.ctx().clone();
+        if !s.picture_asked {
+            s.picture_asked = true;
+            let (client, server) = (s.client.clone(), s.connection.hyrust.clone());
+            self.spawn(&ctx, move || Msg::Picture(server, client.my_picture().ok().flatten().and_then(|bytes| crate::search::decode(&bytes))));
+        }
+        self.hear(&mut s, &ctx);
+        let (server, mut page) = match self.vellum.take() {
+            Some((server, page)) if server == s.connection.hyrust => (server, page),
+            _ => (s.connection.hyrust.clone(), crate::vellum::VellumPage::new(s.client.clone(), &ctx)),
+        };
+        if std::mem::take(&mut s.stories_changed) {
+            page.changed(&ctx);
+        }
+        if let Some((true, id)) = self.item_wanted {
+            self.item_wanted = None;
+            page.open_story(&ctx, id);
+        }
+        let count = page.count();
+        let elsewhere = self.server_open || self.experiments_open;
+        let on = if elsewhere || page.reading().is_some() { usize::MAX } else { page.on() };
+        let rail = vec![
+            RailItem { icon: &icon::BOOK, hint: "library: every story", active: on == 0, badge: None, count: 0, admin: false },
+            RailItem { icon: &icon::USERS, hint: "authors", active: on == 1, badge: None, count: 0, admin: false },
+            RailItem { icon: &icon::TAG, hint: "tags: rename, merge or take off", active: on == 2, badge: None, count: 0, admin: false },
+            RailItem { icon: &icon::COG, hint: "settings: how stories read, stream mode, moving from old Vellum", active: on == 3, badge: None, count: 0, admin: false },
+        ];
+        let mut pressed = Pressed::default();
+        if let Some(n) = s.notices.as_mut() {
+            n.set_nexus(false);
+        }
+        let (tab, tab_icon): (String, &'static icon::Icon) = if self.server_open {
+            ("devices".to_string(), &icon::GRID)
+        } else if self.experiments_open {
+            (self.experiments.title(), &icon::GRID)
+        } else if let Some(title) = page.reading() {
+            (title, &icon::BOOK)
+        } else {
+            match page.on() {
+                1 => ("authors".to_string(), &icon::USERS),
+                2 => ("tags".to_string(), &icon::TAG),
+                3 => ("settings".to_string(), &icon::COG),
+                _ => ("stories".to_string(), &icon::BOOK),
+            }
+        };
+        let bars = Bars {
+            behind: None,
+            glow: None,
+            view: View::Hyrust,
+            face: Face::Vellum,
+            name: if s.via.is_empty() { self.title_of(&s.connection.name, &s.connection.hyrust, self.config.host.api_port) } else { config::host_of(&s.via).to_string() },
+            address: s.connection.hyrust_address().unwrap_or_default(),
+            via: s.via.clone(),
+            up: !s.resting && s.live.as_ref().is_none_or(Live::up) && s.pulse.as_ref().is_none_or(Pulse::up),
+            pulse: s.pulse.as_ref().map(Pulse::view),
+            rail,
+            server: self.server_open,
+            experiments: self.experiments_open,
+            offer: (false, false),
+            places: self.places(View::Hyrust, &s.connection),
+            tabs: vec![(tab, count.filter(|_| on == 0).map(|n| commas(n as u64)), tab_icon)],
+            active: 0,
+            many: false,
+            pills: count.map(|n| vec![("stories", commas(n as u64), None)]).unwrap_or_default(),
+            status: if self.server_open { self.server_status() } else { page.status() },
+            busy: page.loading().then_some("reading"),
+            account: Some(Who { name: s.who.clone(), role: Some(s.role.clone()), line: if s.session { String::new() } else { "key".to_string() }, picture: s.picture.clone() }),
+            bell: s.notices.as_ref().map(|n| (n.unread(), n.panel_open())),
+            sync: Some(s.sync),
+            live: None,
+            who: format!("{} ({}) \u{b7} Hyrust {}", s.who, s.role, s.version),
+            downloads: None,
+        };
+        let space = app_frame(ui, acts, &bars, &mut pressed, |ui, space, _| page.ui(ui, space));
+        self.page_area = space;
+        if (pressed.account.is_some() || pressed.cog) && s.session {
+            s.account = Some(Account::new(s.client.clone(), format!("{} ({})", s.who, s.role), &ctx));
+        }
+        if pressed.rail.is_some() || pressed.tab.is_some() {
+            (self.server_open, self.experiments_open) = (false, false);
+            match pressed.rail {
+                Some((1, _)) => page.authors(&ctx),
+                Some((2, _)) => page.tags(&ctx),
+                Some((3, _)) => page.settings(&ctx),
+                Some(_) => page.library(),
+                None => {}
+            }
+        } else if self.server_open {
+            self.server_page(ui, space, false, acts);
+        } else if self.experiments_open {
+            let booru = self.booru_in.as_ref().map(|b| b.booru.clone());
+            self.experiments.ui(ui, space, booru.as_ref());
+        }
+        {
+            let notices = s.notices.get_or_insert_with(|| crate::notices::Notices::new(s.client.clone()));
+            if pressed.bell.is_some_and(|(_, clicked)| clicked) {
+                notices.toggle();
+            }
+            let bottom = ctx.content_rect().bottom() - 32.0;
+            for press in notices.overlays(&ctx, pressed.bell.map(|(rect, _)| rect), bottom) {
+                self.follow_notice(press, acts);
+            }
+        }
+        if let Some(account) = &mut s.account
+            && !account.ui(&ctx)
+        {
+            s.account = None;
+        }
+        self.vellum = Some((server, page));
+        self.hyrust_in = Some(s);
+    }
+
+    // ------------------------------------------------------ Control
+
+    /// Open one of Control's pages, by its place in [`crate::control::PAGES`].
+    fn open_control(&mut self, page: usize, acts: &mut Vec<Action>) {
+        self.control_wanted = Some(page);
+        acts.push(Action::Face(Face::Control));
+    }
+
+    /// What was pressed in a notice in Control or Vellum: the view that has
+    /// it opens, with it.
+    fn follow_notice(&mut self, press: crate::notices::Press, acts: &mut Vec<Action>) {
+        use crate::notices::Press;
+        (self.server_open, self.experiments_open) = (false, false);
+        match press {
+            Press::OpenSettings => self.open_control(0, acts),
+            Press::OpenGame(game) => {
+                self.item_wanted = Some((false, game));
+                acts.push(Action::Face(Face::Nexus));
+            }
+            files => {
+                self.notice_wanted = Some(files);
+                acts.push(Action::Face(Face::Files));
+            }
+        }
+    }
+
+    /// Control, the server's own pages, on the management view's connection:
+    /// what is changed here is changed for every view. Devices and
+    /// Experiments are offered at its rail's foot.
+    fn control_page(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        let Some(mut s) = self.hyrust_in.take() else { return };
+        let ctx = ui.ctx().clone();
+        if !s.picture_asked {
+            s.picture_asked = true;
+            let (client, server) = (s.client.clone(), s.connection.hyrust.clone());
+            self.spawn(&ctx, move || Msg::Picture(server, client.my_picture().ok().flatten().and_then(|bytes| crate::search::decode(&bytes))));
+        }
+        self.hear(&mut s, &ctx);
+        let (server, mut page) = match self.control.take() {
+            Some((server, page)) if server == s.connection.hyrust => (server, page),
+            _ => (s.connection.hyrust.clone(), ControlPage::new(s.client.clone())),
+        };
+        if let Some(at) = self.control_wanted.take() {
+            page.open(at);
+        }
+        let elsewhere = self.server_open || self.experiments_open;
+        let pages = crate::control::PAGES;
+        let rail = pages.iter().enumerate().map(|(i, (_, icon, hint))| RailItem { icon, hint, active: !elsewhere && page.on() == i, badge: None, count: 0, admin: false }).collect();
+        let tab = if self.server_open {
+            ("devices".to_string(), None, &icon::SERVER)
+        } else if self.experiments_open {
+            (self.experiments.title(), None, &icon::BEAKER)
+        } else {
+            (pages[page.on()].0.to_string(), None, pages[page.on()].1)
+        };
+        let mut pressed = Pressed::default();
+        if let Some(n) = s.notices.as_mut() {
+            n.set_nexus(false);
+        }
+        let bars = Bars {
+            behind: None,
+            glow: None,
+            view: View::Hyrust,
+            face: Face::Control,
+            name: if s.via.is_empty() { self.title_of(&s.connection.name, &s.connection.hyrust, self.config.host.api_port) } else { config::host_of(&s.via).to_string() },
+            address: s.connection.hyrust_address().unwrap_or_default(),
+            via: s.via.clone(),
+            up: !s.resting && s.live.as_ref().is_none_or(Live::up) && s.pulse.as_ref().is_none_or(Pulse::up),
+            pulse: s.pulse.as_ref().map(Pulse::view),
+            rail,
+            server: self.server_open,
+            experiments: self.experiments_open,
+            offer: (true, true),
+            places: self.places(View::Hyrust, &s.connection),
+            tabs: vec![tab],
+            active: 0,
+            many: false,
+            pills: Vec::new(),
+            status: if self.server_open { self.server_status() } else { page.status() },
+            busy: None,
+            account: Some(Who { name: s.who.clone(), role: Some(s.role.clone()), line: if s.session { String::new() } else { "key".to_string() }, picture: s.picture.clone() }),
+            bell: s.notices.as_ref().map(|n| (n.unread(), n.panel_open())),
+            sync: None,
+            live: None,
+            who: format!("{} ({}) \u{b7} Hyrust {}", s.who, s.role, s.version),
+            downloads: None,
+        };
+        let space = app_frame(ui, acts, &bars, &mut pressed, |ui, space, _| {
+            if !elsewhere {
+                page.ui(ui, space);
+            }
+        });
+        self.page_area = space;
+        if (pressed.account.is_some() || pressed.cog) && s.session {
+            s.account = Some(Account::new(s.client.clone(), format!("{} ({})", s.who, s.role), &ctx));
+        }
+        if pressed.rail.is_some() || pressed.tab.is_some() {
+            (self.server_open, self.experiments_open) = (false, false);
+            if let Some((at, _)) = pressed.rail {
+                page.open(at);
+            }
+        } else if self.server_open {
+            self.server_page(ui, space, false, acts);
+        } else if self.experiments_open {
+            // presence and messages go through the booru view's connection
+            let booru = self.booru_in.as_ref().map(|b| b.booru.clone());
+            self.experiments.ui(ui, space, booru.as_ref());
+        }
+        {
+            let notices = s.notices.get_or_insert_with(|| crate::notices::Notices::new(s.client.clone()));
+            if pressed.bell.is_some_and(|(_, clicked)| clicked) {
+                notices.toggle();
+            }
+            let bottom = ctx.content_rect().bottom() - 32.0;
+            for press in notices.overlays(&ctx, pressed.bell.map(|(rect, _)| rect), bottom) {
+                self.follow_notice(press, acts);
+            }
+        }
+        if let Some(account) = &mut s.account
+            && !account.ui(&ctx)
+        {
+            s.account = None;
+        }
+        self.control = Some((server, page));
         self.hyrust_in = Some(s);
     }
 
@@ -3110,6 +3393,14 @@ impl Shell {
                 .map(|c| crate::shared_games::Target { name: if c.name.is_empty() { c.hyrust.clone() } else { c.name.clone() }, address: c.hyrust.clone(), credential: c.credential.clone() })
                 .collect(),
         );
+        // playing a game from here takes the same server's management API:
+        // the one connected to, or the one saved with this booru. Never one
+        // guessed from the booru's address: the credential goes there, and
+        // another library's server may be what answers
+        let same = |c: &Connection| !c.hyrust.trim().is_empty() && c.booru_address().is_some_and(|b| b.trim_end_matches('/') == s.connection.booru.trim_end_matches('/'));
+        let open = self.hyrust_in.as_ref().filter(|h| same(&h.connection));
+        let address = open.map(|h| &h.connection).into_iter().chain(&self.config.connections).find(|c| same(c)).map_or(String::new(), |c| c.hyrust.clone());
+        s.site.set_manager(&address, &s.connection.credential, open.map(|h| &h.client));
         let games = s.site.games_shared(ui.ctx());
         let favourites = s.site.favourites().filter(|n| *n > 0).map(compact);
         let (sync, sync_state) = crate::site::sync_state(&s.site);
@@ -3126,7 +3417,7 @@ impl Shell {
             behind: None,
             glow,
             view: View::Booru,
-            nexus: false,
+            face: Face::Files,
             name: if s.via.is_empty() { self.title_of(&s.connection.name, &s.connection.booru, self.config.host.booru_port) } else { config::host_of(&s.via).to_string() },
             address: s.connection.booru_address().unwrap_or_default(),
             via: s.via.clone(),
@@ -3183,7 +3474,6 @@ impl Shell {
                     _ => "key".to_string(),
                 },
                 picture: s.site.my_picture(ui.ctx()),
-                guest: s.me.kind == "guest",
             }),
             bell: None,
             sync: None,
@@ -3306,23 +3596,27 @@ enum Switch {
     Boxed(f32),
 }
 
-/// The choice between the two views.
-fn view_switch(ui: &mut Ui, view: View, nexus: bool, acts: &mut Vec<Action>, size: Switch) {
+/// The choice between the views: the management view's faces, Control first,
+/// then the booru (last since Vellum came, the owner 2026-12-15).
+fn view_switch(ui: &mut Ui, view: View, face: Face, acts: &mut Vec<Action>, size: Switch) {
+    // Control first: what is changed there changes all the others
+    const FACES: [Face; 4] = [Face::Control, Face::Files, Face::Nexus, Face::Vellum];
+    let booru = FACES.len();
     let mut at = match view {
-        View::Booru => 1,
-        View::Hyrust if nexus => 2,
-        View::Hyrust => 0,
+        View::Booru => booru,
+        View::Hyrust => FACES.iter().position(|f| *f == face).unwrap_or(1),
     };
-    let options = ["Hyrust", "Booru", "Nexus"];
+    let options = ["Control", "Hyrust", "Nexus", "Vellum", "Booru"];
     let changed = match size {
         Switch::Large => kit::segmented_large(ui, "view", &mut at, &options),
         Switch::Boxed(height) => kit::segmented_boxed(ui, "view", &mut at, &options, height),
     };
     if changed {
-        // Nexus is the management view's connection showing the game library
-        acts.push(Action::Switch(if at == 1 { View::Booru } else { View::Hyrust }));
-        if at != 1 {
-            acts.push(Action::Nexus(at == 2));
+        // Control, Nexus and Vellum are the management view's connection
+        // showing the server's pages, the game library or the stories
+        acts.push(Action::Switch(if at == booru { View::Booru } else { View::Hyrust }));
+        if let Some(face) = FACES.get(at) {
+            acts.push(Action::Face(*face));
         }
     }
 }
@@ -3352,8 +3646,8 @@ struct Bars {
     /// colour and strength.
     glow: Option<(Color32, f32)>,
     view: View,
-    /// Nexus shows, on the management view's connection.
-    nexus: bool,
+    /// What the management view's connection shows.
+    face: Face,
     /// The server's name, in the title card.
     name: String,
     /// Where it is: pressing the name copies it.
@@ -3411,7 +3705,6 @@ struct Who {
     /// How they are connected: "signed in", "guest", a key's role.
     line: String,
     picture: Option<egui::TextureHandle>,
-    guest: bool,
 }
 
 /// The app frame (`.app`: the rail, then the top bar, the page and the
@@ -3423,6 +3716,8 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
     let t = tokens(ui.ctx());
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
         let all = ui.max_rect();
+        // the two ways out, and Devices and Experiments where they are offered
+        let foot_buttons = 2.0 + f32::from(u8::from(bars.offer.0)) + f32::from(u8::from(bars.offer.1));
         // .rail: 76 wide, padding 18px 0 16px, 8px between buttons
         // the full rail, or in a window too short for it (its buttons, an
         // open admin group's arrow and a button, and the foot) the small one
@@ -3430,7 +3725,7 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
             let grouped = bars.rail.iter().filter(|i| i.admin).count() >= 2;
             let plain = bars.rail.iter().filter(|i| !grouped || !i.admin).count() as f32;
             let step = kit::RAIL_BTN + 8.0;
-            let full = 18.0 + 30.0 + 18.0 + plain * step + 4.0 * step + 16.0;
+            let full = 18.0 + 30.0 + 18.0 + plain * step + foot_buttons * step + 16.0;
             kit::set_rail_small(ui.ctx(), false);
             let group = if grouped { kit::group_least(ui.ctx()) + 8.0 } else { 0.0 };
             kit::set_rail_small(ui.ctx(), all.height() < full + group);
@@ -3451,7 +3746,7 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
         ui.scope_builder(UiBuilder::new().max_rect(inside).layout(Layout::top_down(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             match bars.view {
-                View::Hyrust if t.palette == tokens::Palette::Nexus => kit::logo_in(ui, t.accent_2, t.accent),
+                View::Hyrust if matches!(t.palette, tokens::Palette::Nexus | tokens::Palette::Vellum | tokens::Palette::Control) => kit::logo_in(ui, t.accent_2, t.accent),
                 View::Hyrust => kit::logo(ui),
                 View::Booru => kit::logo_in(ui, t.accent_2, t.accent),
             };
@@ -3460,7 +3755,7 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
             // short window they scroll (by the wheel, no bar) so none is
             // lost. The admin pages' fold away into a group of their own,
             // after the others, whose buttons scroll inside it.
-            let foot = 4.0 * btn + 4.0 * 8.0;
+            let foot = foot_buttons * (btn + 8.0);
             let middle = (ui.available_height() - foot).max(btn);
             let admin: Vec<usize> = (0..bars.rail.len()).filter(|&i| bars.rail[i].admin).collect();
             // a group of one is just a button
@@ -3610,7 +3905,7 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
                 kit::tooltip(ui, &name_hit, &hint);
                 if name_hit.clicked() {
                     // the address in use
-                    ui.ctx().copy_text(if bars.via.is_empty() { bars.address.clone() } else { bars.via.clone() });
+                    crate::clip::text(ui.ctx(), if bars.via.is_empty() { bars.address.clone() } else { bars.via.clone() }, "address copied");
                     let now = ui.input(|i| i.time);
                     ui.data_mut(|d| d.insert_temp(copied_at, now));
                 }
@@ -3661,7 +3956,7 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
             let right_w = ui.data(|d| d.get_temp::<f32>(right_id)).unwrap_or(300.0);
             let pills_w = ui.data(|d| d.get_temp::<f32>(pills_id)).unwrap_or(0.0);
             let show_pills = top.width() >= 900.0 && ui.available_width() - right_w - pills_w - 12.0 >= TABS_LEAST;
-            let room = (ui.available_width() - right_w - if show_pills { pills_w } else { 0.0 } - 12.0).max(140.0);
+            let room = (ui.available_width() - right_w - if show_pills { pills_w } else { 0.0 } - 12.0).max(0.0);
             ui.allocate_ui_with_layout(vec2(room, title_h), Layout::left_to_right(Align::Center), |ui| {
                 egui::ScrollArea::horizontal().id_salt("tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -3708,21 +4003,18 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
                 ui.spacing_mut().item_spacing.x = 8.0;
                 // boxes shaped like the tabs and as tall: the switch, who is
                 // here, and the counts
-                view_switch(ui, bars.view, bars.nexus, acts, Switch::Boxed(title_h));
+                view_switch(ui, bars.view, bars.face, acts, Switch::Boxed(title_h));
                 // the saved connections, between the switch and who is here
-                let places: Vec<kit::Place> = bars.places.iter().map(|(_, name, address, here)| kit::Place { name, address, here: *here }).collect();
-                if let Some(i) = kit::connection_box(ui, &places, title_h) {
-                    acts.push(Action::Connection(bars.places[i].0));
+                // (a short bar has no room for them beside who is here: the
+                // rail's connections button has the same list)
+                if top.width() >= 1000.0 {
+                    let places: Vec<kit::Place> = bars.places.iter().map(|(_, name, address, here)| kit::Place { name, address, here: *here }).collect();
+                    if let Some(i) = kit::connection_box(ui, &places, title_h) {
+                        acts.push(Action::Connection(bars.places[i].0));
+                    }
                 }
                 if let Some(who) = &bars.account {
-                    let dot = if !bars.up {
-                        t.danger
-                    } else if who.guest {
-                        t.muted
-                    } else {
-                        kit::tokens::STATE_GOOD
-                    };
-                    let press = kit::user_card(ui, &kit::UserCard { name: &who.name, line: &who.line, role: who.role.as_deref(), picture: who.picture.as_ref(), dot }, title_h);
+                    let press = kit::user_card(ui, &kit::UserCard { name: &who.name, line: &who.line, role: who.role.as_deref(), picture: who.picture.as_ref(), up: bars.up }, title_h);
                     pressed.account = press.card;
                     pressed.cog = press.cog;
                 }
@@ -3793,6 +4085,23 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
+                // `StreamPill`: stream mode at a glance, and its quick switch: last on
+                // the right in every view, whatever else is there (the owner, 2026-12-17)
+                if status.width() >= 900.0 {
+                    let mode = crate::stream::mode();
+                    let pill = kit::state_pill(ui, if mode.on() { "stream mode active" } else { "stream mode" }, if mode.on() { State::Busy } else { State::Waiting });
+                    let press = ui.interact(pill.rect, egui::Id::unique("stream-pill"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let hint = if mode.on() {
+                        let things = crate::stream::showing().things();
+                        format!("{}. Press to turn stream mode off (settings has the tags)", [mode.enabled.then(|| format!("matching {things} are blurred")), mode.hide_enabled.then(|| format!("matching {things} are hidden"))].into_iter().flatten().collect::<Vec<_>>().join("; "))
+                    } else {
+                        "press to turn stream mode back on (settings has the tags)".to_string()
+                    };
+                    kit::tooltip(ui, &press, &hint);
+                    if press.clicked() {
+                        crate::stream::set(mode.toggled());
+                    }
+                }
                 // no "connected" pill: the server card at the top already says so
                 // (owner, 2026-12-09); only a lost connection or work under way
                 match busy_shown(ui.ctx(), bars.busy) {
@@ -3803,21 +4112,6 @@ fn app_frame(ui: &mut Ui, acts: &mut Vec<Action>, bars: &Bars, pressed: &mut Pre
                 if let Some((label, state)) = bars.live.as_ref().filter(|_| status.width() >= 700.0) {
                     let pill = kit::state_pill(ui, label, *state);
                     kit::tooltip(ui, &pill, "whether this app hears the booru's changes as they happen");
-                }
-                // `StreamPill`: stream mode at a glance, and its quick switch
-                if status.width() >= 900.0 {
-                    let mode = crate::stream::mode();
-                    let pill = kit::state_pill(ui, if mode.on() { "stream mode active" } else { "stream mode" }, if mode.on() { State::Busy } else { State::Waiting });
-                    let press = ui.interact(pill.rect, egui::Id::unique("stream-pill"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    let hint = if mode.on() {
-                        format!("{}. Press to turn stream mode off (settings has the tags)", [mode.enabled.then_some("matching pictures are blurred"), mode.hide_enabled.then_some("matching files are hidden")].into_iter().flatten().collect::<Vec<_>>().join("; "))
-                    } else {
-                        "press to turn stream mode back on (settings has the tags)".to_string()
-                    };
-                    kit::tooltip(ui, &press, &hint);
-                    if press.clicked() {
-                        crate::stream::set(mode.toggled());
-                    }
                 }
                 if let Some(sync) = bars.sync.filter(|_| status.width() >= 900.0) {
                     let (label, state, hint) = sync.pill();
@@ -3892,7 +4186,7 @@ fn recover_form(ui: &mut Ui, server: &mut String, name: &mut String, r: &mut Rec
             let (rect, _) = ui.allocate_exact_size(g.size(), egui::Sense::hover());
             ui.painter().galley(rect.min, g, t.text);
             if ui.add(Button::new("Copy").small()).clicked() {
-                ui.ctx().copy_text(code.clone());
+                crate::clip::text(ui.ctx(), code.clone(), "code copied");
             }
         });
         return if ui.add(Button::new("Back to sign in").primary().fill()).clicked() { RecoverPress::Back } else { RecoverPress::Nothing };
@@ -4124,7 +4418,7 @@ fn connect_hyrust(server: String, sign_in: Option<(String, String)>, mut credent
     // network, as a way in should the usual one fail
     let (local, local_booru, proof_key) = if who.role == hyrust_api_types::Role::Owner { find_local(&server, &client, &credential, version.booru_port) } else { Default::default() };
     let connection = Connection { name: name.unwrap_or_else(|| config::host_of(&server).to_string()), hyrust: server, booru, credential, local, local_booru, proof_key };
-    Ok(HyrustSession { client, listed: Some(pages), tabs: Vec::new(), active: 0, connection, version: version.hyrust_version, who: who.name, role: format!("{:?}", who.role).to_lowercase(), session, picture: None, picture_asked: false, stats, rail_menu: None, rail_ask: None, sweeping: false, account: None, live: None, pulse: None, jobs: Arc::new(Vec::new()), jobs_asked: None, stale_jobs: None, stale_stats: None, stale_pages: None, games_changed: false, down_since: None, via: String::new(), tried_other: None, trying_home: false, resting: false, downloads_open: false, subs_menu: None, note: None, notices: None, reminded: false, sync })
+    Ok(HyrustSession { client, listed: Some(pages), tabs: Vec::new(), active: 0, connection, version: version.hyrust_version, who: who.name, role: format!("{:?}", who.role).to_lowercase(), session, picture: None, picture_asked: false, stats, rail_menu: None, rail_ask: None, sweeping: false, account: None, live: None, pulse: None, jobs: Arc::new(Vec::new()), jobs_asked: None, stale_jobs: None, stale_stats: None, stale_pages: None, games_changed: false, stories_changed: false, settings: None, down_since: None, via: String::new(), tried_other: None, trying_home: false, resting: false, downloads_open: false, subs_menu: None, note: None, notices: None, reminded: false, sync })
 }
 
 /// An answer that the server gave, refusing: another address of the same

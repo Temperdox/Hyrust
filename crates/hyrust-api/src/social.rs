@@ -99,6 +99,8 @@ fn approved(c: &Caller) -> Result<u32, ApiError> {
 /// hide from them.
 pub(crate) fn visible(lib: &Library, hidden: Option<&RoaringBitmap>) -> hyrust_library::Result<RoaringBitmap> {
     let mut all = lib.search_bitmap(&["system:everything".to_string()], None, None)?;
+    // the games and stories are posts too
+    all |= lib.booru_item_posts()?;
     if let Some(h) = hidden {
         all -= h;
     }
@@ -196,7 +198,8 @@ async fn avatar(State(state): State<SharedState>, Extension(caller): Extension<C
 fn collection_json(lib: &Library, c: &CollectionInfo, visible: &RoaringBitmap, with_files: bool) -> hyrust_library::Result<Value> {
     let files: Vec<u32> = c.files.iter().copied().filter(|f| visible.contains(*f)).collect();
     let cover = match files.first() {
-        Some(f) => lib.summaries(&[*f])?.first().map(crate::hybooru::post_json),
+        // a game or a story can be the first as well as a file
+        Some(f) => crate::hybooru::posts_json(lib, &[*f])?.into_iter().next(),
         None => None,
     };
     let mut out = json!({

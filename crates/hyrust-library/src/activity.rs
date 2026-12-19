@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use hyrust_api_types::{BytesByKind, GrowthPoint, LibraryActivity, TimelineSeries};
+use hyrust_api_types::{BytesByKind, ContentGrowth, ContentStats, GrowthPoint, LibraryActivity, NameCount, TimelineSeries};
 use hyrust_core::{MimeGroup, now_ms};
 
 use crate::{Library, Result};
@@ -84,7 +84,48 @@ impl Daily {
     }
 }
 
+/// A breakdown's rows, most first; the same count by name.
+pub(crate) fn most_first(counts: BTreeMap<String, u64>) -> Vec<NameCount> {
+    let mut rows: Vec<NameCount> = counts.into_iter().map(|(name, count)| NameCount { name, count }).collect();
+    rows.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    rows
+}
+
 impl Library {
+    /// The games and stories a caller may see, put beside the files'
+    /// figures: what each holds, how many were added each day of the
+    /// activity's days, and how many there were month by month.
+    pub fn with_content(&self, mut activity: LibraryActivity, hidden: &[String]) -> Result<LibraryActivity> {
+        let (games, games_added) = self.game_stats(hidden)?;
+        let (stories, stories_added) = self.story_stats(hidden)?;
+        let mut by_month: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+        let mut daily = [Daily::new(activity.from_ms, activity.days), Daily::new(activity.from_ms, activity.days)];
+        for (which, added) in [&games_added, &stories_added].into_iter().enumerate() {
+            for &at in added {
+                daily[which].add(at);
+                let month = by_month.entry(month_start_ms(at)).or_default();
+                if which == 0 { month.0 += 1 } else { month.1 += 1 }
+            }
+        }
+        // one point a month from the first to now, the months with nothing added included
+        let mut growth = Vec::new();
+        if let Some(&first) = by_month.keys().next() {
+            let (mut m, last) = (first, month_start_ms(now_ms()));
+            let (mut g, mut s) = (0u64, 0u64);
+            while m <= last {
+                let (dg, ds) = by_month.get(&m).copied().unwrap_or_default();
+                (g, s) = (g + dg, s + ds);
+                growth.push(ContentGrowth { month_ms: m, games: g, stories: s });
+                m = next_month_ms(m);
+            }
+        }
+        let [g, s] = daily;
+        activity.daily.push(g.series("games_added"));
+        activity.daily.push(s.series("stories_added"));
+        activity.content = Some(ContentStats { games, stories, growth });
+        Ok(activity)
+    }
+
     /// Count mapping-log events with a timestamp before `ts`, by binary
     /// search over the sequence numbers.
     fn mapping_events_before(&self, ts: u64) -> Result<u64> {
@@ -230,6 +271,7 @@ impl Library {
             subscriptions: read.subscriptions()?.len() as u64,
             jobs: read.jobs()?.len() as u64,
             pages: read.pages()?.len() as u64,
+            content: None,
         })
     }
 }

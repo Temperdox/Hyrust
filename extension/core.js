@@ -496,11 +496,36 @@
   // A game's page added to Hyrust's Nexus (the game library): the server
   // reads it for the title, pictures, tags and downloads. Returns
   // { game, existed, task }; `existed` when a game there has that page.
-  async function addGame(cfg, url) {
+  // The page of a game you deleted from Nexus as a bad game is refused (the
+  // error starts with WAS_DELETED) unless `again`. One deleted and not
+  // marked bad is added like any other.
+  const WAS_DELETED = "You marked this game as bad";
+  async function addGame(cfg, url, again) {
     const problem = validate(cfg, false);
     if (problem) throw new Error(problem + " (click the Hyrust companion icon)");
     if (!/^https?:\/\//.test(url || "")) throw new Error("that is not a web page's address");
-    return call(cfg, "/nexus/games/from-url", { method: "POST", body: JSON.stringify({ url }) });
+    return call(cfg, "/nexus/games/from-url", { method: "POST", body: JSON.stringify({ url, again: Boolean(again) }) });
+  }
+
+  // The sites Nexus knows games on: only their pages are asked about
+  // without a press (gameState), so no other page's address is sent.
+  function gameSite(url) {
+    try {
+      return /(^|\.)(f95zone\.to|dlsite\.com|itch\.io|tfgames\.site)$/i.test(new URL(url).hostname);
+    } catch {
+      return false;
+    }
+  }
+
+  // What Nexus knows of a game's page: "have" (a game in the library),
+  // "deleted" (a game you deleted as bad) or "" (neither, or it cannot be asked).
+  async function gameState(cfg, url) {
+    if (validate(cfg, false)) return "";
+    const body = JSON.stringify([url]);
+    const have = await call(cfg, "/nexus/games/have", { method: "POST", body });
+    if (have.length) return "have";
+    const deleted = await call(cfg, "/nexus/deleted/have", { method: "POST", body });
+    return deleted.length ? "deleted" : "";
   }
 
   // A job as it stands, and (for a job of one item) that item's note.
@@ -517,5 +542,5 @@
     if (cfg.every_hours > 0) chrome.alarms.create("hyrust-send", { periodInMinutes: cfg.every_hours * 60 });
   }
 
-  root.Hyrust = { DEFAULTS, settings, domainList, siteOf, serverOrigin, neededOrigins, validate, collect, test, send, schedule, tagList, bestImage, collectImages, collectPage, followPosts, fetchInPage, plan, upload, items, sendWeb, addGame, job, firstItem, serverBase };
+  root.Hyrust = { DEFAULTS, settings, domainList, siteOf, serverOrigin, neededOrigins, validate, collect, test, send, schedule, tagList, bestImage, collectImages, collectPage, followPosts, fetchInPage, plan, upload, items, sendWeb, addGame, WAS_DELETED, gameSite, gameState, job, firstItem, serverBase, call };
 })(globalThis);

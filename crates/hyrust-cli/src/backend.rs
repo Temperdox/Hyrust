@@ -271,7 +271,7 @@ impl Backend for LocalBackend {
         paths: &[PathBuf],
         opts: &CliImportOptions,
     ) -> Result<ImportSummary> {
-        let files = Library::collect_paths(paths);
+        let files = Library::collect_paths(paths)?;
         self.import_files(&files, opts, &mut |_, _| {})
     }
 
@@ -399,7 +399,7 @@ impl Backend for LocalBackend {
                 .map(|u| u.trim().to_string())
                 .filter(|u| !u.is_empty())
                 .collect(),
-            hyrust_core::JobKind::ImportPaths => Library::collect_paths(&body.paths)
+            hyrust_core::JobKind::ImportPaths => Library::collect_paths(&body.paths)?
                 .into_iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),

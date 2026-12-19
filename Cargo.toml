@@ -19,6 +19,8 @@ hyrust-library = { path = "crates/hyrust-library" }
 hyrust-net = { path = "crates/hyrust-net" }
 hyrust-jobs = { path = "crates/hyrust-jobs" }
 hyrust-nexus = { path = "crates/hyrust-nexus" }
+hyrust-vellum = { path = "crates/hyrust-vellum" }
+hyrust-localize = { path = "crates/hyrust-localize" }
 hyrust-downloader = { path = "crates/hyrust-downloader" }
 hyrust-api = { path = "crates/hyrust-api" }
 hyrust-api-types = { path = "crates/hyrust-api-types" }

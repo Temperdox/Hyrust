@@ -57,6 +57,80 @@ pub struct Post {
     /// from a server that works them out; absent while not done yet.
     #[serde(default)]
     pub colour: Option<String>,
+    /// A game's or story's post: what it is (none for a file's). Its
+    /// `sha256` is then a key made here (`item-<id>-<cover>`), so pictures
+    /// are asked for as a file's are.
+    #[serde(default)]
+    pub item: Option<Box<PostItem>>,
+}
+
+/// A game (Nexus) or story (Vellum) the booru lists among the files.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct PostItem {
+    /// `game` or `story`.
+    #[serde(default)]
+    pub kind: String,
+    /// Its id in Nexus or Vellum.
+    #[serde(default)]
+    pub id: u64,
+    #[serde(default)]
+    pub title: String,
+    /// The developers, or the author.
+    #[serde(default)]
+    pub by: String,
+    #[serde(default)]
+    pub site: String,
+    /// A game's cover (a picture's name), empty when it has none.
+    #[serde(default)]
+    pub cover: String,
+    #[serde(default)]
+    pub words: u64,
+    #[serde(default)]
+    pub chapters: u32,
+    #[serde(default)]
+    pub summary: String,
+    // what its own page has besides
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub screenshots: Vec<String>,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub chapter_titles: Vec<String>,
+    #[serde(default)]
+    pub rating: String,
+    #[serde(default)]
+    pub published: String,
+    /// The wide picture over a game's page (a picture's name).
+    #[serde(default)]
+    pub banner: String,
+    /// The story's score on its site, and its author's page there.
+    #[serde(default)]
+    pub score: i64,
+    #[serde(default)]
+    pub by_url: String,
+}
+
+/// A chapter of a story's post: its text is HTML kept to a reader's tags.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct PostChapter {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub html: String,
+}
+
+/// The key of a game's picture by its name (a game's screenshot, or cover).
+pub fn item_picture_key(post: u32, name: &str) -> String {
+    format!("item-{post}-{name}")
+}
+
+/// The picture a key made by [`item_picture_key`] names; None for a file's hash.
+fn item_picture(key: &str) -> Option<&str> {
+    key.strip_prefix("item-").and_then(|k| k.split_once('-')).map(|(_, name)| name)
 }
 
 /// A flag the server may send as null: that is false.
@@ -65,6 +139,22 @@ fn null_as_false<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<
 }
 
 impl Post {
+    /// A game's or story's post takes its key here (see [`Post::item`]).
+    fn keyed(mut self) -> Self {
+        if let Some(i) = &self.item {
+            self.sha256 = item_picture_key(self.id, &i.cover);
+        }
+        self
+    }
+
+    pub fn is_game(&self) -> bool {
+        self.item.as_ref().is_some_and(|i| i.kind == "game")
+    }
+
+    pub fn is_story(&self) -> bool {
+        self.item.as_ref().is_some_and(|i| i.kind == "story")
+    }
+
     pub fn is_video(&self) -> bool {
         self.mime.starts_with("video") || matches!(self.extension.trim_start_matches('.').to_ascii_lowercase().as_str(), "mp4" | "webm" | "mkv" | "mov" | "m4v" | "avi")
     }
@@ -296,8 +386,9 @@ impl Booru {
 
     /// A page of what a place lists, in the order `surprise` gives when
     /// there is one (see [`Self::posts`] for the rest).
-    pub fn listing(&self, query: &str, page: usize, place: Place, surprise: Option<u64>) -> Result<Posts> {
-        let mut q = vec![("query", query.to_string()), ("page", page.to_string())];
+    /// `kind` is what it holds: `all`, `art`, `games` or `stories`.
+    pub fn listing(&self, query: &str, page: usize, place: Place, surprise: Option<u64>, kind: &str) -> Result<Posts> {
+        let mut q = vec![("query", query.to_string()), ("page", page.to_string()), ("kind", kind.to_string())];
         match place {
             Place::All => {}
             Place::Feed => q.push(("feed", "true".to_string())),
@@ -307,7 +398,9 @@ impl Booru {
         if let Some(n) = surprise {
             q.push(("surprise", n.to_string()));
         }
-        self.inner.get_json("/api/post", &q)
+        let mut got: Posts = self.inner.get_json("/api/post", &q)?;
+        got.posts = got.posts.into_iter().map(Post::keyed).collect();
+        Ok(got)
     }
 
     /// When the server was running (`/api/uptime`); an error from a
@@ -319,11 +412,24 @@ impl Booru {
     /// One post with its tags. A post that is not there (or not for this
     /// caller) is `None`.
     pub fn post(&self, id: u32) -> Result<Option<PostDetail>> {
-        match self.inner.get_json(&format!("/api/post/{id}"), &[]) {
-            Ok(post) => Ok(Some(post)),
+        match self.inner.get_json::<PostDetail>(&format!("/api/post/{id}"), &[]) {
+            Ok(mut post) => {
+                post.post = post.post.keyed();
+                Ok(Some(post))
+            }
             Err(crate::ClientError::Api { status: 404, .. }) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// A chapter (from 0) of the story a post is.
+    pub fn story_chapter(&self, post: u32, at: usize) -> Result<PostChapter> {
+        self.inner.get_json(&format!("/api/story/{post}/chapters/{at}"), &[])
+    }
+
+    /// The picture kept of a story's author, if there is one.
+    pub fn story_author_image(&self, post: u32) -> Result<Vec<u8>> {
+        self.inner.get_bytes(&format!("/api/story/{post}/author-image"))
     }
 
     /// Every post a query finds, ids only. A query that cannot be read
@@ -613,16 +719,34 @@ impl Booru {
         Ok(tags)
     }
 
+    /// A game's picture by its key: its own (Nexus keeps it small enough
+    /// to stand for every copy). A story, or a game with no cover, has none.
+    fn item_bytes(&self, name: &str) -> Result<Vec<u8>> {
+        if name.is_empty() {
+            return Err(crate::ClientError::Api { status: 404, message: "no picture".into() });
+        }
+        self.inner.get_bytes(&format!("/api/item-image/{name}"))
+    }
+
     pub fn thumbnail(&self, sha256: &str) -> Result<Vec<u8>> {
+        if let Some(name) = item_picture(sha256) {
+            return self.item_bytes(name);
+        }
         self.inner.get_bytes(&format!("/files/t{sha256}"))
     }
 
     /// The reduced copy shown in a viewer.
     pub fn preview(&self, sha256: &str) -> Result<Vec<u8>> {
+        if let Some(name) = item_picture(sha256) {
+            return self.item_bytes(name);
+        }
         self.inner.get_bytes(&format!("/files/p{sha256}"))
     }
 
     pub fn file(&self, sha256: &str) -> Result<Vec<u8>> {
+        if let Some(name) = item_picture(sha256) {
+            return self.item_bytes(name);
+        }
         self.inner.get_bytes(&format!("/files/f{sha256}"))
     }
 

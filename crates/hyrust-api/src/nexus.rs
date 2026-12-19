@@ -63,6 +63,65 @@ pub async fn tags(
     Ok(Json(blocking(move || lib.game_tags(&q.like, &hidden, q.limit.unwrap_or(30))).await?))
 }
 
+/// `GET /nexus/collections`: the collections and how many games each has
+/// among those the caller sees; ones with no game only for who can edit.
+pub async fn collections(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<Vec<hyrust_api_types::GameCollection>>> {
+    caller.require(Permission::SearchForAndFetchFiles)?;
+    collections_for(&state, &caller).await
+}
+
+async fn collections_for(state: &SharedState, caller: &Caller) -> ApiResult<Json<Vec<hyrust_api_types::GameCollection>>> {
+    let hidden = hidden(state, caller).await?;
+    let empty_too = caller.require(Permission::EditFileTags).is_ok();
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.game_collections(&hidden, empty_too)).await?))
+}
+
+/// `POST /nexus/collections`: make a collection. Answers with them all.
+pub async fn create_collection(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<hyrust_api_types::GameCollectionBody>,
+) -> ApiResult<Json<Vec<hyrust_api_types::GameCollection>>> {
+    caller.require(Permission::EditFileTags)?;
+    let lib = Arc::clone(&state.library);
+    blocking(move || lib.create_game_collection(&body.name)).await?;
+    collections_for(&state, &caller).await
+}
+
+/// `POST /nexus/collections/remove`: delete a collection; its games stay.
+/// Not for a caller some games are hidden from, who cannot see all of it.
+pub async fn remove_collection(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<hyrust_api_types::GameCollectionBody>,
+) -> ApiResult<Json<Vec<hyrust_api_types::GameCollection>>> {
+    caller.require(Permission::EditFileTags)?;
+    if !hidden(&state, &caller).await?.is_empty() {
+        return Err(ApiError::forbidden("deleting a collection needs a key that sees every game"));
+    }
+    let lib = Arc::clone(&state.library);
+    blocking(move || lib.delete_game_collection(&body.name)).await?;
+    collections_for(&state, &caller).await
+}
+
+/// `POST /nexus/collections/games`: put games in a collection or take
+/// them out. Answers with the collections.
+pub async fn collect_games(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<hyrust_api_types::GameCollectionGames>,
+) -> ApiResult<Json<Vec<hyrust_api_types::GameCollection>>> {
+    caller.require(Permission::EditFileTags)?;
+    if body.ids.len() > 5_000 {
+        return Err(ApiError::bad_request("5,000 games at most at once"));
+    }
+    let hidden_from = hidden(&state, &caller).await?;
+    let lib = Arc::clone(&state.library);
+    blocking(move || lib.collect_games(&body.name, &body.ids, body.add, &hidden_from)).await?;
+    collections_for(&state, &caller).await
+}
+
 pub async fn get_game(
     State(state): State<SharedState>,
     Extension(caller): Extension<Caller>,
@@ -84,7 +143,16 @@ pub async fn game_place(
     caller.require(Permission::SearchForAndFetchFiles)?;
     let hidden = hidden(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
-    Ok(Json(blocking(move || lib.game_folder_state(&lib.game(id, &hidden)?)).await?))
+    let (mut place, folder) = blocking(move || {
+        let game = lib.game(id, &hidden)?;
+        Ok((lib.game_folder_state(&game)?, game.folder))
+    })
+    .await?;
+    if caller.require(Permission::ManageDatabase).is_err() {
+        place.library = "the game library".into();
+        place.path = if place.assigned { folder } else { place.library.clone() };
+    }
+    Ok(Json(place))
 }
 
 pub async fn add_game(
@@ -110,7 +178,8 @@ pub async fn add_game_from_url(
     caller.require(Permission::ImportAndDeleteFiles)?;
     let lib = Arc::clone(&state.library);
     let url = body.url.clone();
-    let (game, existed) = blocking(move || lib.add_game_from_url(&url, q.client.as_deref())).await?;
+    let again = body.again;
+    let (game, existed) = blocking(move || lib.add_game_from_url(&url, again, q.client.as_deref())).await?;
     let task = if existed { None } else { state.nexus.queue_check_with(vec![game.id], false).await.ok() };
     Ok(Json(GameFromUrl { game, existed, task }))
 }
@@ -132,13 +201,61 @@ pub async fn delete_game(
     State(state): State<SharedState>,
     Extension(caller): Extension<Caller>,
     Path(id): Path<u64>,
-    Query(q): Query<ClientQuery>,
+    Query(q): Query<DeleteGameQuery>,
 ) -> ApiResult<Json<DeletedResponse>> {
     caller.require(Permission::ImportAndDeleteFiles)?;
     let hidden = hidden(&state, &caller).await?;
     let lib = Arc::clone(&state.library);
-    let deleted = blocking(move || lib.delete_game(id, &hidden, q.client.as_deref())).await?;
+    let deleted = blocking(move || lib.delete_game(id, q.bad, &hidden, q.client.as_deref())).await?;
     Ok(Json(DeletedResponse { deleted }))
+}
+
+/// `DELETE /nexus/games/<id>`: `bad=true` marks it as a bad game, which is
+/// then not added again unasked.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct DeleteGameQuery {
+    pub client: Option<String>,
+    #[serde(default)]
+    pub bad: bool,
+}
+
+/// `PUT /nexus/deleted/<id>`: mark a deleted game as bad, or not.
+pub async fn mark_deleted(
+    State(state): State<SharedState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<u64>,
+    Json(body): Json<hyrust_api_types::DeletedGameBody>,
+) -> ApiResult<Json<DeletedResponse>> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(DeletedResponse { deleted: blocking(move || lib.mark_deleted_game(id, body.bad)).await? }))
+}
+
+/// `GET /nexus/deleted`: the games deleted from Nexus, as remembered,
+/// the last deleted first.
+pub async fn deleted_games(State(state): State<SharedState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<Vec<hyrust_api_types::DeletedGame>>> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.deleted_games()).await?))
+}
+
+/// `DELETE /nexus/deleted/<id>`: forget that the game was deleted. None of
+/// it comes back; it can be added again as any other.
+pub async fn forget_deleted(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(id): Path<u64>) -> ApiResult<Json<DeletedResponse>> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    let lib = Arc::clone(&state.library);
+    Ok(Json(DeletedResponse { deleted: blocking(move || lib.forget_deleted_game(id)).await? }))
+}
+
+/// `POST /nexus/deleted/have`: which of these pages are a game you
+/// deleted as bad (as `POST /nexus/games/have` says which are a game here).
+pub async fn deleted_have(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Json(urls): Json<Vec<String>>) -> ApiResult<Json<Vec<String>>> {
+    caller.require(Permission::ImportAndDeleteFiles)?;
+    if urls.len() > 20_000 {
+        return Err(ApiError::bad_request("ask about 20,000 pages at most at once"));
+    }
+    let lib = Arc::clone(&state.library);
+    Ok(Json(blocking(move || lib.deleted_among(&urls)).await?))
 }
 
 /// `PUT /nexus/games/<id>/cover`: the picture's bytes as the body.
@@ -302,7 +419,14 @@ pub async fn get_settings(
 ) -> ApiResult<Json<NexusSettings>> {
     caller.require(Permission::SearchForAndFetchFiles)?;
     let lib = Arc::clone(&state.library);
-    Ok(Json(blocking(move || lib.nexus_settings()).await?))
+    let mut s = blocking(move || lib.nexus_settings()).await?;
+    // where things are on the server is for those who can change it
+    if caller.require(Permission::ManageDatabase).is_err() {
+        for place in [&mut s.library, &mut s.archives, &mut s.images, &mut s.library_in_use, &mut s.archives_in_use, &mut s.images_in_use, &mut s.ollama] {
+            place.clear();
+        }
+    }
+    Ok(Json(s))
 }
 
 pub async fn put_settings(
@@ -437,8 +561,9 @@ pub async fn get_archive(
 pub struct ArchiveQuery {
     #[serde(default)]
     version: String,
-    /// `release` (a download kept as it came) or `your-copy` (the game as
-    /// you left it, with your saves).
+    /// `release` (a download kept as it came), `saves` (the save files
+    /// alone, from an uninstall) or `your-copy` (a whole game as it was
+    /// left, from apps before 2026-12-16).
     #[serde(default)]
     kind: String,
     name: String,
@@ -463,8 +588,8 @@ pub async fn put_archive(
     caller.require(Permission::ImportAndDeleteFiles)?;
     let hidden = hidden(&state, &caller).await?;
     let kind = if q.kind.is_empty() { "release".to_string() } else { q.kind.clone() };
-    if !matches!(kind.as_str(), "release" | "your-copy") {
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, "an archive is a release or your-copy"));
+    if !matches!(kind.as_str(), "release" | "your-copy" | "saves") {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "an archive is a release, saves or your-copy"));
     }
     let name = hyrust_library::nexus_work::file_name_from(&q.name, "archive.bin");
     let lib = Arc::clone(&state.library);
@@ -479,12 +604,19 @@ pub async fn put_archive(
     let mut file = tokio::fs::File::create(&incoming).await.map_err(io)?;
     let mut hash = sha2::Sha256::new();
     let mut size: u64 = 0;
+    let mut head: Vec<u8> = Vec::new();
     let mut stream = body.into_data_stream();
     let outcome: Result<(), ApiError> = async {
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("the upload stopped: {e}")))?;
             hash.update(&chunk);
             size += chunk.len() as u64;
+            if head.len() < 16 {
+                head.extend_from_slice(&chunk[..chunk.len().min(16)]);
+            }
+            if size > FOLDER_MAX_BYTES {
+                return Err(too_large());
+            }
             file.write_all(&chunk).await.map_err(io)?;
         }
         file.flush().await.map_err(io)?;
@@ -501,10 +633,17 @@ pub async fn put_archive(
         let _ = tokio::fs::remove_file(&incoming).await;
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "the upload was empty"));
     }
-    // its name: a your-copy replaces the last one, a release gets a free name
-    let final_name = if kind == "your-copy" { name.clone() } else { free_name(&dir, &name) };
+    // a release is an archive, or one file that is a game by itself
+    let packed = [&b"PK\x03\x04"[..], b"7z\xBC\xAF\x27\x1C", b"Rar!\x1A\x07"].iter().any(|m| head.starts_with(m));
+    if kind == "release" && !packed && hyrust_core::games::recognise([name.as_str()]).is_none_or(|k| k == hyrust_core::games::GameKind::Packed) {
+        let _ = tokio::fs::remove_file(&incoming).await;
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("{name}: {}", hyrust_core::games::NOT_A_GAME)));
+    }
+    // its name: saves and a your-copy replace the last ones, a release gets a free name
+    let replaces = kind != "release";
+    let final_name = if replaces { name.clone() } else { free_name(&dir, &name) };
     let target = dir.join(&final_name);
-    if kind == "your-copy" && target.exists() {
+    if replaces && target.exists() {
         // the old copy goes once the new one is recorded (add_game_archive)
         let staged = dir.join(format!("{final_name}.new"));
         tokio::fs::rename(&incoming, &staged).await.map_err(io)?;
@@ -517,6 +656,10 @@ pub async fn put_archive(
     let archive = GameArchive { name: final_name, version: q.version, kind, size_bytes: size, sha256, from: q.from, added_ms: hyrust_core::now_ms() };
     let lib = Arc::clone(&state.library);
     Ok(Json(blocking(move || lib.add_game_archive(id, archive)).await?))
+}
+
+fn too_large() -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, format!("that is more than {} GB, which no game here is", FOLDER_MAX_BYTES >> 30))
 }
 
 fn free_name(dir: &std::path::Path, name: &str) -> String {
@@ -587,8 +730,8 @@ pub async fn played(
 
 /// The most files listed from or uploaded to one game folder.
 const FOLDER_FILES: usize = 200_000;
-/// Maximum total bytes accepted in one folder upload (400 GiB).
-const FOLDER_MAX_BYTES: u64 = 400 * 1024 * 1024 * 1024;
+/// Maximum total bytes accepted in one upload of a game.
+const FOLDER_MAX_BYTES: u64 = hyrust_core::games::LARGEST_GAME;
 /// Framing magic for single-request multi-file folder uploads (`PUT /nexus/games/{id}/folder`).
 const FOLDER_BUNDLE_MAGIC: &[u8; 8] = b"HYRF01\0\0";
 
@@ -627,6 +770,10 @@ fn safe_folder_rel_path(raw: &str) -> Result<std::path::PathBuf, ApiError> {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "Empty file path in game folder upload."));
     }
     Ok(out)
+}
+
+fn has_files(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some())
 }
 
 fn dir_size_bytes(dir: &std::path::Path) -> u64 {
@@ -769,6 +916,7 @@ pub async fn put_folder(
         }
         let mut files = 0usize;
         let mut total = 0u64;
+        let mut kind = None;
         loop {
             let mut len_buf = [0u8; 4];
             cursor.read_exact(&mut len_buf).await?;
@@ -788,7 +936,11 @@ pub async fn put_folder(
             let file_len = u64::from_le_bytes(size_buf);
             files += 1;
             total = total.saturating_add(file_len);
-            if files > FOLDER_FILES || total > FOLDER_MAX_BYTES {
+            kind = [kind, hyrust_core::games::recognise([rel_str.as_str()])].into_iter().flatten().min();
+            if total > FOLDER_MAX_BYTES {
+                return Err(too_large());
+            }
+            if files > FOLDER_FILES {
                 return Err(ApiError::new(StatusCode::BAD_REQUEST, "Folder upload exceeds size or file count limit."));
             }
             let dest = staging.join(&rel);
@@ -801,6 +953,10 @@ pub async fn put_folder(
         }
         if files == 0 {
             return Err(ApiError::new(StatusCode::BAD_REQUEST, "No files were uploaded."));
+        }
+        // files for a game that is there already may be a patch or a mod
+        if kind.is_none() && (q.replace || !has_files(&target_dir)) {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, hyrust_core::games::NOT_A_GAME));
         }
         Ok(total)
     }
@@ -875,10 +1031,15 @@ pub async fn put_folder_file(
     }
     let tmp = dir.join(format!(".upload-{}-{}.part", hyrust_core::now_ms(), rand::random::<u32>()));
     let mut file = tokio::fs::File::create(&tmp).await.map_err(io)?;
+    let mut size: u64 = 0;
     let mut stream = body.into_data_stream();
     let outcome: Result<(), ApiError> = async {
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Upload interrupted: {e}")))?;
+            size += chunk.len() as u64;
+            if size > FOLDER_MAX_BYTES {
+                return Err(too_large());
+            }
             file.write_all(&chunk).await.map_err(io)?;
         }
         file.flush().await.map_err(io)?;

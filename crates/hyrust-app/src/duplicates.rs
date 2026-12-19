@@ -107,6 +107,9 @@ struct Pressed {
     diff: bool,
     play: bool,
     seek: Option<f64>,
+    /// The pointer is on it, and the way of copying it that was chosen.
+    over: bool,
+    copy: Option<crate::clip::Take>,
 }
 
 fn clock(seconds: f64) -> String {
@@ -340,7 +343,7 @@ impl DuplicatesPage {
 
     /// The pairs still to look at: the fetched ones less those skipped.
     fn list(&self) -> Vec<&PotentialPairInfo> {
-        self.pairs.iter().flat_map(|p| &p.pairs).filter(|p| !self.skipped.contains(&(p.a.id, p.b.id)) && !crate::stream::hidden(p.a.id) && !crate::stream::hidden(p.b.id)).collect()
+        self.pairs.iter().flat_map(|p| &p.pairs).filter(|p| !self.skipped.contains(&(p.a.id, p.b.id)) && !crate::stream::Scope::Files.hidden(p.a.id) && !crate::stream::Scope::Files.hidden(p.b.id)).collect()
     }
 
     fn waiting(&self) -> u64 {
@@ -456,13 +459,13 @@ impl DuplicatesPage {
                 let picture = if image {
                     let mut bytes = Vec::new();
                     c.content(id, &mut bytes).map_err(|e| e.to_string()).and_then(|_| decode_full(&bytes, most)).and_then(|frames| frames.into_iter().next().map(|f| f.0).ok_or_else(|| "no picture in the file".to_string())).map(|image| {
-                        let (small, veil) = (small_copy(&image), crate::stream::veil(&image));
+                        let (small, veil) = (small_copy(&image), crate::stream::Scope::Files.veil(&image));
                         (image, small, veil)
                     })
                 } else {
                     // a video shows its thumbnail until it is played
                     c.thumbnail(id).map_err(|e| e.to_string()).and_then(|bytes| decode(&bytes).ok_or_else(|| "the thumbnail could not be read".to_string())).map(|image| {
-                        let veil = crate::stream::veil(&image);
+                        let veil = crate::stream::Scope::Files.veil(&image);
                         (image, None, veil)
                     })
                 };
@@ -717,17 +720,25 @@ impl DuplicatesPage {
         let half = (main.width() - 14.0) / 2.0;
         let mut compare = false;
         // no marks over a pair stream mode blurs: they would trace what it hides
-        let veiled = crate::stream::blurred(pair.a.id) || crate::stream::blurred(pair.b.id);
+        let veiled = crate::stream::Scope::Files.blurred(pair.a.id) || crate::stream::Scope::Files.blurred(pair.b.id);
         for (left, file, other, tags, other_tags, origins) in [(true, &pair.a, &pair.b, pair.a_tags, pair.b_tags, &pair.a_origins), (false, &pair.b, &pair.a, pair.b_tags, pair.a_tags, &pair.b_origins)] {
             let x = if left { main.left() } else { main.left() + half + 14.0 };
             let stage = Rect::from_min_max(pos2(x, main.top()), pos2(x + half, facts_top - 8.0));
-            let blurred = crate::stream::blurred(file.id);
+            let blurred = crate::stream::Scope::Files.blurred(file.id);
             let playing = if blurred { None } else { self.playing(&ctx, file.id) };
             let mask = self.marks.as_ref().filter(|m| self.diff && !veiled && m.pair == self.viewed).map(|m| if left { &m.a } else { &m.b });
             let (view, pressed) = stage_ui(ui, stage, Stage { file, picture: self.pictures.get(&file.id), mask, note: &note, diff: self.diff, playing, blurred, veil: self.veils.get(&file.id) }, self.view, &t);
             self.view = view;
             self.diff ^= pressed.diff;
             self.pressed_video(&ctx, file, stage, &pressed);
+            // right click, or Ctrl+C with the pointer on it
+            if let Some(take) = pressed.copy.or_else(|| crate::clip::asked(&ctx).filter(|_| pressed.over && !self.confirm)) {
+                #[cfg(feature = "video")]
+                let frame = self.players.get(&file.id).and_then(|p| p.frame()).map(crate::clip::Frame::Pixels);
+                #[cfg(not(feature = "video"))]
+                let frame = None;
+                crate::clip::file(&ctx, &self.client, file, take, frame);
+            }
             let facts = Rect::from_min_max(pos2(x, facts_top), pos2(x + half, above - 10.0));
             // `.dupes-facts`: a press on them compares the two files' tags
             let press = ui.interact(facts, Id::unique(("dupes-facts", file.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1195,6 +1206,9 @@ fn stage_ui(ui: &mut Ui, rect: Rect, s: Stage, view: View, t: &Tokens) -> (View,
     } else if shown.is_some() {
         pill("its thumbnail", false, false, 0.0);
     }
+    pressed.over = response.hovered();
+    let lines = crate::clip::file_lines(file, matches!(&s.playing, Some(p) if p.texture.is_some()));
+    pressed.copy = crate::clip::menu(&response, Id::unique(("dupes-copy", file.id)), &lines);
     (view, pressed)
 }
 

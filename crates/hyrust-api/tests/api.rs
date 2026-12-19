@@ -1015,7 +1015,9 @@ async fn activity_reports_todays_imports_and_storage() {
     assert_eq!(json["days"], 30);
     let daily = json["daily"].as_array().unwrap();
     let names: Vec<&str> = daily.iter().map(|s| s["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["imported", "trashed", "purged", "tag_events"]);
+    assert_eq!(names, ["imported", "trashed", "purged", "tag_events", "games_added", "stories_added"]);
+    assert_eq!((json["content"]["games"]["games"].as_u64(), json["content"]["stories"]["stories"].as_u64()), (Some(0), Some(0)));
+    assert!(json["content"]["growth"].as_array().unwrap().is_empty());
     let imported = daily[0]["values"].as_array().unwrap();
     assert_eq!(imported.len(), 30);
     assert_eq!(imported[29], 2, "both fixture files were imported today");
@@ -1033,6 +1035,42 @@ async fn activity_reports_todays_imports_and_storage() {
     let (_, json, _) = call(&fx, "GET", "/api/v1/stats/activity?days=1", Some(&fx.key), None).await;
     assert_eq!(json["daily"][1]["values"][0], 1);
     assert_eq!(json["deletions"], 1);
+}
+
+/// The statistics count games and stories beside the files, as the caller
+/// may see them.
+#[tokio::test]
+async fn activity_counts_games_and_stories() {
+    use serde_json::json;
+    let fx = fixture(false);
+    for body in [json!({"title": "Alpha", "engine": "renpy", "favourite": true}), json!({"title": "Beta", "engine": "renpy"}), json!({"title": "Gamma", "engine": "unity"})] {
+        let (s, g, _) = call(&fx, "POST", "/api/v1/nexus/games", Some(&fx.key), Some(body)).await;
+        assert_eq!(s, StatusCode::OK, "{g}");
+    }
+    for (n, author) in [(1, "someone"), (2, "someone"), (3, "another")] {
+        let page = json!({
+            "site": "ao3",
+            "source_url": format!("https://archiveofourown.org/works/{n}"),
+            "title": format!("Invented {n}"),
+            "author": author,
+            "chapters": [{"ckey": "c1", "idx": 0, "title": "One", "content": "<p>Hello there</p>"}, {"ckey": "c2", "idx": 1, "title": "Two", "content": "<p>and again</p>"}],
+        });
+        let (s, saved, _) = call(&fx, "POST", "/api/v1/vellum/save", Some(&fx.key), Some(page)).await;
+        assert_eq!(s, StatusCode::OK, "{saved}");
+    }
+    let (s, a, _) = call(&fx, "GET", "/api/v1/stats/activity?days=7", Some(&fx.read_only_key), None).await;
+    assert_eq!(s, StatusCode::OK, "{a}");
+    let (games, stories) = (&a["content"]["games"], &a["content"]["stories"]);
+    assert_eq!((games["games"].as_u64(), games["favourites"].as_u64(), games["installed"].as_u64(), games["kept"].as_u64()), (Some(3), Some(1), Some(0), Some(0)));
+    assert_eq!(games["engines"], json!([{"name": "renpy", "count": 2}, {"name": "unity", "count": 1}]));
+    assert_eq!((stories["stories"].as_u64(), stories["chapters"].as_u64(), stories["authors"].as_u64()), (Some(3), Some(6), Some(2)));
+    assert_eq!(stories["sites"], json!([{"name": "ao3", "count": 3}]));
+    assert!(stories["words"].as_u64().unwrap() > 0 && games["newest_ms"].as_u64().is_some());
+    // added today, and there since this month
+    let day = |name: &str| a["daily"].as_array().unwrap().iter().find(|d| d["name"] == name).map(|d| d["values"][6].clone());
+    assert_eq!((day("games_added"), day("stories_added")), (Some(json!(3)), Some(json!(3))));
+    let growth = a["content"]["growth"].as_array().unwrap();
+    assert_eq!((growth.len(), growth[0]["games"].as_u64(), growth[0]["stories"].as_u64()), (1, Some(3), Some(3)));
 }
 
 async fn stats(fx: &Fixture) -> serde_json::Value {
@@ -1061,6 +1099,45 @@ async fn stats_count_held_files_not_records_of_deleted_ones() {
     assert_eq!(mimes, 1);
     let (_, a, _) = call(&fx, "GET", "/api/v1/stats/activity?days=1", k, None).await;
     assert_eq!(a["bytes_by_kind"][0]["files"], 1);
+}
+
+#[tokio::test]
+async fn deleted_files_are_listed_asked_for_again_and_let_back_in() {
+    let fx = fixture(false);
+    let k = Some(fx.key.as_str());
+    call(&fx, "POST", "/api/v1/files/trash", k, Some(serde_json::json!({ "ids": [2] }))).await;
+    call(&fx, "POST", "/api/v1/files/purge", k, Some(serde_json::json!({ "ids": [2], "confirm": true }))).await;
+    let (_, found, _) = call(&fx, "POST", "/api/v1/search", k, Some(serde_json::json!({ "terms": [], "file_domain": "deleted" }))).await;
+    assert_eq!(found["ids"], serde_json::json!([2]), "{found}");
+
+    // it has no link, and file 1 is not deleted: nothing to download
+    let ask = serde_json::json!({ "ids": [1, 2] });
+    let (s, v, _) = call(&fx, "POST", "/api/v1/files/download-again", k, Some(ask.clone())).await;
+    assert_eq!((s, &v["job"], &v["without_link"], &v["still_here"]), (StatusCode::OK, &serde_json::Value::Null, &1.into(), &1.into()), "{v}");
+    fx.state.library.add_file_urls(hyrust_core::FileId::new(2), &["http://127.0.0.1:9/2.png".to_string()]).unwrap();
+    let (_, v, _) = call(&fx, "POST", "/api/v1/files/download-again", k, Some(ask)).await;
+    assert_eq!((&v["job"]["total"], &v["without_link"]), (&1.into(), &0.into()), "{v}");
+
+    // the switch: an upload of the same file is left out, then let in
+    let upload = async || {
+        let req = Request::builder().method("POST").uri("/api/v1/import/upload").header("Hyrust-Access-Key", &fx.key).body(Body::from(png(640, 480, 7))).unwrap();
+        let body = router(Arc::clone(&fx.state)).oneshot(req).await.unwrap().into_body();
+        serde_json::from_slice::<serde_json::Value>(&body.collect().await.unwrap().to_bytes()).unwrap()
+    };
+    let v = upload().await;
+    assert!(v.to_string().contains("skipped_deleted"), "{v}");
+    let (s, v, _) = call(&fx, "PUT", "/api/v1/import/deleted", k, Some(serde_json::json!({ "enabled": true }))).await;
+    assert_eq!((s, &v["enabled"]), (StatusCode::OK, &true.into()));
+    assert_eq!(stats(&fx).await["deleted_let_in"], true);
+    let v = upload().await;
+    assert!(v.to_string().contains("restored"), "{v}");
+    let (_, found, _) = call(&fx, "POST", "/api/v1/search", k, Some(serde_json::json!({ "terms": [], "file_domain": "deleted" }))).await;
+    assert_eq!(found["ids"], serde_json::json!([]), "{found}");
+
+    // someone who may only look may do neither
+    for (method, path, body) in [("PUT", "/api/v1/import/deleted", serde_json::json!({ "enabled": false })), ("POST", "/api/v1/files/download-again", serde_json::json!({ "ids": [1] }))] {
+        assert_eq!(call(&fx, method, path, Some(&fx.read_only_key), Some(body)).await.0, StatusCode::FORBIDDEN);
+    }
 }
 
 #[tokio::test]
@@ -1266,6 +1343,30 @@ async fn accounts_sign_up_sign_in_and_roles_over_the_api() {
     assert_eq!((status, u["role"].clone()), (StatusCode::OK, json!("moderator")));
     let (status, _, _) = call_with(&fx, "PATCH", &format!("/api/v1/users/{newbie}"), &as_admin, Some(json!({"role": "admin"}))).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // several changes at once: one refused, none is made, and nobody is signed out
+    let both = Some(json!({"password": "changed-after-all", "role": "admin"}));
+    let (status, _, _) = call_with(&fx, "PATCH", &format!("/api/v1/users/{newbie}"), &as_admin, both).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = call_with(&fx, "GET", "/api/v1/auth/me", &as_newbie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    // one's own password is not changed this way, without the present one
+    let (_, me, _) = call_with(&fx, "GET", "/api/v1/auth/me", &as_owner, None).await;
+    let (_, all, _) = call_with(&fx, "GET", "/api/v1/users", &as_owner, None).await;
+    let boss = all.as_array().unwrap().iter().find(|u| u["name"] == me["name"]).unwrap()["id"].as_u64().unwrap();
+    let (status, v, _) = call_with(&fx, "PATCH", &format!("/api/v1/users/{boss}"), &as_owner, Some(json!({"password": "stolen-session"}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    let (status, _, _) = call_with(&fx, "GET", "/api/v1/auth/me", &as_owner, None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // a page of another site changes nothing through the owner's browser
+    let from = |origin: &str| [("cookie", format!("hyrust_session={token}")), ("host", "nas.lan:8787".into()), ("origin", origin.to_string())];
+    for (origin, want) in [("http://evil.example", StatusCode::FORBIDDEN), ("http://nas.lan:9000", StatusCode::FORBIDDEN), ("http://nas.lan:8787", StatusCode::OK)] {
+        let (status, v, _) = call_with(&fx, "POST", "/api/v1/invites", &from(origin), Some(json!({"max_uses": 1}))).await;
+        assert_eq!(status, want, "{origin}: {v}");
+    }
+    let (status, _, _) = call_with(&fx, "GET", "/api/v1/stats", &from("http://evil.example"), None).await;
+    assert_eq!(status, StatusCode::OK, "reading is the browser's to keep from them");
 
     // a plain user sees the booru but manages nothing and cannot import
     let (_, login, _) = call(&fx, "POST", "/api/v1/auth/login", None, Some(json!({"name": "friend", "password": "password1"}))).await;
@@ -2573,6 +2674,10 @@ async fn without_sign_in_the_one_person_keeps_a_picture_a_name_and_favourites() 
     assert_eq!(go(&fx, "GET", "/api/post?favourites=true", None).await.1["total"], 1);
     let (status, c) = go(&fx, "POST", "/api/collections", Some(json!({"name": "kept"}))).await;
     assert_eq!((status, c["owner_name"].clone()), (StatusCode::OK, json!("Fern")), "{c}");
+    // a collection that begins with a story has that story for its cover
+    let (_, _, story) = add_items(&fx);
+    let (status, c) = go(&fx, "POST", &format!("/api/collections/{}/files", c["id"]), Some(json!({"add": [story, id]}))).await;
+    assert_eq!((status, c["cover"]["item"]["title"].clone(), c["count"].clone()), (StatusCode::OK, json!("Tea at the Edge of Winter"), json!(2)), "{c}");
     // a picture
     let req = Request::builder().method("PUT").uri("/api/me/avatar").body(Body::from(png(32, 32, 5))).unwrap();
     let res = hyrust_api::booru::router(Arc::clone(&fx.state), None).oneshot(req).await.unwrap();
@@ -2675,7 +2780,7 @@ async fn accounts_keep_favourites_votes_collections_and_requests_on_the_booru() 
     assert_eq!(c["files"], json!([other, cat]), "only posts that exist, in the order added");
     assert_eq!(go(&fx, "GET", &format!("/api/collections/{cid}"), &as_bob, None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(go(&fx, "GET", &format!("/api/post?collection={cid}"), &as_bob, None).await.0, StatusCode::BAD_REQUEST);
-    assert_eq!(go(&fx, "POST", &format!("/api/collections/{cid}/files"), &as_bob, Some(json!({"add": [cat]}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(go(&fx, "POST", &format!("/api/collections/{cid}/files"), &as_bob, Some(json!({"add": [cat]}))).await.0, StatusCode::NOT_FOUND);
     assert_eq!(go(&fx, "POST", "/api/collections", &newbie, Some(json!({"name": "x", "public": true}))).await.0, StatusCode::FORBIDDEN);
     assert_eq!(go(&fx, "POST", "/api/collections", &newbie, Some(json!({"name": "x"}))).await.0, StatusCode::OK);
     go(&fx, "PATCH", &format!("/api/collections/{cid}"), &ann, Some(json!({"public": true}))).await;
@@ -3675,6 +3780,77 @@ async fn nexus_games_are_added_searched_and_hidden_like_files() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     let (s, json, _) = call(&fx, "DELETE", &format!("/api/v1/nexus/games/{beta}"), Some(&fx.key), None).await;
     assert_eq!((s, json["deleted"].as_bool()), (StatusCode::OK, Some(true)));
+    // the page of a game deleted as bad is refused, in words an app can tell, until asked again
+    let page = "https://example.com/games/delta";
+    let (s, added, _) = call(&fx, "POST", "/api/v1/nexus/games/from-url", Some(&fx.key), Some(json!({"url": page}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let delta = added["game"]["id"].as_u64().unwrap();
+    let (s, _, _) = call(&fx, "DELETE", &format!("/api/v1/nexus/games/{delta}?bad=true"), Some(&fx.key), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, refused, _) = call(&fx, "POST", "/api/v1/nexus/games/from-url", Some(&fx.key), Some(json!({"url": page}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(refused.to_string().contains(hyrust_api_types::DELETED_GAME), "{refused}");
+    // it is listed, and its page is known as a deleted game's
+    let (s, list, _) = call(&fx, "GET", "/api/v1/nexus/deleted", Some(&fx.key), None).await;
+    assert_eq!((s, list.as_array().map(Vec::len), list[0]["id"].as_u64()), (StatusCode::OK, Some(2), Some(delta)), "Beta and this one, the last deleted first");
+    let (s, _, _) = call(&fx, "GET", "/api/v1/nexus/deleted", Some(&fx.read_only_key), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, which, _) = call(&fx, "POST", "/api/v1/nexus/deleted/have", Some(&fx.key), Some(json!([format!("{page}/"), "https://example.com/games/other"]))).await;
+    assert_eq!((s, which), (StatusCode::OK, json!([format!("{page}/")])));
+    // forgotten: listed no more, and added as any other; then deleted again for what follows
+    let (s, gone, _) = call(&fx, "DELETE", &format!("/api/v1/nexus/deleted/{delta}"), Some(&fx.key), None).await;
+    assert_eq!((s, gone["deleted"].as_bool()), (StatusCode::OK, Some(true)));
+    let (s, plain, _) = call(&fx, "POST", "/api/v1/nexus/games/from-url", Some(&fx.key), Some(json!({"url": page}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let plain = plain["game"]["id"].as_u64().unwrap();
+    let (s, _, _) = call(&fx, "DELETE", &format!("/api/v1/nexus/games/{plain}"), Some(&fx.key), None).await;
+    assert_eq!(s, StatusCode::OK);
+    // deleted, not marked bad: its page is not known as a bad game's, and is added as any other
+    let (_, which, _) = call(&fx, "POST", "/api/v1/nexus/deleted/have", Some(&fx.key), Some(json!([page]))).await;
+    assert_eq!(which, json!([]));
+    let (s, again, _) = call(&fx, "POST", "/api/v1/nexus/games/from-url", Some(&fx.key), Some(json!({"url": page}))).await;
+    assert_eq!(s, StatusCode::OK, "{again}");
+    let plain = again["game"]["id"].as_u64().unwrap();
+    let (s, _, _) = call(&fx, "DELETE", &format!("/api/v1/nexus/games/{plain}"), Some(&fx.key), None).await;
+    assert_eq!(s, StatusCode::OK);
+    // marked bad afterwards: refused
+    let (s, _, _) = call(&fx, "PUT", &format!("/api/v1/nexus/deleted/{plain}"), Some(&fx.read_only_key), Some(json!({"bad": true}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, marked, _) = call(&fx, "PUT", &format!("/api/v1/nexus/deleted/{plain}"), Some(&fx.key), Some(json!({"bad": true}))).await;
+    assert_eq!((s, marked["deleted"].as_bool()), (StatusCode::OK, Some(true)));
+    let (s, _, _) = call(&fx, "POST", "/api/v1/nexus/games/from-url", Some(&fx.key), Some(json!({"url": page}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, back, _) = call(&fx, "POST", "/api/v1/nexus/games/from-url", Some(&fx.key), Some(json!({"url": page, "again": true}))).await;
+    assert_eq!((s, back["existed"].as_bool()), (StatusCode::OK, Some(false)));
+}
+
+#[tokio::test]
+async fn nexus_collections_are_made_filled_and_deleted() {
+    use serde_json::json;
+    let fx = fixture(false);
+    let (_, g, _) = call(&fx, "POST", "/api/v1/nexus/games", Some(&fx.key), Some(json!({"title": "Gamma"}))).await;
+    let id = g["id"].as_u64().unwrap();
+    // made empty: listed for a key that can edit, not for one that only reads; a read-only key cannot make one
+    let (s, _, _) = call(&fx, "POST", "/api/v1/nexus/collections", Some(&fx.read_only_key), Some(json!({"name": "Later"}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, list, _) = call(&fx, "POST", "/api/v1/nexus/collections", Some(&fx.key), Some(json!({"name": "Play Later"}))).await;
+    assert_eq!((s, &list), (StatusCode::OK, &json!([{"name": "play later", "games": 0}])));
+    let (s, list, _) = call(&fx, "GET", "/api/v1/nexus/collections", Some(&fx.read_only_key), None).await;
+    assert_eq!((s, list), (StatusCode::OK, json!([])));
+    let (s, _, _) = call(&fx, "POST", "/api/v1/nexus/collections", Some(&fx.key), Some(json!({"name": "a:b"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // a game put in: it has the tag, and the search for it finds it
+    let (s, list, _) = call(&fx, "POST", "/api/v1/nexus/collections/games", Some(&fx.key), Some(json!({"name": "play later", "ids": [id], "add": true}))).await;
+    assert_eq!((s, &list), (StatusCode::OK, &json!([{"name": "play later", "games": 1}])));
+    let (_, found, _) = call(&fx, "POST", "/api/v1/nexus/search", Some(&fx.key), Some(json!({"terms": ["collection:play_later"]}))).await;
+    assert_eq!(found["total"], 1, "{found}");
+    let (s, _, _) = call(&fx, "POST", "/api/v1/nexus/collections/games", Some(&fx.read_only_key), Some(json!({"name": "play later", "ids": [id], "add": false}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    // deleted: the game stays, without the tag
+    let (s, list, _) = call(&fx, "POST", "/api/v1/nexus/collections/remove", Some(&fx.key), Some(json!({"name": "play later"}))).await;
+    assert_eq!((s, list), (StatusCode::OK, json!([])));
+    let (s, game, _) = call(&fx, "GET", &format!("/api/v1/nexus/games/{id}"), Some(&fx.key), None).await;
+    assert_eq!((s, &game["tags"]), (StatusCode::OK, &json!([])));
 }
 
 #[tokio::test]
@@ -3690,12 +3866,18 @@ async fn nexus_archives_go_up_and_come_back_and_the_queue_is_controlled() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!((v["itch_api_key"].as_str(), v["itch_key_saved"].as_bool()), (Some(""), Some(true)));
     let (_, v, _) = call(&fx, "GET", "/api/v1/nexus/settings", Some(&fx.read_only_key), None).await;
+    assert_eq!(v["library_in_use"], "", "where things are is for those who can change it");
+    let (_, p, _) = call(&fx, "GET", &format!("/api/v1/nexus/games/{id}/place"), Some(&fx.read_only_key), None).await;
+    assert_eq!(p["library"], "the game library");
     assert!(!v.to_string().contains("itch-secret"));
     // a game with no site cannot be checked
     let (s, _, _) = call(&fx, "POST", "/api/v1/nexus/check", Some(&fx.key), Some(json!({"games": [id]}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     // an upload, streamed, and the same bytes back
-    let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    // a file that is no archive and no game is not kept
+    let junk = Request::builder().method("PUT").uri(format!("/api/v1/nexus/games/{id}/archives?name=notes.zip&kind=release")).header("Hyrust-Access-Key", &fx.key).body(Body::from("just words")).unwrap();
+    assert_eq!(router(Arc::clone(&fx.state)).oneshot(junk).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    let bytes: Vec<u8> = b"PK\x03\x04".iter().copied().chain((0..199_996u32).map(|i| (i % 251) as u8)).collect();
     let req = Request::builder()
         .method("PUT")
         .uri(format!("/api/v1/nexus/games/{id}/archives?name=..%2Fgamma%201.0.zip&version=1.0&kind=release"))
@@ -3736,4 +3918,269 @@ async fn nexus_archives_go_up_and_come_back_and_the_queue_is_controlled() {
     let (s, g, _) = call(&fx, "DELETE", &format!("/api/v1/nexus/games/{id}/archives/{}", name.replace(' ', "%20")), Some(&fx.key), None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(g["archives"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn vellum_saves_from_the_extension_and_reads_back_like_nexus() {
+    use serde_json::json;
+    let fx = fixture(false);
+    // what the extension sends (old Vellum's field names)
+    let page = json!({
+        "site": "ao3",
+        "source_url": "https://archiveofourown.org/works/1",
+        "title": "Invented",
+        "author": "someone",
+        "tags": ["\"Slow Burn\"", "dragons"],
+        "chapters": [{"ckey": "c1", "idx": 0, "title": "One", "content": "<p>Hello <b>there</b><script>x()</script></p>"}],
+    });
+    // a read-only key may look but not save
+    let (s, _, _) = call(&fx, "POST", "/api/v1/vellum/save", Some(&fx.read_only_key), Some(page.clone())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, saved, _) = call(&fx, "POST", "/api/v1/vellum/save", Some(&fx.key), Some(page)).await;
+    assert_eq!(s, StatusCode::OK, "{saved}");
+    let id = saved["id"].as_u64().unwrap();
+    let (_, exists, _) = call(&fx, "GET", "/api/v1/vellum/exists?url=https%3A%2F%2Farchiveofourown.org%2Fworks%2F1&ckey=c1", Some(&fx.read_only_key), None).await;
+    assert_eq!((exists["exists"].as_bool(), exists["has_chapter"].as_bool()), (Some(true), Some(true)));
+    let (s, list, _) = call(&fx, "POST", "/api/v1/vellum/search", Some(&fx.read_only_key), Some(json!({"terms": ["slow burn"]}))).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert_eq!(list["total"], 1);
+    let (_, read, _) = call(&fx, "GET", &format!("/api/v1/vellum/stories/{id}"), Some(&fx.read_only_key), None).await;
+    assert_eq!(read["look"]["theme"], "midnight");
+    let chapter = read["story"]["chapters"][0]["id"].as_u64().unwrap();
+    let (_, text, _) = call(&fx, "GET", &format!("/api/v1/vellum/stories/{id}/chapters/{chapter}"), Some(&fx.read_only_key), None).await;
+    assert_eq!(text["html"], "<p>Hello <strong>there</strong></p>");
+    // editing takes the tag permission
+    let (s, _, _) = call(&fx, "PATCH", &format!("/api/v1/vellum/stories/{id}"), Some(&fx.read_only_key), Some(json!({"favourite": true}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, edited, _) = call(&fx, "PATCH", &format!("/api/v1/vellum/stories/{id}"), Some(&fx.key), Some(json!({"favourite": true, "add_tags": ["category:keepers"]}))).await;
+    assert_eq!(s, StatusCode::OK, "{edited}");
+    assert_eq!(edited["favourite"], true);
+    let (_, authors, _) = call(&fx, "GET", "/api/v1/vellum/authors", Some(&fx.key), None).await;
+    assert_eq!(authors[0]["name"], "someone");
+    let (s, _, _) = call(&fx, "DELETE", &format!("/api/v1/vellum/stories/{id}"), Some(&fx.key), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, _) = call(&fx, "GET", &format!("/api/v1/vellum/stories/{id}"), Some(&fx.key), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+/// Two invented games and a story in the fixture's library, made at times
+/// between its files'.
+fn add_items(fx: &Fixture) -> (u32, u32, u32) {
+    use hyrust_api_types::{GameBody, StorySave, StorySaveChapter};
+    let lib = &fx.state.library;
+    let game = |title: &str, tags: &[&str]| {
+        let g = lib
+            .add_game(&GameBody { title: Some(title.into()), tags: Some(tags.iter().map(|t| t.to_string()).collect()), ..Default::default() }, None)
+            .unwrap();
+        hyrust_library::booru_items::post_of(hyrust_library::booru_items::ItemKind::Game, g.id).unwrap()
+    };
+    let a = game("Lighthouse Keeper", &["adventure", "genre:puzzle"]);
+    let b = game("Clockwork Orchard", &["species:cat"]);
+    let saved = lib
+        .save_story(
+            &StorySave {
+                site: "ao3".into(),
+                source_url: "https://archiveofourown.org/works/1".into(),
+                title: Some("Tea at the Edge of Winter".into()),
+                author: Some("Marrow Quill".into()),
+                tags: vec!["adventure".into()],
+                chapters: vec![StorySaveChapter { ckey: Some("1".into()), idx: Some(0), title: Some("One".into()), content: Some("<p>Tea.</p>".into()), ..Default::default() }],
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let s = hyrust_library::booru_items::post_of(hyrust_library::booru_items::ItemKind::Story, saved.id).unwrap();
+    (a, b, s)
+}
+
+#[tokio::test]
+async fn the_booru_lists_games_and_stories_when_asked() {
+    use serde_json::json;
+    let fx = fixture(false);
+    let k = Some(fx.read_only_key.as_str());
+    let (a, b, s) = add_items(&fx);
+    // nothing said: the files alone, as the web page and older apps expect
+    let (_, plain, _) = call(&fx, "GET", "/api/v1/hybooru/api/post", k, None).await;
+    assert_eq!(plain["total"], 2, "{plain}");
+    let (_, all, _) = call(&fx, "GET", "/api/v1/hybooru/api/post?kind=all", k, None).await;
+    assert_eq!(all["total"], 5, "{all}");
+    let ids: Vec<u64> = all["posts"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids.len(), 5);
+    // newest first: the story came in last
+    assert_eq!(ids[0], s as u64, "{all}");
+    let story = &all["posts"][0];
+    assert_eq!(story["item"]["kind"], "story");
+    assert_eq!(story["item"]["by"], "Marrow Quill");
+    let (_, games, _) = call(&fx, "GET", "/api/v1/hybooru/api/post?kind=games", k, None).await;
+    assert_eq!(games["total"], 2);
+    let (_, stories, _) = call(&fx, "GET", "/api/v1/hybooru/api/post?kind=stories", k, None).await;
+    assert_eq!(stories["total"], 1);
+    let (_, art, _) = call(&fx, "GET", "/api/v1/hybooru/api/post?kind=art", k, None).await;
+    assert_eq!(art["total"], 2);
+    // their tags answer searches, with the files'
+    let (_, cats, _) = call(&fx, "GET", "/api/v1/hybooru/api/post?kind=all&query=species:cat", k, None).await;
+    assert_eq!(cats["total"], 2, "the cat file and the cat game: {cats}");
+    let (_, adv, _) = call(&fx, "GET", "/api/v1/hybooru/api/post?kind=all&query=adventure%20-genre:puzzle", k, None).await;
+    let found: Vec<u64> = adv["posts"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap()).collect();
+    assert_eq!(found, vec![s as u64], "{adv}");
+    // and so do their names and who made them, whole or in part
+    let found = |v: &serde_json::Value| v["posts"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap()).collect::<Vec<u64>>();
+    for (query, want) in [("lighthouse", vec![a]), ("Keeper%20light", vec![a]), ("orchard", vec![b]), ("marrow", vec![s]), ("author:marrow_quill", vec![s]), ("title:tea", vec![s]), ("winter%20adventure", vec![s]), ("title:marrow", vec![]), ("lighthouse%20orchard", vec![]), ("light*", vec![a]), ("*work*", vec![b]), ("author:mar*", vec![s]), ("keep*%20adv*", vec![a]), ("house*", vec![])] {
+        let (_, got, _) = call(&fx, "GET", &format!("/api/v1/hybooru/api/post?kind=all&query={query}"), k, None).await;
+        assert_eq!(found(&got), want.iter().map(|p| *p as u64).collect::<Vec<u64>>(), "{query}: {got}");
+    }
+    // art alone is searched by tags, as before
+    let (_, got, _) = call(&fx, "GET", "/api/v1/hybooru/api/post?query=lighthouse", k, None).await;
+    assert_eq!(got["total"], 0, "{got}");
+    // a name is no tag: lists of lines (a blacklist, stream mode) do not catch by it
+    let (_, by_name, _) = call(&fx, "GET", "/api/v1/hybooru/api/ids?query=lighthouse", k, None).await;
+    assert_eq!(by_name["ids"].as_array().map(Vec::len).unwrap_or(0), 0, "{by_name}");
+    let (_, ids, _) = call(&fx, "GET", "/api/v1/hybooru/api/ids?query=adventure", k, None).await;
+    let ids: Vec<u64> = ids["ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    assert_eq!(ids, vec![a as u64, s as u64]);
+    let (_, done, _) = call(&fx, "GET", "/api/v1/hybooru/api/tags?query=*adv*", k, None).await;
+    assert_eq!(done["tags"]["adventure"], 2, "{done}");
+    // a post page
+    let (status, post, _) = call(&fx, "GET", &format!("/api/v1/hybooru/api/post/{a}"), k, None).await;
+    assert_eq!(status, StatusCode::OK, "{post}");
+    assert_eq!(post["item"]["title"], "Lighthouse Keeper");
+    assert_eq!(post["tags"]["adventure"], 2);
+    // a story is read where it is posted; a game or a file has no chapters
+    let (status, text, _) = call(&fx, "GET", &format!("/api/v1/hybooru/api/story/{s}/chapters/0"), k, None).await;
+    assert_eq!((status, text["html"].as_str()), (StatusCode::OK, Some("<p>Tea.</p>")), "{text}");
+    for gone in [format!("{s}/chapters/1"), format!("{a}/chapters/0"), "1/chapters/0".to_string(), format!("{s}/author-image")] {
+        let (status, _, _) = call(&fx, "GET", &format!("/api/v1/hybooru/api/story/{gone}"), k, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
+    }
+    // the content rules hide them by their tags, as they hide files
+    let rules = json!({"rules": [{"id": 0, "name": "no cats for guests", "tags": ["species:cat"], "scope": {"kind": "guests"}}]});
+    let (status, _, _) = call(&fx, "PUT", "/api/v1/content-rules", Some(&fx.key), Some(rules)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, guest, _) = call(&fx, "GET", "/api/v1/hybooru/api/post?kind=all", None, None).await;
+    assert_eq!(guest["total"], 3, "the cat file and the cat game are hidden from guests: {guest}");
+    let (status, _, _) = call(&fx, "GET", &format!("/api/v1/hybooru/api/post/{b}"), None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, ids, _) = call(&fx, "GET", "/api/v1/hybooru/api/ids?query=species:cat", None, None).await;
+    assert_eq!(ids["ids"].as_array().unwrap().len(), 0);
+    // and a hidden story's text with it
+    let rules = json!({"rules": [{"id": 0, "name": "no adventure for guests", "tags": ["adventure"], "scope": {"kind": "guests"}}]});
+    let (status, _, _) = call(&fx, "PUT", "/api/v1/content-rules", Some(&fx.key), Some(rules)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(&fx, "GET", &format!("/api/v1/hybooru/api/story/{s}/chapters/0"), None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn pages_of_files_games_and_stories_neither_repeat_nor_skip() {
+    use hyrust_api_types::GameBody;
+    let fx = fixture(false);
+    let k = Some(fx.read_only_key.as_str());
+    let lib = &fx.state.library;
+    // files and games in turns, so their times interleave
+    for n in 0..100u32 {
+        if n % 4 == 0 {
+            lib.add_game(&GameBody { title: Some(format!("Game {n}")), ..Default::default() }, None).unwrap();
+        } else {
+            lib.import_bytes(png(8 + n, 8, (n % 250) as u8), None, &ImportOptions::default()).unwrap();
+        }
+    }
+    let want = 2 + 100;
+    for order in ["", "order:random", "order:size", "order:posted_asc"] {
+        let mut seen = Vec::new();
+        for page in 0..3 {
+            let (_, list, _) = call(&fx, "GET", &format!("/api/v1/hybooru/api/post?kind=all&page={page}&query={order}"), k, None).await;
+            assert_eq!(list["total"], want, "{order}");
+            seen.extend(list["posts"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap()));
+        }
+        let mut unique = seen.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(seen.len(), want, "every post once, {order}");
+        assert_eq!(unique.len(), want, "no post twice, {order}");
+    }
+    // by the time they came in, newest first: each game sits after the files imported after it
+    let mut seen = Vec::new();
+    for page in 0..2 {
+        let (_, list, _) = call(&fx, "GET", &format!("/api/v1/hybooru/api/post?kind=all&page={page}"), k, None).await;
+        seen.extend(list["posts"].as_array().unwrap().iter().map(|p| p["item"]["title"].as_str().map(str::to_string)));
+    }
+    let games: Vec<String> = seen.iter().flatten().cloned().collect();
+    let mut sorted = games.clone();
+    sorted.sort_by_key(|g| std::cmp::Reverse(g[5..].parse::<u32>().unwrap()));
+    assert_eq!(games, sorted, "games newest first");
+    let at = |title: &str| seen.iter().position(|t| t.as_deref() == Some(title)).unwrap();
+    assert_eq!(at("Game 96"), 3, "three files came in after game 96");
+    assert_eq!(at("Game 0"), want - 3, "game 0 came before every file but the fixture's two");
+}
+
+#[tokio::test]
+async fn a_folder_that_is_no_game_is_not_uploaded_as_one() {
+    use hyrust_api_types::GameBody;
+    let fx = fixture(false);
+    let id = fx.state.library.add_game(&GameBody { title: Some("Invented".into()), ..Default::default() }, None).unwrap().id;
+    let bundle = |files: &[&str]| {
+        let mut b = b"HYRF01\0\0".to_vec();
+        for f in files {
+            b.extend((f.len() as u32).to_le_bytes());
+            b.extend(f.as_bytes());
+            b.extend(1u64.to_le_bytes());
+            b.push(b'x');
+        }
+        b.extend(0u32.to_le_bytes());
+        b
+    };
+    let send = |files: &[&str], replace: bool| {
+        let req = Request::builder()
+            .method("PUT")
+            .uri(format!("/api/v1/nexus/games/{id}/folder?replace={replace}"))
+            .header("Hyrust-Access-Key", &fx.key)
+            .body(Body::from(bundle(files)))
+            .unwrap();
+        let app = router(Arc::clone(&fx.state));
+        async move { app.oneshot(req).await.unwrap().status() }
+    };
+    assert_eq!(send(&["a.png", "b/notes.txt"], false).await, StatusCode::BAD_REQUEST);
+    assert_eq!(send(&["Game.exe", "www/js/rpg_core.js"], false).await, StatusCode::OK);
+    // a patch goes on top of it; a replacement has to be a game again
+    assert_eq!(send(&["www/data/Map001.json"], false).await, StatusCode::OK);
+    assert_eq!(send(&["a.png"], true).await, StatusCode::BAD_REQUEST);
+}
+
+/// Importing from a path takes media and nothing else the server can read:
+/// not its own database, not the system's files (found 2026-12-17).
+#[tokio::test]
+async fn a_path_import_takes_media_alone() {
+    use serde_json::json;
+    let fx = fixture(false);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.png"), png(9, 9, 77)).unwrap();
+    std::fs::write(dir.path().join("secrets.txt"), "words").unwrap();
+    let own = fx.state.library.root().join("hyrust.redb");
+    let (s, v, _) = call(&fx, "POST", "/api/v1/import/paths", Some(&fx.key), Some(json!({"paths": [dir.path(), own]}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((v["summary"]["added"].as_u64(), v["summary"]["failed"].as_u64()), (Some(1), Some(2)), "{v}");
+    let whole = if cfg!(windows) { "C:\\" } else { "/" };
+    for path in ["/api/v1/import/paths", "/api/v1/jobs"] {
+        let (s, v, _) = call(&fx, "POST", path, Some(&fx.key), Some(json!({"kind": "import_paths", "params": {}, "paths": [whole]}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{path}: {v}");
+    }
+}
+
+/// Every answer carries the headers that keep a page to itself, and a
+/// backup folder that cannot be used is the asker's mistake, not a failure.
+#[tokio::test]
+async fn pages_are_kept_to_themselves() {
+    let fx = fixture(false);
+    let web = tempfile::tempdir().unwrap();
+    std::fs::write(web.path().join("index.html"), "<!doctype html><p>app").unwrap();
+    let app = hyrust_api::router_with_web(Arc::clone(&fx.state), Some(web.path().to_path_buf()));
+    let booru = hyrust_api::booru::router(Arc::clone(&fx.state), None);
+    for (router, path, page) in [(app.clone(), "/", true), (booru, "/login", true), (app, "/api/v1/version", false)] {
+        let res = router.oneshot(Request::builder().uri(path).body(Body::empty()).unwrap()).await.unwrap();
+        let h = res.headers();
+        assert_eq!(h["x-content-type-options"], "nosniff", "{path}");
+        assert_eq!(h.get("x-frame-options").is_some(), page, "{path}");
+        assert_eq!(h.get(header::CONTENT_SECURITY_POLICY).is_some_and(|v| v.to_str().unwrap().contains("frame-ancestors 'self'")), page, "{path}");
+    }
 }

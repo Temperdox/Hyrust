@@ -1353,6 +1353,52 @@ impl WriteTxn {
         Ok(self.txn.open_table(tables::GAMES)?.remove(id)?.is_some())
     }
 
+    /// Remember a deleted game (`tables::DELETED_GAMES`).
+    pub fn put_deleted_game(&mut self, id: u64, json: &[u8]) -> Result<()> {
+        self.txn.open_table(tables::DELETED_GAMES)?.insert(id, json)?;
+        Ok(())
+    }
+
+    /// Forget that a game was deleted.
+    pub fn forget_deleted_game(&mut self, id: u64) -> Result<bool> {
+        Ok(self.txn.open_table(tables::DELETED_GAMES)?.remove(id)?.is_some())
+    }
+
+    // Stories (Vellum)
+
+    pub fn allocate_story_id(&mut self) -> Result<u64> {
+        self.allocate(tables::META_NEXT_STORY_ID, 1)
+    }
+
+    pub fn allocate_chapter_id(&mut self) -> Result<u64> {
+        self.allocate(tables::META_NEXT_CHAPTER_ID, 1)
+    }
+
+    pub fn put_story(&mut self, id: u64, json: &[u8]) -> Result<()> {
+        self.txn.open_table(tables::STORIES)?.insert(id, json)?;
+        Ok(())
+    }
+
+    /// A story and all its chapters' text.
+    pub fn delete_story(&mut self, id: u64) -> Result<bool> {
+        let existed = self.txn.open_table(tables::STORIES)?.remove(id)?.is_some();
+        let mut t = self.txn.open_table(tables::STORY_CHAPTERS)?;
+        let keys: Vec<(u64, u64)> = t.range((id, 0)..=(id, u64::MAX))?.map(|e| e.map(|(k, _)| k.value())).collect::<std::result::Result<_, _>>()?;
+        for k in keys {
+            t.remove(k)?;
+        }
+        Ok(existed)
+    }
+
+    pub fn put_story_chapter(&mut self, story: u64, chapter: u64, html: &[u8]) -> Result<()> {
+        self.txn.open_table(tables::STORY_CHAPTERS)?.insert((story, chapter), html)?;
+        Ok(())
+    }
+
+    pub fn delete_story_chapter(&mut self, story: u64, chapter: u64) -> Result<bool> {
+        Ok(self.txn.open_table(tables::STORY_CHAPTERS)?.remove((story, chapter))?.is_some())
+    }
+
     pub fn allocate_nexus_task_id(&mut self) -> Result<u64> {
         self.allocate(tables::META_NEXT_NEXUS_TASK_ID, 1)
     }

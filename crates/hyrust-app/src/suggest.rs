@@ -98,6 +98,11 @@ impl Suggest {
         Self::with(Arc::new(move |prefix: &str| client.game_tags(prefix, 12).unwrap_or_default().into_iter().map(|h| (h.tag, Some(h.count))).collect()))
     }
 
+    /// Tags on Vellum's stories.
+    pub fn stories(client: Client) -> Self {
+        Self::with(Arc::new(move |prefix: &str| client.story_tags(prefix, 12).unwrap_or_default().into_iter().map(|h| (h.tag, Some(h.count))).collect()))
+    }
+
     /// Tags of a booru, as its search takes them.
     pub fn booru(booru: Booru) -> Self {
         Self::with(Arc::new(move |prefix: &str| booru.tags(prefix).unwrap_or_default().into_iter().map(|(tag, count)| (tag.replace('_', " "), Some(count))).collect()))

@@ -230,7 +230,7 @@ impl Picture {
                 None => {}
             }
         }
-        let mode = crate::stream::mode();
+        let mode = crate::stream::Scope::Files.mode();
         let source = cards(jobs, ack).into_iter().find(|j| j.files > 0).filter(|_| !mode.enabled && !mode.hide_enabled);
         let Some(source) = source else {
             (self.key, self.shown, self.again) = (None, None, None);

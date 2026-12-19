@@ -3,56 +3,50 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>booru · sign in</title>
 <style>
+  /* the booru's look (index.html), which is the desktop app's: the same palette, pills and gradient */
   :root{
-    --bg:#0a0e17; --bg2:#0d1420; --box:#26314a; --box-soft:#1a2334;
-    --fg:#c6d2e2; --dim:#56637a; --faint:#313c52;
-    --accent:#4de1c1; --g1:#57e389; --g2:#e8cf5b; --g3:#f0685a;
+    --bg:#0f1016; --bg2:#1b1c26; --box:#363849; --box-soft:#252634;
+    --fg:#f0f1f7; --dim:#9294ab; --faint:#4b4e66;
+    --accent:#e58bb0; --g1:#2fa36b; --g2:#c7a0ea; --g3:#ff6b8a;
     --mono:'Fira Code','JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace;
+    --ink:color-mix(in srgb,var(--bg) 70%,#000); --line2:color-mix(in srgb,var(--fg) 13%,var(--box));
+    --grad:linear-gradient(135deg,color-mix(in srgb,var(--g2) 56%,#000),color-mix(in srgb,var(--accent) 56%,#000));
   }
+  html[data-theme=plum]{--mono:"Plus Jakarta Sans","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;--ink:var(--bg);--grad:linear-gradient(135deg,#7b6391,#975c74)}
   *{box-sizing:border-box}
-  html,body{margin:0;min-height:100%;background:#05070d;color:var(--fg);font-family:var(--mono);-webkit-font-smoothing:antialiased}
-  body{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px}
-  .box{background:var(--bg2);border:1px solid var(--box);border-radius:14px;padding:24px 22px;width:min(360px,100%);
-    display:flex;flex-direction:column;gap:12px;box-shadow:0 16px 60px rgba(0,0,0,.6)}
-  h1{margin:0;font-size:15px;color:var(--accent);letter-spacing:.16em}
-  h1 b{color:var(--fg)}
-  .tabs{display:flex;background:#05070d;border:1px solid var(--box);border-radius:8px;overflow:hidden}
-  .tabs button{flex:1;background:transparent;border:0;color:var(--fg);font-family:inherit;font-size:13px;padding:8px;cursor:pointer}
-  .tabs button.cur{background:var(--accent);color:var(--bg);font-weight:700}
+  html,body{margin:0;min-height:100%;background:var(--ink);color:var(--fg);font-family:var(--mono);font-size:13.5px;-webkit-font-smoothing:antialiased}
+  /* the app's sign-in ground: soft points on a square grid */
+  body{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px;
+    background-image:radial-gradient(circle at center,color-mix(in srgb,var(--accent) 16%,transparent) 0 2.2px,transparent 2.6px);background-size:22px 22px}
+  .box{background:var(--bg2);border:1px solid var(--box);border-radius:18px;padding:24px 22px;width:min(380px,100%);
+    display:flex;flex-direction:column;gap:14px;box-shadow:0 12px 40px rgba(0,0,0,.6)}
+  h1{margin:0;font-size:28px;font-weight:800;letter-spacing:-.02em;line-height:1.3;width:max-content;color:transparent;
+    background:linear-gradient(100deg,#f7a1a1,#f7dfa1,#a1f7b4,#a1e6f7,#b3a1f7,#f7a1e0,#f7a1a1) 0 0/420px 100%;-webkit-background-clip:text;background-clip:text;animation:roll 24s steps(96) infinite}
+  @keyframes roll{to{background-position:420px 0}} @media(prefers-reduced-motion:reduce){h1{animation:none}}
+  .tabs{display:flex;gap:2px;padding:3px;background:var(--box-soft);border:1px solid var(--box);border-radius:999px}
+  .tabs button{flex:1;background:transparent;border:0;border-radius:999px;color:var(--dim);font:inherit;font-weight:600;padding:7px;cursor:pointer}
+  .tabs button:hover{color:var(--fg)} .tabs button.cur{background:var(--grad);color:#fff}
   form{display:flex;flex-direction:column;gap:10px}
-  input{background:#05070d;border:1px solid var(--box);color:var(--fg);font-family:inherit;font-size:14px;padding:11px;border-radius:7px;width:100%}
-  input:focus{outline:none;border-color:var(--accent)}
-  .go{background:color-mix(in srgb,var(--accent) 14%,var(--bg2));border:1px solid var(--accent);color:var(--accent);font-family:inherit;
-    font-size:14px;padding:11px;border-radius:7px;cursor:pointer;font-weight:600}
-  .go:hover{background:color-mix(in srgb,var(--accent) 24%,var(--bg2))}
-  .go:disabled{opacity:.5;cursor:default}
-  .alt{display:block;text-align:center;color:var(--fg);border:1px solid var(--box);border-radius:7px;padding:10px;text-decoration:none;font-size:13px}
-  .alt:hover{border-color:var(--accent);color:var(--accent)}
-  .note{color:var(--dim);font-size:11.5px;line-height:1.55;margin:0}
-  .err{color:var(--g3);font-size:12px;margin:0}
+  input{background:var(--box-soft);border:1px solid var(--line2);color:var(--fg);font:inherit;font-size:14px;padding:10px 15px;border-radius:999px;width:100%}
+  input::placeholder{color:var(--dim);opacity:1}
+  input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 30%,transparent)}
+  .go{background:var(--grad) border-box;border:1px solid transparent;color:#fff;font:inherit;font-size:14px;font-weight:600;padding:10px;border-radius:999px;cursor:pointer}
+  .go:hover{filter:brightness(1.1)} .go:disabled{opacity:.5;cursor:default}
+  .alt{display:block;text-align:center;color:var(--fg);background:var(--box-soft);border:1px solid var(--line2);border-radius:999px;padding:9px;text-decoration:none;font-weight:600}
+  .alt:hover{border-color:var(--accent)}
+  .note{color:var(--dim);font-size:12px;line-height:1.55;margin:0}
+  .err{color:var(--g3);font-size:12.5px;margin:0}
   .ok{color:var(--g1);font-size:12.5px;line-height:1.55;margin:0}
-  .or{display:flex;align-items:center;gap:10px;color:var(--dim);font-size:11px}
+  .or{display:flex;align-items:center;gap:10px;color:var(--dim);font-size:12px}
   .or::before,.or::after{content:"";flex:1;border-top:1px solid var(--box)}
-  .lnk{color:var(--dim);font-size:12px;text-align:center;text-decoration:none} .lnk:hover{color:var(--accent)}
-  .code{margin:0;padding:12px;border-radius:8px;text-align:center;font-size:16px;letter-spacing:.08em;color:var(--g1);
-    background:color-mix(in srgb,var(--g1) 12%,var(--bg2));user-select:all}
+  .lnk{color:var(--dim);font-size:12.5px;text-align:center;text-decoration:none} .lnk:hover{color:var(--accent)}
+  .code{margin:0;padding:12px;border-radius:12px;text-align:center;font-size:16px;letter-spacing:.08em;color:var(--fg);
+    background:color-mix(in srgb,var(--g1) 14%,var(--bg2));user-select:all}
   .hidden{display:none!important}
-  /* plum: the desktop app's sign-in look (its palette, sans font, the accent gradient, the square grid behind) */
-  html[data-theme=plum]{--mono:"Plus Jakarta Sans","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;--grad:linear-gradient(135deg,#7b6391,#975c74)}
-  html[data-theme=plum] body{background:#150e13;
-    background-image:radial-gradient(circle at center,rgba(229,139,176,.16) 0 2.2px,transparent 2.6px);background-size:22px 22px}
-  html[data-theme=plum] .box{border-radius:18px}
-  html[data-theme=plum] h1{letter-spacing:.06em;font-size:18px}
-  html[data-theme=plum] .tabs{border-radius:999px;padding:3px;background:var(--box-soft)}
-  html[data-theme=plum] .tabs button{border-radius:999px}
-  html[data-theme=plum] .tabs button.cur{background:var(--grad);color:#fff}
-  html[data-theme=plum] input{border-radius:999px;padding:11px 16px;background:var(--box-soft)}
-  html[data-theme=plum] .go{background:var(--grad);border-color:transparent;color:#fff;border-radius:999px}
-  html[data-theme=plum] .go:hover{filter:brightness(1.08);background:var(--grad)}
-  html[data-theme=plum] .alt{border-radius:999px}
+  @media(max-width:720px){input{font-size:16px}}
 </style>
 <div class="box">
-  <h1>booru<b>·</b></h1>
+  <h1>booru</h1>
   <div class="tabs hidden" id="tabs"><button id="t-in" class="cur" type="button">sign in</button><button id="t-up" type="button">sign up</button></div>
   <form id="f-in">
     <input aria-label="name" id="in-name" placeholder="name" autocomplete="username" autofocus>
@@ -93,7 +87,7 @@
 const $=s=>document.querySelector(s);
 /* the theme chosen on the booru (kept in this browser) */
 const THEMES={
-  plum:['#150e13','#22171e','#47313d','#30212a','#f8eef3','#ab8f9c','#664859','#e58bb0','#2fa36b','#c7a0ea','#ff6b8a'],
+  plum:['#0f1016','#1b1c26','#363849','#252634','#f0f1f7','#9294ab','#4b4e66','#e58bb0','#2fa36b','#c7a0ea','#ff6b8a'],
   terminal:['#0a0e17','#0d1420','#26314a','#1a2334','#c6d2e2','#56637a','#313c52','#4de1c1','#57e389','#e8cf5b','#f0685a'],
   neon:['#0b0714','#120a1f','#34204a','#1c1230','#f0e9ff','#7a6a9a','#3a2a52','#33e6ff','#33e6ff','#c04dff','#ff3d9a'],
   mocha:['#1e1e2e','#181825','#45475a','#313244','#cdd6f4','#7f849c','#313244','#cba6f7','#a6e3a1','#f9e2af','#f38ba8'],

@@ -996,6 +996,53 @@ impl ReadTxn {
         Ok(out)
     }
 
+    /// Every game deleted from Nexus, as remembered: its old id and JSON.
+    pub fn deleted_games(&self) -> Result<Vec<(u64, Vec<u8>)>> {
+        let Some(t) = self.optional_table(tables::DELETED_GAMES)? else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for entry in t.iter()? {
+            let (k, v) = entry?;
+            out.push((k.value(), v.value().to_vec()));
+        }
+        Ok(out)
+    }
+
+    /// Every story (Vellum) as stored: id and JSON.
+    pub fn stories(&self) -> Result<Vec<(u64, Vec<u8>)>> {
+        let Some(t) = self.optional_table(tables::STORIES)? else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for entry in t.iter()? {
+            let (k, v) = entry?;
+            out.push((k.value(), v.value().to_vec()));
+        }
+        Ok(out)
+    }
+
+    /// One chapter's text.
+    pub fn story_chapter(&self, story: u64, chapter: u64) -> Result<Option<Vec<u8>>> {
+        let Some(t) = self.optional_table(tables::STORY_CHAPTERS)? else {
+            return Ok(None);
+        };
+        Ok(t.get((story, chapter))?.map(|v| v.value().to_vec()))
+    }
+
+    /// Every chapter's text a story has, by chapter id.
+    pub fn story_chapters(&self, story: u64) -> Result<Vec<(u64, Vec<u8>)>> {
+        let Some(t) = self.optional_table(tables::STORY_CHAPTERS)? else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for entry in t.range((story, 0)..=(story, u64::MAX))? {
+            let (k, v) = entry?;
+            out.push((k.value().1, v.value().to_vec()));
+        }
+        Ok(out)
+    }
+
     pub fn nexus_tasks(&self) -> Result<Vec<(u64, Vec<u8>)>> {
         let Some(t) = self.optional_table(tables::NEXUS_TASKS)? else {
             return Ok(Vec::new());

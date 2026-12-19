@@ -46,6 +46,8 @@ pub const IMPORT: Icon = line(&[Path("M12 3v12M7 10l5 5 5-5"), Path("M4 17v2a2 2
 pub const INBOX_TRAY: Icon = line(&[Path("M3 13h5l1.5 2.5h5L16 13h5"), Path("M5 5h14l2 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6z")]);
 pub const ARCHIVE_BOX: Icon = line(&[Box(3.0, 4.0, 18.0, 4.0, 1.0), Path("M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4")]);
 pub const TRASH_CAN: Icon = line(&[Path("M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3")]);
+/// The trash with a cross on it: deleted for good.
+pub const TRASH_GONE: Icon = line(&[Path("M4 7h16M6 7l1 13h10l1-13M9 7V4h6v3M10 11.5l4 4M14 11.5l-4 4")]);
 pub const REFRESH: Icon = line(&[Path("M20 12a8 8 0 1 1-2.3-5.7"), Path("M20 4v5h-5")]);
 /// A flask: the Experiments page, features being tried out.
 pub const BEAKER: Icon = line(&[Path("M9 3h6M10 3v6.2L4.6 18.6A1.6 1.6 0 0 0 6 21h12a1.6 1.6 0 0 0 1.4-2.4L14 9.2V3"), Path("M7.2 15h9.6")]);
@@ -117,6 +119,16 @@ pub const CALENDAR_CHECK: Icon = line(&[
 ]);
 pub const ROUND_KEY: Icon = line(&[Circle(15.5, 8.5, 5.0), Circle(15.5, 8.5, 1.4), Path("M12 12L4 20M4 20l1.8 1.8M7.3 18.4l1.8 1.8M10 15.7l1.8 1.8")]);
 pub const USERS: Icon = line(&[Circle(9.0, 8.0, 3.5), Path("M2.5 20c.6-3.6 3.3-6 6.5-6s5.9 2.4 6.5 6"), Circle(17.0, 9.0, 2.6), Path("M16.2 14.1c2.8.3 4.8 2.4 5.3 5.4")]);
+/// A label with its hole: Vellum's tags page.
+pub const TAG: Icon = line(&[Path("M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"), Circle(7.5, 7.5, 1.5)]);
+/// A clock face: reading time.
+pub const CLOCK: Icon = line(&[Circle(12.0, 12.0, 9.0), Path("M12 7v5l3 2")]);
+/// Two stacked sheets: chapters, a collection.
+pub const LAYERS: Icon = line(&[Path("m12 2 8.5 4.5-8.5 4.5L3.5 6.5 12 2z"), Path("m3.5 12 8.5 4.5 8.5-4.5")]);
+/// An open book: Vellum's stories.
+pub const BOOK: Icon = line(&[Path("M12 6.5C10 5 7 4.5 3 5v13c4-.5 7 0 9 1.5 2-1.5 5-2 9-1.5V5c-4-.5-7 0-9 1.5z"), Path("M12 6.5v13")]);
+/// Two scripts, one becoming the other: translating.
+pub const LANGUAGES: Icon = line(&[Path("m5 8 6 6"), Path("m4 14 6-6 2-3"), Path("M2 5h12"), Path("M7 2h1"), Path("m22 22-5-10-5 10"), Path("M14 18h6")]);
 pub const AUDIT: Icon = line(&[Path("M11 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v5"), Path("M8 8h5M8 12h3"), Circle(16.5, 16.5, 4.5), Path("M16.5 14.5v2.2l1.4 1")]);
 pub const DUPLICATES: Icon = line(&[Box(3.0, 7.0, 12.0, 12.0, 2.0), Path("M9 7V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"), Path("M6.5 13.5l2 2 3.5-4")]);
 pub const QUALITY: Icon = line(&[Box(3.0, 4.0, 18.0, 16.0, 2.0), Path("M7 16v-3h3v-3h3V7h4")]);

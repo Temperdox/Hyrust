@@ -14,6 +14,7 @@ pub mod fanbox;
 pub mod furaffinity;
 pub mod gug;
 pub mod html;
+pub mod inkbunny;
 pub mod hydrus;
 pub mod parser;
 pub mod pixiv;

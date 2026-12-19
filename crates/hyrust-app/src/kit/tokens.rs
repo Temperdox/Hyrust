@@ -66,6 +66,9 @@ pub enum Palette {
     Booru,
     /// Nexus, the game library: a darkish pastel green accent.
     Nexus,
+    /// Vellum, the stories: a light purple accent.
+    Vellum,
+    Control,
 }
 
 /// A CSS `box-shadow` layer: offset y, blur radius, colour.
@@ -301,6 +304,20 @@ impl Tokens {
     /// pastel green", the rest as Hyrust's).
     pub fn nexus(mode: Mode) -> Self {
         Self::new(mode, Accent::Rose).accented(Palette::Nexus, hex(0x5cc98a), hex(0xb2dc78))
+    }
+
+    /// Vellum's colours: the management view's own greys, cards and text,
+    /// with only the accent changed to a light purple running to lavender
+    /// (the owner, 2026-12-15: "make it light purple as the primary
+    /// color"), bluer than the booru's lilac so the two are not mistaken.
+    pub fn vellum(mode: Mode) -> Self {
+        Self::new(mode, Accent::Rose).accented(Palette::Vellum, hex(0xa78bfa), hex(0xc9b8fd))
+    }
+
+    /// Control's colours: the same greys, the accent a steel blue, as none
+    /// of the views it governs has it.
+    pub fn control(mode: Mode) -> Self {
+        Self::new(mode, Accent::Rose).accented(Palette::Control, hex(0x6ea8dc), hex(0x9cc9e6))
     }
 
     /// These colours with another accent pair: the accent, its soft fill

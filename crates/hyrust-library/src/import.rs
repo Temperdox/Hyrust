@@ -112,7 +112,7 @@ impl Library {
 
     /// Import one file from disk. The file is copied into the store.
     pub fn import_path(&self, path: &Path, opts: &ImportOptions) -> Result<ImportResult> {
-        let bytes = std::fs::read(path)?;
+        let bytes = self.read_import(path)?;
         let mut p = prepare(&bytes, modified_of(path), opts);
         drop(bytes);
         p.source = Source::Path(path.to_path_buf());
@@ -120,14 +120,17 @@ impl Library {
         Ok(results.remove(0))
     }
 
-    /// Expand directories recursively into a sorted list of files.
-    pub fn collect_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
+    /// Expand directories recursively into a sorted list of files. The
+    /// whole computer, and the system's own folders, are refused.
+    pub fn collect_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
         let mut files: Vec<PathBuf> = Vec::new();
         for p in paths {
+            crate::import_guard::check_start(p)?;
             if p.is_dir() {
                 files.extend(
                     WalkDir::new(p)
                         .into_iter()
+                        .filter_entry(|e| crate::import_guard::may_enter(e.path()))
                         .filter_map(|e| e.ok())
                         .filter(|e| e.file_type().is_file())
                         .map(|e| e.into_path()),
@@ -138,7 +141,7 @@ impl Library {
         }
         files.sort();
         files.dedup();
-        files
+        Ok(files)
     }
 
     /// Import many files: prepared in parallel, written in batches.
@@ -153,19 +156,17 @@ impl Library {
         let batch = batch.max(1);
         let mut summary = ImportSummary::default();
         for chunk in files.chunks(batch) {
-            let prepared: Vec<(PathBuf, std::result::Result<Prepared, LibraryError>)> = chunk
-                .par_iter()
-                .map(|path| {
-                    let r = std::fs::read(path)
-                        .map_err(LibraryError::from)
-                        .map(|bytes| {
-                            let mut p = prepare(&bytes, modified_of(path), opts);
-                            p.source = Source::Path(path.clone());
-                            p
-                        });
-                    (path.clone(), r)
-                })
-                .collect();
+            let one = |path: &PathBuf| {
+                let r = self.read_import(path).map(|bytes| {
+                    let mut p = prepare(&bytes, modified_of(path), opts);
+                    p.source = Source::Path(path.clone());
+                    p
+                });
+                (path.clone(), r)
+            };
+            let (large, rest): (Vec<&PathBuf>, Vec<&PathBuf>) = chunk.iter().partition(|p| crate::import_guard::is_large(p));
+            let mut prepared: Vec<(PathBuf, std::result::Result<Prepared, LibraryError>)> = rest.into_par_iter().map(one).collect();
+            prepared.extend(large.into_iter().map(one));
             let mut ok_paths = Vec::new();
             let mut ok_prepared = Vec::new();
             for (path, r) in prepared {
@@ -198,6 +199,7 @@ impl Library {
             return Ok(Vec::new());
         }
         let my_files = self.my_files()?.id;
+        let trash = self.trash_service()?.id;
         let tag_service = match opts.tag_service {
             Some(s) => s,
             None if !opts.tags.is_empty() => self.default_tag_service()?.id,
@@ -228,6 +230,10 @@ impl Library {
                         Some(_) if !opts.allow_deleted => ImportStatus::SkippedDeleted,
                         Some(_) => {
                             w.clear_deletion(my_files, id)?;
+                            // out of the trash too: left in both, emptying
+                            // the trash would take the file that is back
+                            w.clear_deletion(trash, id)?;
+                            w.set_domain_membership(trash, &[(id, now)], false)?;
                             ImportStatus::Restored
                         }
                         // Known but in no domain and never deleted: the file was

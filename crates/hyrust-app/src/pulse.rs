@@ -188,9 +188,6 @@ pub fn draw(ui: &mut Ui, rect: Rect, view: &View) {
     if run.len() > 1 {
         shapes.push(Shape::line(run.clone(), Stroke::new(1.6, t.text)));
     }
-    if let (Some(end), true) = (run.last(), last.is_some()) {
-        shapes.push(Shape::circle_filled(*end, 2.6, t.accent));
-    }
     painter.extend(shapes);
 
     if response.hovered() {

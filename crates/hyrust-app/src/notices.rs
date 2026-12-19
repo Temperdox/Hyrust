@@ -17,6 +17,7 @@ use crate::kit::paint::{self, corner};
 use crate::kit::text::{self, BOLD, REGULAR, SEMIBOLD};
 use crate::kit::tokens::{self, RADIUS_SM, Tokens};
 use crate::kit::{self, Button, icon};
+use crate::stream::Scope;
 
 /// What a notice's button does.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +111,14 @@ impl Notice {
     fn is_nexus(&self) -> bool {
         self.id.starts_with(NEXUS)
     }
+
+    /// The game it is about.
+    fn game(&self) -> Option<u32> {
+        match self.action {
+            Some(Act::OpenGame(id)) => Some(id as u32),
+            _ => None,
+        }
+    }
 }
 
 /// How the game library's notices' ids begin.
@@ -131,7 +140,22 @@ impl Notices {
 
     /// Whether a notice belongs to the page showing.
     fn here(&self, n: &Notice) -> bool {
-        n.is_nexus() == self.nexus
+        n.is_nexus() == self.nexus && !n.game().is_some_and(|g| Scope::Nexus.hidden(g))
+    }
+
+    /// A notice as it may be shown: one about a game stream mode blurs
+    /// does not say which, or what happened to it in words of its own.
+    fn said(n: &Notice) -> Notice {
+        let mut n = n.clone();
+        if n.game().is_some_and(|g| Scope::Nexus.blurred(g)) {
+            n.title = if n.kind == NoticeKind::Danger { "Something went wrong with a blurred game" } else { "News of a blurred game" }.to_string();
+            n.body = None;
+        }
+        // the server's word of new versions names the games it found
+        if n.key.as_deref() == Some("nexus-updates") && Scope::Nexus.mode().on() {
+            n.body = None;
+        }
+        n
     }
 
     /// A notice event was heard: ask for the list again.
@@ -343,7 +367,7 @@ impl Notices {
         let screen = ctx.content_rect();
         let width = 380.0_f32.min(screen.width() - 24.0);
         let (mut dismiss, mut run, mut clear) = (None, None, false);
-        let here: Vec<Notice> = self.list.iter().filter(|n| self.here(n)).cloned().collect();
+        let here: Vec<Notice> = self.list.iter().filter(|n| self.here(n)).map(Self::said).collect();
         let area = egui::Area::new(Id::unique("notice-panel")).order(Order::Foreground).pivot(egui::Align2::RIGHT_TOP).fixed_pos(pos2(bell.right(), bell.bottom() + 8.0)).show(ctx, |ui| {
             let shadow = ui.painter().add(egui::Shape::Noop);
             // an Area keeps to the size it had; this one may grow to 70% of the window
@@ -406,7 +430,7 @@ impl Notices {
     /// and just above the status bar; "dismiss all" under them while any
     /// stays until dismissed.
     fn toasts(&mut self, ctx: &Context, bottom: f32, pressed: &mut Vec<Press>) {
-        let shown: Vec<Notice> = self.list.iter().filter(|n| n.toast && self.here(n)).take(5).cloned().collect();
+        let shown: Vec<Notice> = self.list.iter().filter(|n| n.toast && self.here(n)).take(5).map(Self::said).collect();
         let mut hovered = None;
         if shown.is_empty() {
             ctx.data_mut(|d| d.remove::<String>(Id::unique("notice-toast-hovered")));
@@ -590,7 +614,7 @@ fn site_setup_steps(site: &str) -> Vec<(&'static str, Vec<String>)> {
     ]
 }
 
-/// One line of the panel (`.notice`): the kind's dot, the title, the body,
+/// One line of the panel (`.notice`): the title in the kind's colour, the body,
 /// when and the action, and a cross. Unread ones are tinted. Gives whether
 /// the cross and the action were pressed.
 fn notice_row(ui: &mut Ui, n: &Notice, t: &Tokens, width: f32) -> (bool, bool) {
@@ -600,19 +624,18 @@ fn notice_row(ui: &mut Ui, n: &Notice, t: &Tokens, width: f32) -> (bool, bool) {
         ui.set_width(width - 20.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
             let colour = match n.kind {
                 NoticeKind::Info => tokens::STATE_CHECKING,
                 NoticeKind::Success => tokens::STATE_GOOD,
                 NoticeKind::Warn => tokens::STATE_PAUSED,
                 NoticeKind::Danger => t.danger,
             };
-            ui.painter().circle_filled(pos2(dot.center().x, dot.top() + 10.0), 4.0, colour);
+            let title = kit::paint::lerp(t.text, colour, 0.7);
             let main = (ui.available_width() - 40.0).max(60.0);
             ui.vertical(|ui| {
                 ui.set_width(main);
                 ui.spacing_mut().item_spacing.y = 2.0;
-                for (text, size, weight, colour) in [(Some(n.title.as_str()), 13.0, BOLD, t.text), (n.body.as_deref(), 12.5, REGULAR, t.text_soft)] {
+                for (text, size, weight, colour) in [(Some(n.title.as_str()), 13.0, BOLD, title), (n.body.as_deref(), 12.5, REGULAR, t.text_soft)] {
                     if let Some(text) = text {
                         let g = rich(ui.ctx(), text, size, weight, colour, t, Some(main));
                         let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());

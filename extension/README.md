@@ -139,6 +139,15 @@ reads its page for the title, cover, screenshots, tags and downloads. A
 page already in the library is not added twice: the notification says
 "Already in Nexus". This needs a key that may "import and delete files".
 
+A game you deleted from Nexus can be added again like any other, unless
+you marked it as a bad game when you deleted it (or later, in the desktop
+app's Nexus settings). A bad game is not added unasked: the notification
+says so, and the popup's button on its page reads **add this game
+anyway**, which adds it. On a page of F95zone, DLsite, itch.io or
+TFGamesSite the popup also says at once, when opened, whether the game is
+in Nexus or marked as bad; for that it sends that page's address to your
+Hyrust. No other page's address is sent unless you press a button.
+
 ## What it sends
 
 For cookies: for every listed site, every cookie the browser has for it

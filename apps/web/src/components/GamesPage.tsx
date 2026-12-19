@@ -803,6 +803,7 @@ function GameView({ id, active, onStatus, onBack }: { id: number; active: boolea
   const [editing, setEditing] = useState(false);
   const [uploadingFolder, setUploadingFolder] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [bad, setBad] = useState(false);
   const [dropping, setDropping] = useState(false);
   const [choosing, setChoosing] = useState<"cover" | "banner" | null>(null);
   const g = game.data;
@@ -833,7 +834,7 @@ function GameView({ id, active, onStatus, onBack }: { id: number; active: boolea
     onSuccess: () => qc.invalidateQueries({ queryKey: ["nexus-tasks"] }),
   });
   const remove = useMutation({
-    mutationFn: () => client.deleteGame(id),
+    mutationFn: () => client.deleteGame(id, bad),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["games"] });
       onBack();
@@ -943,7 +944,7 @@ function GameView({ id, active, onStatus, onBack }: { id: number; active: boolea
           </p>
           {(() => {
             // the page's one big action: files in storage can be downloaded, otherwise uploaded
-            const archive = g.archives.find((a) => a.kind !== "your-copy") ?? g.archives[0];
+            const archive = g.archives.find((a) => a.kind === "release") ?? g.archives.find((a) => a.kind === "your-copy");
             if (archive)
               return (
                 <button className="primary" onClick={() => openTab(client.gameArchiveUrl(g.id, archive.name))} title={"Download " + archive.name}>
@@ -1182,13 +1183,23 @@ function GameView({ id, active, onStatus, onBack }: { id: number; active: boolea
       </div>
       {deleting && (
         <ConfirmDialog
-          title={`Remove “${g.title}”?`}
-          body="This removes the game entry, tags, images, and notes from Nexus. Local game files are not deleted."
-          confirmLabel="Remove"
+          title={`Delete “${g.title}”?`}
+          body={"This deletes the game for good: its folder in the game library on the server, its saves and archives kept there, and its page in Nexus. An install on a PC is deleted only from the desktop app." + (g.disliked ? " It is marked Disliked, so Nexus will remember it as a bad game and refuse to add it again." : " You can add it again later.")}
+          confirmLabel="Delete"
           pending={remove.isPending}
           onConfirm={() => remove.mutate()}
-          onCancel={() => setDeleting(false)}
-        />
+          onCancel={() => {
+            setDeleting(false);
+            setBad(false);
+          }}
+        >
+          {!g.disliked && (
+            <label className="inline" title="Nexus then refuses to add it again: from its page, a friend's library or an import">
+              <input type="checkbox" checked={bad} onChange={(e) => setBad(e.target.checked)} />
+              It is a bad game: do not add it again
+            </label>
+          )}
+        </ConfirmDialog>
       )}
       {uploadingFolder && (
         <UploadNasDialog
@@ -1405,7 +1416,7 @@ function Releases({
       {g.archives.length === 0 && <p className="muted small-note">No archives saved yet.</p>}
       {g.archives.map((a) => (
         <div key={a.name} className="row game-link">
-          <span className={a.kind === "your-copy" ? "chip active" : "chip"}>{a.kind === "your-copy" ? "Backup" : "Release"}</span>
+          <span className={a.kind === "release" ? "chip" : "chip active"}>{a.kind === "saves" ? "Your saves" : a.kind === "your-copy" ? "Backup" : "Release"}</span>
           <b className="small">{a.name}</b>
           <span className="muted small">
             {a.version || "Unknown version"} · {size(Number(a.size_bytes))}
@@ -1605,8 +1616,8 @@ function SettingsCard() {
       </label>
       <p className="muted small-note">
         {d.storage_off
-          ? "Off: for when there is no server or NAS to keep games on. The desktop app installs games straight onto the PC from a folder or archive you pick, and uninstalling deletes them there with no backup. Press Save to apply."
-          : "Games are kept in the game library on the server, installed on a PC from there, and backed up there when uninstalled. Turn this off if there is no server or NAS to keep them on."}
+          ? "Off: for when there is no server or NAS to keep games on. The desktop app installs games straight onto the PC from a folder or archive you pick, and uninstalling deletes them there, keeping only your save files. Press Save to apply."
+          : "Games are kept in the game library on the server, and installed on a PC from there. Uninstalling keeps only your save files. Turn this off if there is no server or NAS to keep them on."}
       </p>
       <p className="muted small-note">
         Folders on the computer the Hyrust server runs on. Press Browse to choose one, or type its full path. Left empty, the default shown under it is used.
@@ -1614,7 +1625,7 @@ function SettingsCard() {
       {(
         [
           ["library", "Game library", "The games' files, one folder each.", d.library_in_use],
-          ["archives", "Archives", "Downloaded releases and backups of your copies.", d.archives_in_use],
+          ["archives", "Archives", "Downloaded releases and your save files.", d.archives_in_use],
           ["images", "Cover images", "Covers, banners and screenshots; changed, the pictures kept move there.", d.images_in_use],
         ] as const
       )

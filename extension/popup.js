@@ -120,18 +120,62 @@ $("send").addEventListener("click", async () => {
   }
 });
 
-// The page in front, to Nexus (the game library).
+// The page in front, to Nexus (the game library). A game you deleted from
+// Nexus as bad is not added unasked: the button then reads "add this game anyway".
+let gameAgain = false;
+function gameMark(state) {
+  gameAgain = state === "deleted";
+  $("game").textContent = gameAgain ? "add this game anyway" : "add this game to Nexus";
+  const el = $("game-state");
+  el.textContent = state === "deleted" ? "You marked this game as bad in Nexus." : state === "have" ? "This game is in Nexus." : "";
+  el.hidden = !state;
+}
 $("game").addEventListener("click", async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.url || !/^https?:/.test(tab.url)) return show("open a game's page first", "error");
   busy(true);
   try {
     show("adding…");
-    const r = await chrome.runtime.sendMessage({ type: "game", url: tab.url });
-    show(r?.ok ? r.text : (r?.error ?? "failed"), r?.ok ? "ok" : "error");
+    const r = await chrome.runtime.sendMessage({ type: "game", url: tab.url, again: gameAgain });
+    if (r?.ok) gameMark("have");
+    else if (r?.deleted) gameMark("deleted");
+    show(r?.ok ? r.text : r?.deleted ? "You marked this game as bad in Nexus. Press \"add this game anyway\" to add it." : (r?.error ?? "failed"), r?.ok ? "ok" : "error");
   } finally {
     busy(false);
   }
 });
+// on a game site's page: say at once whether Nexus has it or you marked it bad
+(async () => {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.url || !H.gameSite(tab.url)) return;
+    const r = await chrome.runtime.sendMessage({ type: "game-state", url: tab.url });
+    if (r?.state) gameMark(r.state);
+  } catch {
+    // the button still works
+  }
+})();
+
+// Vellum's button needs the story sites: Chromium grants them on install,
+// Firefox asks.
+const STORY_SITES = chrome.runtime.getManifest().host_permissions || [];
+$("stories").addEventListener("click", async () => {
+  let ok = false;
+  try {
+    ok = await chrome.permissions.request({ origins: STORY_SITES });
+  } catch (e) {
+    return show(String(e?.message || e), "error");
+  }
+  show(ok ? "Vellum's button shows on story pages (reload a page that is open)" : "the browser did not allow the story sites", ok ? "ok" : "error");
+});
+
+async function storySites() {
+  try {
+    if (await chrome.permissions.contains({ origins: STORY_SITES })) $("stories").hidden = true;
+  } catch {
+    // keep the button
+  }
+}
 
 void load();
+void storySites();

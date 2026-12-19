@@ -366,6 +366,7 @@ pub fn builtin() -> DownloaderSet {
     set.merge(crate::fanbox::fanbox());
     set.merge(crate::rule34::rule34());
     set.merge(crate::furaffinity::furaffinity());
+    set.merge(crate::inkbunny::inkbunny());
     set.merge(crate::bluesky::bluesky());
     set.merge(crate::x::x());
     set

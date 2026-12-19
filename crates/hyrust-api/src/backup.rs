@@ -107,7 +107,7 @@ async fn settings(
     let lib = Arc::clone(&state.library);
     crate::blocking(move || {
         if let Some(d) = &dir {
-            std::fs::create_dir_all(d)?;
+            hyrust_library::import_guard::check_keep_in(d).map_err(hyrust_library::LibraryError::Invalid)?;
         }
         let root = lib.root().to_path_buf();
         LibraryConfig { backup: BackupConfig { dir, every_hours: body.every_hours, keep: body.keep }, ..LibraryConfig::load(&root)? }.save(&root)

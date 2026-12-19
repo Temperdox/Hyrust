@@ -81,6 +81,9 @@ impl ServerPage {
                 ui.add_space(12.0);
                 ui.spacing_mut().item_spacing.y = 16.0;
                 let wide = ui.available_width() >= 1000.0;
+                // where the page begins, scrolled or not: the log fills what
+                // is left of the window under the cards above it
+                let page_top = ui.max_rect().top();
                 if wide {
                     let w = (ui.available_width() - 16.0) / 2.0;
                     ui.horizontal_top(|ui| {
@@ -88,7 +91,6 @@ impl ServerPage {
                         ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
                             ui.spacing_mut().item_spacing.y = 16.0;
                             self.left(ui, &t, host, library, f, &mut press, &mut changed);
-                            self.log(ui, &t, f);
                         });
                         ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
                             ui.spacing_mut().item_spacing.y = 16.0;
@@ -98,8 +100,9 @@ impl ServerPage {
                 } else {
                     self.left(ui, &t, host, library, f, &mut press, &mut changed);
                     self.settings(ui, &t, host, f, &mut changed);
-                    self.log(ui, &t, f);
                 }
+                // the page's whole width: its lines are long
+                self.log(ui, &t, f, page_top, inner.height());
                 ui.add_space(48.0);
             });
         });
@@ -252,7 +255,7 @@ impl ServerPage {
                         ui.painter().galley(rect.min, g, t.text);
                         let copied = self.copied.as_ref().is_some_and(|(u, at)| *u == url && at.elapsed() < Duration::from_secs(2));
                         if ui.add(Button::new(if copied { "copied" } else { "copy" }).small()).clicked() {
-                            ui.ctx().copy_text(url.clone());
+                            crate::clip::text(ui.ctx(), url.clone(), "address copied");
                             self.copied = Some((url, Instant::now()));
                         }
                     });
@@ -329,7 +332,7 @@ impl ServerPage {
         });
     }
 
-    fn log(&mut self, ui: &mut Ui, t: &Tokens, f: &Facts) {
+    fn log(&mut self, ui: &mut Ui, t: &Tokens, f: &Facts, page_top: f32, window: f32) {
         kit::card(ui, 18.0, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
             head(ui, t, "Log", None);
@@ -343,7 +346,11 @@ impl ServerPage {
             // a terminal: its own darker ground, the lines in colour by part
             egui::Frame::NONE.fill(t.canvas).stroke(egui::Stroke::new(1.0, t.line)).corner_radius(kit::paint::corner(12.0)).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                egui::ScrollArea::vertical().id_salt("server-log").max_height(LOG_HEIGHT).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
+                let tall = (window - (ui.cursor().top() - page_top) - 32.0).max(LOG_HEIGHT);
+                // `min_scrolled_height`: in a column that has no height of its
+                // own yet, egui would make it 64 points, two lines (the owner,
+                // 2026-12-17)
+                egui::ScrollArea::vertical().id_salt("server-log").max_height(tall).min_scrolled_height(tall).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     for l in lines {
                         let g = ui.ctx().fonts_mut(|f| f.layout_job(log_line(l, t, ui.available_width() - 14.0)));
@@ -358,8 +365,9 @@ impl ServerPage {
 
 // ------------------------------------------------------------ the parts
 
-/// The log's text size and how tall it may grow before it scrolls.
-const LOG_SIZE: f32 = 13.5;
+/// The log's text size, and the least height it may grow to before it
+/// scrolls (more when the window has the room).
+const LOG_SIZE: f32 = 14.5;
 const LOG_HEIGHT: f32 = 520.0;
 
 /// One log line laid out in a terminal's colours: the time dim, the level

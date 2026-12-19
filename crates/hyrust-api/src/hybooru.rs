@@ -73,6 +73,11 @@ pub fn router() -> axum::Router<SharedState> {
         // colour experiment), for its settings card
         .route("/api/colours", get(colours))
         .route("/files/{name}", get(file))
+        // a game's cover or screenshot, when the game is a post the caller sees
+        .route("/api/item-image/{name}", get(item_image))
+        // a story's post: a chapter's text (from 0), its author's picture
+        .route("/api/story/{post}/chapters/{at}", get(story_chapter))
+        .route("/api/story/{post}/author-image", get(story_author_image))
         .merge(crate::social::router())
 }
 
@@ -117,7 +122,7 @@ pub fn translate(query: &str) -> (Vec<String>, SortField, bool) {
 }
 
 /// The post fields Hybooru lists in search results.
-pub(crate) fn post_json(s: &hyrust_api_types::FileSummary) -> Value {
+fn post_json(s: &hyrust_api_types::FileSummary) -> Value {
     json!({
         "id": s.id,
         "hash": s.sha256,
@@ -174,6 +179,10 @@ pub struct PostsQuery {
     /// gives for this number, whatever sort the query names.
     #[serde(default)]
     surprise: Option<u64>,
+    /// What the listing holds: `all`, `art`, `games` or `stories`. Not
+    /// said: the files alone (art), as before games and stories came in.
+    #[serde(default)]
+    kind: String,
 }
 
 /// One "surprise me" order, kept while its pages are read: the order
@@ -212,7 +221,11 @@ fn off(flag: &str) -> bool {
 /// Posts as a listing gives them: the summary, the votes, and the colour
 /// signature for the ambient colour (`hyrust_core::colour`; absent while
 /// the background pass has not reached it).
-fn posts_json(lib: &hyrust_library::Library, ids: &[u32]) -> hyrust_library::Result<Vec<Value>> {
+pub(crate) fn posts_json(lib: &hyrust_library::Library, ids: &[u32]) -> hyrust_library::Result<Vec<Value>> {
+    crate::hybooru_items::posts_json(lib, ids, file_posts_json)
+}
+
+fn file_posts_json(lib: &hyrust_library::Library, ids: &[u32]) -> hyrust_library::Result<Vec<Value>> {
     let summaries = lib.summaries(ids)?;
     let shown: Vec<u32> = summaries.iter().map(|s| s.id).collect();
     let scores = lib.scores(&shown)?;
@@ -265,7 +278,9 @@ async fn posts(
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "sign in with an account for this"));
     }
     let (show_blacklisted, collection, page, plain) = (off(&q.blacklist), q.collection, q.page, q.query.trim().is_empty());
-    let (surprise, query_text) = (q.surprise, q.query.trim().to_string());
+    let kinds = crate::hybooru_items::Kinds::of(&q.kind);
+    // a surprise order is kept per query and kind
+    let (surprise, query_text) = (q.surprise, format!("{}\u{1}{}", q.query.trim(), q.kind.trim()));
     let (total, posts, tags) = blocking(move || {
         // What this listing leaves out: what the content rules hide, what
         // the account's blacklist catches, and everything outside the set
@@ -276,13 +291,13 @@ async fn posts(
         if let Some(u) = user {
             let profile = lib.profile(u)?;
             if !show_blacklisted && !profile.blacklist.is_empty() {
-                hide |= lib.match_lines(&profile.blacklist)?;
+                hide |= lib.match_lines_posts(&profile.blacklist)?;
             }
             if favourites {
                 only = Some(lib.favourites(u)?);
             }
             if feed {
-                let follows = lib.match_lines(&profile.follows)?;
+                let follows = lib.match_lines_posts(&profile.follows)?;
                 only = Some(match only {
                     Some(o) => o & follows,
                     None => follows,
@@ -310,23 +325,49 @@ async fn posts(
         // The page's most common tags, each with how many visible files in
         // the library carry it.
         let side_tags = |page_ids: &[u32]| -> hyrust_library::Result<Vec<Value>> {
-            let mut tags = Vec::new();
-            if first && !page_ids.is_empty() {
-                let ids: Vec<FileId> = page_ids.iter().map(|i| FileId::new(*i)).collect();
+            let mut tags: Vec<(String, u64)> = Vec::new();
+            if !first {
+                return Ok(Vec::new());
+            }
+            let (files_on, items_on): (Vec<u32>, Vec<u32>) = page_ids.iter().copied().partition(|i| hyrust_library::booru_items::is_file_post(*i));
+            if !files_on.is_empty() {
+                let ids: Vec<FileId> = files_on.iter().map(|i| FileId::new(*i)).collect();
                 for e in lib.tag_summary(None, &ids, SIDEBAR_TAGS, true)? {
                     let t = e.tag.to_string();
                     let mut files = lib.search_bitmap(std::slice::from_ref(&t), None, None).unwrap_or_default();
                     if let Some(h) = hidden.as_deref() {
                         files -= h;
                     }
-                    tags.push(json!([out_tag(&t), files.len()]));
+                    tags.push((out_tag(&t), files.len()));
                 }
             }
-            Ok(tags)
+            // the games' and stories' tags on the page: the most common
+            // there first, each counted over everything visible
+            if !items_on.is_empty() {
+                let totals = lib.booru_item_tag_counts(hidden.as_deref())?;
+                let mut here: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+                for i in lib.booru_items()?.into_iter().filter(|i| items_on.contains(&i.post)) {
+                    for t in i.tags {
+                        *here.entry(out_tag(&t)).or_insert(0) += 1;
+                    }
+                }
+                let mut here: Vec<(String, u64)> = here.into_iter().collect();
+                here.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                for (t, _) in here {
+                    let n = totals.get(&t).or_else(|| totals.get(&t.replace('_', " "))).copied().unwrap_or(0);
+                    if let Some(known) = tags.iter_mut().find(|(x, _)| *x == t) {
+                        known.1 += n;
+                    } else if tags.len() < SIDEBAR_TAGS {
+                        tags.push((t, n));
+                    }
+                }
+            }
+            Ok(tags.into_iter().map(|(t, n)| json!([t, n])).collect())
         };
         if let Some(seed) = surprise {
             // Everything the listing holds, in the surprise order.
-            let mut all = lib.search_bitmap(&req.terms, None, None)?;
+            let mut all = if kinds.files { lib.search_bitmap(&req.terms, None, None)? } else { roaring::RoaringBitmap::new() };
+            all.extend(crate::hybooru_items::listed(&lib, kinds, &req.terms, &hide)?.iter().map(|i| i.post));
             all -= &hide;
             let key: SurpriseKey = (user, seed, query_text, favourites, feed, collection, show_blacklisted);
             // one order per number: asking again with the same number (the
@@ -348,9 +389,15 @@ async fn posts(
         if let Some(files) = ordered {
             // A collection, in the order its files were added.
             let mine = crate::social::visible(&lib, Some(&hide))?;
-            let files: Vec<u32> = files.into_iter().filter(|f| mine.contains(*f)).collect();
+            let files: Vec<u32> = files.into_iter().filter(|f| mine.contains(*f) && kinds.holds(*f)).collect();
             let ids: Vec<u32> = files.iter().copied().skip(page.saturating_mul(PAGE_SIZE)).take(PAGE_SIZE).collect();
             return Ok((files.len() as u64, posts_json(&lib, &ids)?, Vec::new()));
+        }
+        if kinds.items() {
+            // games and stories among (or instead of) the files
+            let items = crate::hybooru_items::listed(&lib, kinds, &req.terms, &hide)?;
+            let (total, ids) = crate::hybooru_items::mixed_page(&lib, &req, kinds.files, &hide, &items, page)?;
+            return Ok((total, posts_json(&lib, &ids)?, side_tags(&ids)?));
         }
         let res = lib.search_filtered(&req, (!hide.is_empty()).then_some(&hide))?;
         Ok((res.total as u64, posts_json(&lib, &res.ids)?, side_tags(&res.ids)?))
@@ -381,6 +428,10 @@ async fn post(
         return Err(ApiError::not_found(format!("no post {id}")));
     }
     let lib = Arc::clone(&state.library);
+    if !hyrust_library::booru_items::is_file_post(id) {
+        let out = blocking(move || crate::hybooru_items::item_detail(&lib, id, hidden.as_deref())).await?;
+        return out.map(Json).ok_or_else(|| ApiError::not_found(format!("no post {id}")));
+    }
     let out = blocking(move || {
         let Some(d) = lib.detail(FileId::new(id))? else {
             return Ok(None);
@@ -451,6 +502,8 @@ async fn ids(
             return Ok(Vec::new());
         }
         let mut found = lib.search_bitmap(&terms, None, None).unwrap_or_default();
+        // the games and stories it finds too, so stream mode's rules reach them
+        found |= lib.booru_items_matching(&terms).unwrap_or_default();
         if let Some(h) = hidden.as_deref() {
             found -= h;
         }
@@ -491,11 +544,78 @@ async fn tags(
             }
         }
         let hidden = if hidden_tags.is_empty() { None } else { Some(lib.hidden_files_cached(&hidden_tags)?) };
-        lib.autocomplete_visible(None, &prefix, 50, true, &hidden_tags, hidden.as_deref())
+        let hits = lib.autocomplete_visible(None, &prefix, 50, true, &hidden_tags, hidden.as_deref())?;
+        // the games' and stories' tags too, counted with the files'
+        let items_hidden = lib.booru_items_hidden_by(&hidden_tags)?;
+        let mut tags: BTreeMap<String, u64> = hits.into_iter().map(|h| (h.tag.to_string(), h.count)).collect();
+        for (t, n) in lib.booru_item_tag_counts(Some(&items_hidden))? {
+            if t.starts_with(prefix.as_str()) || t.split_once(':').is_some_and(|(_, s)| s.starts_with(prefix.as_str())) {
+                *tags.entry(t).or_insert(0) += n;
+            }
+        }
+        let mut tags: Vec<(String, u64)> = tags.into_iter().collect();
+        tags.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        tags.truncate(50);
+        Ok(tags)
     })
     .await?;
-    let tags: BTreeMap<String, u64> = hits.into_iter().map(|h| (out_tag(&h.tag.to_string()), h.count)).collect();
+    let tags: BTreeMap<String, u64> = hits.into_iter().map(|(t, n)| (out_tag(&t), n)).collect();
     Ok(Json(json!({ "tags": tags })))
+}
+
+/// `GET /api/item-image/<name>`: a game's cover or screenshot (a name
+/// Nexus keeps, starting with its game's id), when that game is a post the
+/// caller may see.
+async fn item_image(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(name): Path<String>) -> ApiResult<Response> {
+    caller.require(Permission::SearchForAndFetchFiles)?;
+    let gone = || ApiError::not_found("no such picture");
+    let game: u64 = name.split('-').next().and_then(|n| n.parse().ok()).ok_or_else(gone)?;
+    let post = hyrust_library::booru_items::post_of(hyrust_library::booru_items::ItemKind::Game, game).ok_or_else(gone)?;
+    let hidden = crate::visibility::hidden_booru(&state, &caller).await?;
+    if crate::visibility::is_hidden(&hidden, post) {
+        return Err(gone());
+    }
+    let lib = Arc::clone(&state.library);
+    let (bytes, mime) = blocking(move || {
+        // the picture must be this game's own
+        let g = lib.game(game, &[])?;
+        if g.cover != name && g.banner != name && !g.screenshots.contains(&name) {
+            return Err(hyrust_library::LibraryError::Invalid("not this game's picture".into()));
+        }
+        lib.game_image_bytes(&name)
+    })
+    .await
+    .map_err(|_| gone())?;
+    Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string())], bytes).into_response())
+}
+
+/// The story a post is, when the caller may see it.
+async fn story_seen(state: &SharedState, caller: &Caller, post: u32) -> ApiResult<u64> {
+    caller.require(Permission::SearchForAndFetchFiles)?;
+    let hidden = crate::visibility::hidden_booru(state, caller).await?;
+    match hyrust_library::booru_items::item_of(post) {
+        Some((hyrust_library::booru_items::ItemKind::Story, id)) if !crate::visibility::is_hidden(&hidden, post) => Ok(id),
+        _ => Err(ApiError::not_found("no such story")),
+    }
+}
+
+/// `GET /api/story/<post>/chapters/<n>` (from 0): `{title, html}`, the HTML
+/// kept to a reader's tags.
+async fn story_chapter(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path((post, at)): Path<(u32, usize)>) -> ApiResult<Json<Value>> {
+    let id = story_seen(&state, &caller, post).await?;
+    let lib = Arc::clone(&state.library);
+    let found = blocking(move || lib.booru_chapter(id, at)).await?;
+    let (title, html) = found.ok_or_else(|| ApiError::not_found("no such chapter"))?;
+    Ok(Json(json!({ "title": title, "html": html })))
+}
+
+/// `GET /api/story/<post>/author-image`: the picture kept of its author.
+async fn story_author_image(State(state): State<SharedState>, Extension(caller): Extension<Caller>, Path(post): Path<u32>) -> ApiResult<Response> {
+    let id = story_seen(&state, &caller, post).await?;
+    let lib = Arc::clone(&state.library);
+    let found = blocking(move || lib.author_avatar(&lib.story(id, &[])?.author)).await?;
+    let (bytes, mime) = found.ok_or_else(|| ApiError::not_found("no picture"))?;
+    Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=3600".to_string())], bytes).into_response())
 }
 
 /// Which copy of a file a name asks for.

@@ -70,6 +70,11 @@ impl Nexus {
         if let Err(e) = self.lib.requeue_nexus_tasks() {
             tracing::warn!("nexus: the queue could not be read: {e}");
         }
+        match self.lib.drop_ranked_tags() {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("nexus: a site's top-list entries were taken off the tags of {n} games"),
+            Err(e) => tracing::warn!("nexus: the games' tags could not be cleaned: {e}"),
+        }
         for kind in [NexusTaskKind::Check, NexusTaskKind::Download] {
             let me = Arc::clone(self);
             tokio::spawn(async move { me.lane(kind).await });

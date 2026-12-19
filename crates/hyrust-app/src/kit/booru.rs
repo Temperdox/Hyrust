@@ -607,12 +607,13 @@ pub fn cell(ui: &mut Ui, size: f32, picture: Option<(TextureId, Vec2)>, badge: O
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sync {
     Live,
-    /// Connecting: the dot pulses.
+    /// Connecting: the word pulses.
     Waiting,
     Lost,
 }
 
-/// `.sync`: a glowing dot and a word, 11px bold.
+/// `.sync`: a word in the state's colour, 11px bold (the web's has a dot
+/// before it; the owner wants no status dots).
 pub fn sync(ui: &mut Ui, label: &str, state: Sync) -> Response {
     let l = look(ui.ctx());
     let ink = match state {
@@ -621,21 +622,16 @@ pub fn sync(ui: &mut Ui, label: &str, state: Sync) -> Response {
         Sync::Lost => l.g3,
     };
     let g = text::mono(ui.ctx(), label, 11.0, 700.0, ink, MONO_NORMAL, 0.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(8.0 + 7.0 + g.size().x, g.size().y.max(8.0)), Sense::hover());
-    let mut dot = ink;
+    let (rect, response) = ui.allocate_exact_size(g.size(), Sense::hover());
+    let mut shown = ink;
     if state == Sync::Waiting {
         // syncWait: down to 30% and back every 1.1s
         let phase = (ui.input(|i| i.time) / 1.1).fract() as f32;
         let k = paint::bezier([0.42, 0.0, 0.58, 1.0], 1.0 - (2.0 * phase - 1.0).abs());
-        dot = ink.gamma_multiply(1.0 - 0.7 * k);
+        shown = ink.gamma_multiply(1.0 - 0.7 * k);
         ui.ctx().request_repaint();
     }
-    let centre = pos2(rect.left() + 4.0, rect.center().y);
-    let painter = ui.painter();
-    // box-shadow: 0 0 8px currentColor
-    paint::shadow(painter, Rect::from_center_size(centre, Vec2::splat(8.0)), 4.0, Shade { y: 0.0, blur: 8.0, color: dot });
-    painter.circle_filled(centre, 4.0, dot);
-    painter.galley(pos2(rect.left() + 15.0, rect.center().y - g.size().y / 2.0), g, ink);
+    ui.painter().galley_with_override_text_color(rect.min, g, shown);
     response
 }
 

@@ -714,7 +714,7 @@ impl SharedGames {
                     kit::paint::shimmer_glow(&glow_p, cover, 14.0, 18.0 + 6.0 * prev_warm, 0.76 + 0.22 * prev_warm, g.id as f32, dark);
                 }
                 let mut resp = ui
-                    .scope_builder(UiBuilder::new().max_rect(cover), |ui| kit::thumb_cell(ui, cover.size(), kit::Cell { picture, inbox: false, selected: false, banner: None, duration: None, crop: true }))
+                    .scope_builder(UiBuilder::new().max_rect(cover), |ui| kit::thumb_cell(ui, cover.size(), kit::Cell { picture, inbox: false, selected: false, banner: None, duration: None, crop: true, note: None }))
                     .inner;
                 let painter = ui.painter_at(rect.expand(6.0));
                 if picture.is_none() {
@@ -822,7 +822,7 @@ impl SharedGames {
                 kit::paint::shadow(&painter, cover, 14.0, t.shadow_pop);
             }
             let picture = self.picture(&ctx, &g.cover);
-            kit::thumb_cell(&mut ui.new_child(UiBuilder::new().max_rect(cover)), cover.size(), kit::Cell { picture, inbox: false, selected: false, banner: None, duration: None, crop: true });
+            kit::thumb_cell(&mut ui.new_child(UiBuilder::new().max_rect(cover)), cover.size(), kit::Cell { picture, inbox: false, selected: false, banner: None, duration: None, crop: true, note: None });
             if picture.is_none() {
                 crate::nexus::paint_placeholder_cover(&painter, &ctx, t, cover.shrink(2.0), &g.title, &g.developers.join(", "));
             }
@@ -987,7 +987,7 @@ impl SharedGames {
                 for (i, name) in shots.iter().enumerate() {
                     let size = vec2(200.0, 112.0);
                     let picture = self.picture(ctx, name);
-                    let r = kit::thumb_cell(ui, size, kit::Cell { picture, inbox: false, selected: false, banner: None, duration: None, crop: true });
+                    let r = kit::thumb_cell(ui, size, kit::Cell { picture, inbox: false, selected: false, banner: None, duration: None, crop: true, note: None });
                     if r.hovered() {
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     }

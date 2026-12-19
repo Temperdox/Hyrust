@@ -160,6 +160,12 @@ impl Source {
     }
 }
 
+/// Whether stream mode keeps a picture from the background: they are the
+/// library's files, so it is the files' lists that say.
+fn not_now(id: u32) -> bool {
+    crate::stream::Scope::Files.covered(id)
+}
+
 /// The show on one server.
 pub struct Show {
     source: Source,
@@ -195,7 +201,7 @@ impl Show {
         let showing = self.current.as_ref().map(|l| l.id);
         let (source, tx, wake) = (self.source.clone(), self.tx.clone(), ctx.clone());
         while let Some((id, sha256)) = self.pool.pop_front() {
-            if crate::stream::blurred(id) || crate::stream::hidden(id) || Some(id) == showing {
+            if not_now(id) || Some(id) == showing {
                 continue;
             }
             (self.busy, self.fresh) = (true, false);
@@ -229,7 +235,7 @@ impl Show {
             match msg {
                 Msg::Pool(ids) => self.pool = ids.into(),
                 // stream mode may have come on while it was fetched
-                Msg::Picture(id, Some(image)) if settings.enabled && !crate::stream::blurred(id) && !crate::stream::hidden(id) => {
+                Msg::Picture(id, Some(image)) if settings.enabled && !not_now(id) => {
                     self.leave(false);
                     self.current = Some(Layer { id, texture: ctx.load_texture("backdrop", image, egui::TextureOptions::LINEAR), since: now, quick: false });
                     self.next_at = now + every;
@@ -244,7 +250,7 @@ impl Show {
             // turned on again: a picture at once
             self.next_at = now;
         } else {
-            if self.current.as_ref().is_some_and(|l| crate::stream::blurred(l.id) || crate::stream::hidden(l.id)) {
+            if self.current.as_ref().is_some_and(|l| not_now(l.id)) {
                 self.leave(true);
             }
             // a window nobody is looking at does not download pictures

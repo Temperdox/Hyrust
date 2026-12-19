@@ -639,8 +639,9 @@ export class Client {
   editGame(id: number, body: GameBody) {
     return this.request<Game>("PATCH", `/nexus/games/${id}`, body);
   }
-  deleteGame(id: number) {
-    return this.request<DeletedResponse>("DELETE", `/nexus/games/${id}`);
+  /// `bad`: marked as a bad game, which Nexus then refuses to add again.
+  deleteGame(id: number, bad = false) {
+    return this.request<DeletedResponse>("DELETE", `/nexus/games/${id}${bad ? "?bad=true" : ""}`);
   }
   setGameCover(id: number, picture: Blob) {
     return this.request<Game>("PUT", `/nexus/games/${id}/cover`, picture);

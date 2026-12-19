@@ -211,8 +211,13 @@ impl Index {
     }
 
     pub fn search(&self, query: &Query) -> Result<RoaringBitmap> {
+        let domain = self.store.read()?.domain_bitmap(query.file_domain)?;
+        self.search_in(query, domain)
+    }
+
+    /// [`Self::search`] among these files instead of the query's file domain.
+    pub fn search_in(&self, query: &Query, domain: RoaringBitmap) -> Result<RoaringBitmap> {
         let read = self.store.read()?;
-        let domain = read.domain_bitmap(query.file_domain)?;
         let services = self.tag_services(&read, query.tag_domain)?;
         let rules = self.rules_for(&read, &services)?;
         let mut result = domain.clone();

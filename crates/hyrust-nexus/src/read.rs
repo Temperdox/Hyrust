@@ -504,6 +504,13 @@ pub fn dlsite(html: &str, product: &str) -> SiteRead {
         read.developers = vec![text_of(m)];
     }
     for a in doc.select(&sel("a[href*='/genre/']")) {
+        // the site's own search box lists its ten most popular genres on
+        // every page ("1 ...", "2 ..."): they are not this work's
+        if a.ancestors().filter_map(ElementRef::wrap).any(|e| {
+            matches!(e.value().name(), "header" | "footer" | "nav") || e.value().classes().any(|c| c.starts_with("popular-keyword") || c.starts_with("search-suggestion"))
+        }) {
+            continue;
+        }
         if let Some(t) = tag(&text_of(a)) {
             read.tags.push(t);
         }

@@ -1,23 +1,22 @@
-//! The management view's settings page (`SettingsPage.tsx`): network
-//! routes (which proxy requests leave through), the FlareSolverr
-//! address, rate limits, per-domain query parameters and headers, tag
-//! siblings and parents, per-domain login cookies, source tags, and what
-//! the daemon says of itself. Everything is stored in the library and
-//! applied by the daemon at once.
+//! Control's settings page (`SettingsPage.tsx`): network routes (which
+//! proxy requests leave through), the FlareSolverr address, rate limits,
+//! per-domain query parameters and headers, per-domain login cookies, and
+//! what the daemon says of itself. Everything is stored in the library and
+//! applied by the daemon at once. What is only the file library's is in
+//! Hyrust's own settings (`files_settings.rs`).
 
 use std::collections::HashMap;
 use std::sync::mpsc;
 
 use eframe::egui::{self, Align, Color32, Context, Id, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
-use hyrust_api_types::{CookiesBody, DomainCookie, DomainHeader, DomainLimit, DomainParam, NetworkInfo, NetworkRoute, NetworkSettings, RouteTest, ServiceInfo, SolverTest, SourceTagSite, TagRules, TagRulesBody};
+use hyrust_api_types::{CookiesBody, DomainCookie, DomainHeader, DomainLimit, DomainParam, NetworkInfo, NetworkRoute, NetworkSettings, RouteTest, SolverTest};
 use hyrust_client::Client;
 
-use crate::keys::{list_of, note, tags_of, words_of, wrapped};
+use crate::keys::{list_of, note, wrapped};
 use crate::kit::paint::corner;
 use crate::kit::text::{self, BOLD, REGULAR, SEMIBOLD};
 use crate::kit::tokens::{STATE_GOOD, Tokens};
 use crate::kit::{self, Button, Field};
-use crate::suggest::{Sep, Suggest};
 use crate::search::commas;
 use crate::stats::{Date, date};
 
@@ -57,27 +56,6 @@ fn cookies_of(domain: &str, text: &str) -> Vec<DomainCookie> {
         .collect()
 }
 
-/// A row of sibling or parent rules: the tags at the left and those at
-/// the right, each side as typed. It stands for a rule from each tag on
-/// the left to each on the right.
-type Row = (String, String);
-
-/// Rules as rows: the ones with the same right-hand tag share a row.
-fn to_rows(pairs: &[[String; 2]]) -> Vec<Row> {
-    let mut rows: Vec<(Vec<String>, String)> = Vec::new();
-    for [left, right] in pairs {
-        match rows.iter_mut().find(|r| r.1 == *right) {
-            Some(row) => row.0.push(left.clone()),
-            None => rows.push((vec![left.clone()], right.clone())),
-        }
-    }
-    rows.into_iter().map(|(left, right)| (words_of(&left), words_of(&[right]))).collect()
-}
-
-fn to_pairs(rows: &[Row]) -> Vec<[String; 2]> {
-    rows.iter().flat_map(|(left, right)| tags_of(left).into_iter().flat_map(move |l| tags_of(right).into_iter().map(move |r| [l.clone(), r]))).collect()
-}
-
 /// How a route or FlareSolverr test stands.
 enum Test {
     Running,
@@ -92,17 +70,10 @@ enum Msg {
     Route(String, Result<RouteTest, String>),
     Solver(Result<SolverTest, String>),
     Cookies(Result<&'static str, String>),
-    Source(Result<bool, String>),
-    Missing(Result<Vec<SourceTagSite>, String>),
-    Applied(Result<u32, String>),
-    Services(Vec<ServiceInfo>),
-    Rules(Result<TagRules, String>),
 }
 
 pub struct SettingsPage {
     client: Client,
-    /// The tags offered under the sibling and parent fields.
-    suggest: Suggest,
     tx: mpsc::Sender<Msg>,
     rx: mpsc::Receiver<Msg>,
     info: Option<NetworkInfo>,
@@ -118,24 +89,6 @@ pub struct SettingsPage {
     notice: Option<String>,
     cookie: (String, String),
     storing: bool,
-    source: Option<bool>,
-    missing: Option<Vec<SourceTagSite>>,
-    picked: Vec<String>,
-    tagged: Option<u32>,
-    source_busy: Option<&'static str>,
-    source_error: Option<String>,
-    services: Vec<ServiceInfo>,
-    service: usize,
-    rules: Option<TagRules>,
-    siblings: Vec<Row>,
-    parents: Vec<Row>,
-    rules_dirty: bool,
-    rules_error: Option<String>,
-    rules_saving: bool,
-    /// The cards for what is about this screen: stream mode, and the
-    /// background pictures' interval as typed.
-    stream: crate::screen::StreamCard,
-    every: String,
     /// The library card: where the library is and the ways to change it.
     library: crate::library::Library,
 }
@@ -144,7 +97,6 @@ impl SettingsPage {
     pub fn new(client: Client, ctx: &Context) -> Self {
         let (tx, rx) = mpsc::channel();
         let page = Self {
-            suggest: Suggest::tags(client.clone(), false),
             library: crate::library::Library::new(client.clone(), false),
             client,
             tx,
@@ -161,29 +113,8 @@ impl SettingsPage {
             notice: None,
             cookie: (String::new(), String::new()),
             storing: false,
-            source: None,
-            missing: None,
-            picked: Vec::new(),
-            tagged: None,
-            source_busy: None,
-            source_error: None,
-            services: Vec::new(),
-            service: 0,
-            rules: None,
-            siblings: Vec::new(),
-            parents: Vec::new(),
-            rules_dirty: false,
-            rules_error: None,
-            rules_saving: false,
-            stream: crate::screen::StreamCard::new(),
-            every: crate::backdrop::get().every.to_string(),
         };
         page.reload(ctx);
-        page.run(ctx, |c| Msg::Source(c.source_tags().map(|s| s.enabled).map_err(|e| e.to_string())));
-        page.run(ctx, |c| {
-            let services: Vec<ServiceInfo> = c.services().unwrap_or_default().into_iter().filter(|s| s.kind == "LocalTags" || s.kind == "TagRepository").collect();
-            Msg::Services(services)
-        });
         page
     }
 
@@ -197,12 +128,6 @@ impl SettingsPage {
 
     fn reload(&self, ctx: &Context) {
         self.run(ctx, |c| Msg::Info(c.network().map(Box::new).map_err(|e| e.to_string())));
-    }
-
-    fn load_rules(&self, ctx: &Context) {
-        if let Some(name) = self.services.get(self.service).map(|s| s.name.clone()) {
-            self.run(ctx, move |c| Msg::Rules(c.tag_rules(Some(&name)).map_err(|e| e.to_string())));
-        }
     }
 
     fn dirty(&self) -> bool {
@@ -279,43 +204,6 @@ impl SettingsPage {
                     }
                     self.reload(ctx);
                 }
-                Msg::Source(on) => {
-                    self.source_busy = None;
-                    match on {
-                        Ok(on) => self.source = Some(on),
-                        Err(e) => self.source_error = Some(e),
-                    }
-                }
-                Msg::Missing(found) => {
-                    self.source_busy = None;
-                    match found {
-                        Ok(sites) => (self.missing, self.source_error) = (Some(sites), None),
-                        Err(e) => self.source_error = Some(e),
-                    }
-                }
-                Msg::Applied(done) => match done {
-                    Ok(files) => {
-                        (self.tagged, self.source_error) = (Some(files), None);
-                        self.picked.clear();
-                        self.source_busy = Some("looking\u{2026}");
-                        self.run(ctx, |c| Msg::Missing(c.source_tags_missing().map(|m| m.sites).map_err(|e| e.to_string())));
-                    }
-                    Err(e) => (self.source_busy, self.source_error) = (None, Some(e)),
-                },
-                Msg::Services(services) => {
-                    self.services = services;
-                    self.load_rules(ctx);
-                }
-                Msg::Rules(rules) => {
-                    self.rules_saving = false;
-                    match rules {
-                        Ok(r) => {
-                            (self.siblings, self.parents) = (to_rows(&r.siblings), to_rows(&r.parents));
-                            (self.rules, self.rules_dirty, self.rules_error) = (Some(r), false, None);
-                        }
-                        Err(e) => self.rules_error = Some(e),
-                    }
-                }
             }
         }
     }
@@ -363,10 +251,7 @@ impl SettingsPage {
                 self.solver(ui, &t);
                 self.rate_limits(ui, &t);
                 self.params(ui, &t);
-                self.tag_rules(ui, &t);
                 self.headers(ui, &t);
-                self.stream.ui(ui, &t, &mut self.suggest);
-                crate::screen::backdrop_card(ui, &t, &mut self.every);
                 if !wide {
                     self.side(ui, &t);
                 }
@@ -633,7 +518,7 @@ impl SettingsPage {
             }
             note(
                 ui,
-                "Added to the url of every request to the domain: API keys that a site wants in the url. rule34.xxx needs its api_key and user_id (from the account's options page) on api.rule34.xxx. e621 leaves some posts out for anyone not signed in (a search then finds fewer than the site shows): give it your account as login (your user name) and api_key (account, then \u{201c}Manage API Access\u{201d}) on e621.net. SauceNAO, which the companion extension's \u{201c}look up image\u{201d} asks for an image's original, needs an account's api_key on saucenao.com. (FuzzySearch, the other lookup, takes its key as a header: x-api-key on api.fuzzysearch.net.)",
+                "Added to the url of every request to the domain: API keys that a site wants in the url. rule34.xxx needs its api_key and user_id (from the account's options page) on api.rule34.xxx. Inkbunny needs a session id as sid on inkbunny.net: turn on \u{201c}Enable API Access\u{201d} in the Inkbunny account's settings, open https://inkbunny.net/api_login.php?username=YOUR-NAME&password=YOUR-PASSWORD in a browser, and copy the sid it answers with (it lasts while it is used every few days; when a check says the sid has run out, get a new one). e621 leaves some posts out for anyone not signed in (a search then finds fewer than the site shows): give it your account as login (your user name) and api_key (account, then \u{201c}Manage API Access\u{201d}) on e621.net. SauceNAO, which the companion extension's \u{201c}look up image\u{201d} asks for an image's original, needs an account's api_key on saucenao.com. (FuzzySearch, the other lookup, takes its key as a header: x-api-key on api.fuzzysearch.net.)",
                 t,
             );
             // `.header-row`: 1fr 1fr 2fr and the button
@@ -688,107 +573,10 @@ impl SettingsPage {
         }
     }
 
-    /// `TagRulesCard`: the siblings and parents of one tag service, edited
-    /// as rows and saved whole.
-    fn tag_rules(&mut self, ui: &mut Ui, t: &Tokens) {
-        let ctx = ui.ctx().clone();
-        if self.services.is_empty() {
-            return;
-        }
-        let (mut save, mut discard, mut switch) = (false, false, false);
-        kit::card(ui, 16.0, |ui| {
-            ui.spacing_mut().item_spacing.y = 10.0;
-            ui.horizontal(|ui| {
-                kit::say(ui, "tag siblings and parents", 14.0, BOLD, t.text);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let names: Vec<&str> = self.services.iter().map(|s| s.name.as_str()).collect();
-                    switch = kit::select(ui, "settings-rules-service", &mut self.service, &names, 220.0);
-                });
-            });
-            note(ui, "A sibling shows and searches as another tag: files tagged the left one appear under the right one. A parent is added whenever its child is present. Stored tags are never rewritten; the rules apply when tags are shown or searched.", t);
-            if self.rules.is_none() {
-                if self.rules_error.is_none() {
-                    kit::say(ui, "loading\u{2026}", 12.5, REGULAR, t.muted);
-                }
-            } else {
-                for (title, add, left, right, rows, salt) in [
-                    ("siblings", "add sibling", "these tags (separate with spaces, use _ inside a tag)", "show as this tag", &mut self.siblings, "sibling"),
-                    ("parents", "add parent", "child tags (separate with spaces, use _ inside a tag)", "also get these tags", &mut self.parents, "parent"),
-                ] {
-                    let mut remove = None;
-                    boxed(ui, t, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            kit::say(ui, title, 13.0, BOLD, t.text);
-                            kit::say(ui, &to_pairs(rows).len().to_string(), 12.0, REGULAR, t.muted);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add(Button::new(add).small()).clicked() {
-                                    rows.push((String::new(), String::new()));
-                                    self.rules_dirty = true;
-                                }
-                            });
-                        });
-                        if rows.is_empty() {
-                            kit::say(ui, "none", 12.0, REGULAR, t.muted);
-                        }
-                        // `.pair-row`: the two sides, an arrow between, and the button
-                        let w = ((ui.available_width() - 90.0 - 30.0 - 16.0) / 2.0).max(80.0);
-                        for (i, row) in rows.iter_mut().enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                let r = Field::new(&mut row.0).hint(left).width(w).id(Id::unique((salt, "left", i))).show(ui);
-                                self.rules_dirty |= self.suggest.under(ui.ctx(), &r, &mut row.0, Sep::Space, false) | r.changed();
-                                kit::say(ui, "\u{2192}", 13.0, REGULAR, t.muted);
-                                let r = Field::new(&mut row.1).hint(right).width(w).id(Id::unique((salt, "right", i))).show(ui);
-                                self.rules_dirty |= self.suggest.under(ui.ctx(), &r, &mut row.1, Sep::Space, false) | r.changed();
-                                if ui.add(Button::new("remove").small().danger()).clicked() {
-                                    remove = Some(i);
-                                }
-                            });
-                        }
-                    });
-                    if let Some(i) = remove {
-                        rows.remove(i);
-                        self.rules_dirty = true;
-                    }
-                }
-            }
-            if let Some(e) = &self.rules_error {
-                wrapped(ui, e, 12.5, t.danger);
-            }
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                save = ui.add(Button::new("save rules").primary().enabled(self.rules_dirty && !self.rules_saving)).clicked();
-                discard = self.rules_dirty && ui.add(Button::new("discard changes")).clicked();
-            });
-        });
-        if switch {
-            (self.rules, self.rules_dirty, self.rules_error) = (None, false, None);
-            self.load_rules(&ctx);
-        }
-        if discard && let Some(r) = &self.rules {
-            (self.siblings, self.parents) = (to_rows(&r.siblings), to_rows(&r.parents));
-            (self.rules_dirty, self.rules_error) = (false, None);
-        }
-        if save {
-            // a tag shows as one other tag, never several
-            if let Some(many) = self.siblings.iter().map(|r| tags_of(&r.1)).find(|right| right.len() > 1) {
-                self.rules_error = Some(format!("a sibling shows as one tag, and \u{201c}{}\u{201d} is {} tags. Put one tag on the right, or use a parent rule to add several.", words_of(&many), many.len()));
-                return;
-            }
-            let Some(name) = self.services.get(self.service).map(|s| s.name.clone()) else { return };
-            let body = TagRulesBody { siblings: to_pairs(&self.siblings), parents: to_pairs(&self.parents), sources: self.rules.as_ref().map(|r| r.sources.clone()).unwrap_or_default() };
-            self.rules_saving = true;
-            self.run(&ctx, move |c| Msg::Rules(c.set_tag_rules(Some(&name), &body).map_err(|e| e.to_string())));
-        }
-    }
-
     // ------------------------------------------------------------- the side
 
     fn side(&mut self, ui: &mut Ui, t: &Tokens) {
-        let ctx = ui.ctx().clone();
         self.cookies(ui, t);
-        self.source_tags(ui, t);
         kit::card(ui, 16.0, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             card_head(ui, "companion extension", None, t);
@@ -805,7 +593,6 @@ impl SettingsPage {
                 None => pair(ui, "hyrust.toml proxy", "none", false, t),
             }
         });
-        let _ = ctx;
     }
 
     /// `CookiesCard`: the login cookies kept for each domain, and adding some.
@@ -880,73 +667,13 @@ impl SettingsPage {
         }
     }
 
-    /// `SourceTagsCard`: whether downloads are tagged with their site, and
-    /// the same for the files already here: found a site first, tagged
-    /// for the sites ticked.
-    fn source_tags(&mut self, ui: &mut Ui, t: &Tokens) {
-        let ctx = ui.ctx().clone();
-        let (mut toggle, mut find, mut apply) = (None, false, false);
-        kit::card(ui, 16.0, |ui| {
-            ui.spacing_mut().item_spacing.y = 10.0;
-            card_head(ui, "source tags", None, t);
-            ui.add_enabled_ui(self.source.is_some() && self.source_busy.is_none(), |ui| {
-                let mut on = self.source.unwrap_or(true);
-                if kit::checkbox(ui, &mut on, "tag each download with its site").changed() {
-                    toggle = Some(on);
-                }
-            });
-            note(ui, "A file read from e621 gets source:e621. Files already here can get the tag too. A file that has any source: tag is left alone, and each of the others counts once: for the booru when it has a booru's address (the other sites are the sources the booru names), otherwise for the site most of its addresses are on.", t);
-            let sites = self.missing.clone().unwrap_or_default();
-            let count: u64 = sites.iter().filter(|s| self.picked.contains(&s.site)).map(|s| u64::from(s.files)).sum();
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-                find = ui.add(Button::new(if self.source_busy == Some("looking\u{2026}") { "looking\u{2026}" } else { "find files without their tag" }).small().enabled(self.source_busy.is_none())).clicked();
-                if count > 0 {
-                    let label = if self.source_busy == Some("tagging\u{2026}") { "tagging\u{2026}".to_string() } else { format!("tag {} files", commas(count)) };
-                    apply = ui.add(Button::new(&label).small().primary().enabled(self.source_busy.is_none())).clicked();
-                }
-            });
-            if self.missing.is_some() && sites.is_empty() {
-                note(ui, "Every file from a known site has its tag.", t);
-            }
-            for s in &sites {
-                let mut on = self.picked.contains(&s.site);
-                if kit::checkbox(ui, &mut on, &format!("source:{} \u{b7} {} files", s.site, commas(u64::from(s.files)))).changed() {
-                    if on {
-                        self.picked.push(s.site.clone());
-                    } else {
-                        self.picked.retain(|x| *x != s.site);
-                    }
-                }
-            }
-            if let Some(files) = self.tagged.filter(|_| self.source_busy.is_none()) {
-                note(ui, &format!("Tagged {} files.", commas(u64::from(files))), t);
-            }
-            if let Some(e) = &self.source_error {
-                wrapped(ui, e, 12.0, t.danger);
-            }
-        });
-        if let Some(on) = toggle {
-            self.source_busy = Some("saving\u{2026}");
-            self.run(&ctx, move |c| Msg::Source(c.set_source_tags(on).map(|s| s.enabled).map_err(|e| e.to_string())));
-        }
-        if find {
-            self.source_busy = Some("looking\u{2026}");
-            self.run(&ctx, |c| Msg::Missing(c.source_tags_missing().map(|m| m.sites).map_err(|e| e.to_string())));
-        }
-        if apply {
-            self.source_busy = Some("tagging\u{2026}");
-            let sites = self.picked.clone();
-            self.run(&ctx, move |c| Msg::Applied(c.apply_source_tags(&sites).map(|a| a.files).map_err(|e| e.to_string())));
-        }
-    }
 }
 
 // ------------------------------------------------------------------ pieces
 
 /// `.card-head`: a card's title over a line, with a button at its right.
 /// Gives whether the button was pressed.
-fn card_head(ui: &mut Ui, title: &str, button: Option<&str>, t: &Tokens) -> bool {
+pub fn card_head(ui: &mut Ui, title: &str, button: Option<&str>, t: &Tokens) -> bool {
     let pressed = ui
         .horizontal(|ui| {
             ui.set_min_height(28.0);
@@ -960,7 +687,7 @@ fn card_head(ui: &mut Ui, title: &str, button: Option<&str>, t: &Tokens) -> bool
 }
 
 /// A bordered box inside a card: a route, a domain's cookies, a list of rules.
-fn boxed(ui: &mut Ui, t: &Tokens, contents: impl FnOnce(&mut Ui)) {
+pub fn boxed(ui: &mut Ui, t: &Tokens, contents: impl FnOnce(&mut Ui)) {
     egui::Frame::NONE.stroke(Stroke::new(1.0, t.line)).corner_radius(corner(10.0)).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 8.0;
@@ -1013,17 +740,6 @@ fn test_result(ui: &mut Ui, test: Option<&Test>, t: &Tokens) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rules_are_rows_and_back() {
-        let pairs = vec![["cat".to_string(), "feline".to_string()], ["house cat".to_string(), "feline".to_string()], ["dog".to_string(), "canine".to_string()]];
-        let rows = to_rows(&pairs);
-        assert_eq!(rows, vec![("cat house_cat".to_string(), "feline".to_string()), ("dog".to_string(), "canine".to_string())]);
-        assert_eq!(to_pairs(&rows), pairs);
-        // several on each side stand for a rule from each to each
-        assert_eq!(to_pairs(&[("a b".to_string(), "x y".to_string())]).len(), 4);
-        assert!(to_pairs(&[("a".to_string(), String::new())]).is_empty());
-    }
 
     #[test]
     fn cookies_and_caps_read_as_the_web_apps() {

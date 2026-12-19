@@ -1194,7 +1194,7 @@ fn import(backend: &dyn Backend, paths: &[PathBuf], opts: &CliImportOptions) -> 
     let summary = if opts.server_paths {
         backend.import_server_paths(paths, opts)?
     } else {
-        let files = Library::collect_paths(paths);
+        let files = Library::collect_paths(paths)?;
         if files.is_empty() {
             println!("nothing to import");
             return Ok(());

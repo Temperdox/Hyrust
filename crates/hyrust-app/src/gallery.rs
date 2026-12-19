@@ -22,6 +22,7 @@ pub struct Gallery {
     tick: bool,
     untick: bool,
     amount: f32,
+    rating: f32,
     /// Put the keyboard in the first field, to see the focused look.
     pub focus: bool,
     /// Put the form at the top left, where the web page's picture has it.
@@ -49,6 +50,7 @@ impl Default for Gallery {
             tick: true,
             untick: false,
             amount: 40.0,
+            rating: 3.5,
             focus: false,
             top_left: false,
             picture: None,
@@ -102,6 +104,9 @@ impl Gallery {
                         kit::checkbox(ui, &mut self.untick, "not ticked");
                     });
                     kit::slider(ui, &mut self.amount, 0.0..=100.0, None);
+                    kit::stars(ui, &mut self.rating);
+                    let w = ui.available_width();
+                    kit::drop_area(ui, vec2(w, 48.0), "Drop images here, or click to choose", "Release to add them");
                     kit::text_area(ui, &mut self.notes, "", None, 2);
                     ui.add(Button::new("Connect").fill());
                     // shaders: the accent gradient worked out per pixel, and
@@ -256,7 +261,7 @@ impl Gallery {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             kit::thumb_cell(ui, egui::Vec2::splat(120.0), Cell { picture, ..Default::default() });
-            kit::thumb_cell(ui, egui::Vec2::splat(120.0), Cell { picture, inbox: true, selected: true, banner: Some("someone"), duration: Some("0:12"), crop: false });
+            kit::thumb_cell(ui, egui::Vec2::splat(120.0), Cell { picture, inbox: true, selected: true, banner: Some("someone"), duration: Some("0:12"), crop: false, note: None });
             if !top_left {
                 kit::thumb_cell(ui, egui::Vec2::splat(120.0), Cell::default());
             }

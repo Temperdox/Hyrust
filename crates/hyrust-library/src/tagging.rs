@@ -51,6 +51,7 @@ pub fn site_name(url: &str) -> Option<String> {
         "twimg" | "twitter" | "fxtwitter" | "vxtwitter" | "fixupx" | "fixvx" => "x",
         "pximg" => "pixiv",
         "facdn" => "furaffinity",
+        "metapix" => "inkbunny",
         other => other,
     };
     (!name.is_empty()).then(|| name.to_string())

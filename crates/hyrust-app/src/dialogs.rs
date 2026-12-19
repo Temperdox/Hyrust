@@ -232,7 +232,7 @@ impl Details {
                 let (rect, _) = ui.allocate_exact_size(vec2(room, 18.0), egui::Sense::hover());
                 ui.painter().with_clip_rect(rect).galley(pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, t.text);
                 if ui.add(Button::new("copy").small()).clicked() {
-                    ui.ctx().copy_text(value.clone());
+                    crate::clip::text(ui.ctx(), value.clone(), "copied");
                 }
             });
         }
@@ -925,7 +925,7 @@ impl Account {
                             let (rect, _) = ui.allocate_exact_size(g.size(), egui::Sense::hover());
                             ui.painter().galley(rect.min, g, t.text);
                             if ui.add(Button::new("copy").small()).clicked() {
-                                ui.ctx().copy_text(code.clone());
+                                crate::clip::text(ui.ctx(), code.clone(), "code copied");
                             }
                         });
                         note(ui, "Shown this once: keep it somewhere safe.");

@@ -20,7 +20,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FILES = ["background.js", "core.js", "popup.html", "popup.js", "icon.png"]
+FILES = ["background.js", "core.js", "popup.html", "popup.js", "vellum.js", "vellum.css", "icon.png"]
 GECKO_ID = "hyrust-companion@hyrust.invalid"
 
 
@@ -28,6 +28,10 @@ def manifest(target: str) -> dict:
     m = json.loads((HERE / "manifest.json").read_text(encoding="utf-8"))
     if target == "firefox":
         m["background"] = {"scripts": ["core.js", "background.js"]}
+        # Vellum's FurAffinity capture: a copy of the page's own loads of
+        # its pictures and story files, which the site refuses to a fetch
+        # (Firefox only: Chromium has no filterResponseData)
+        m["permissions"] = m["permissions"] + ["webRequest", "webRequestBlocking", "webRequestFilterResponse"]
         m["browser_specific_settings"] = {
             "gecko": {
                 "id": GECKO_ID,

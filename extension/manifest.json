@@ -1,10 +1,48 @@
 {
   "manifest_version": 3,
   "name": "Hyrust companion",
-  "version": "0.6.0",
-  "description": "Right-click an image or a page to send it to your own Hyrust, and send it the login cookies of sites you choose (pixiv, fanbox).",
-  "permissions": ["cookies", "storage", "alarms", "activeTab", "contextMenus", "scripting", "notifications"],
-  "optional_host_permissions": ["<all_urls>"],
+  "version": "0.8.1",
+  "description": "Right-click an image or a page to send it to your own Hyrust, save stories to Vellum from AO3, SoFurry, FurAffinity and Inkbunny, and send it the login cookies of sites you choose (pixiv, fanbox).",
+  "permissions": [
+    "cookies",
+    "storage",
+    "alarms",
+    "activeTab",
+    "contextMenus",
+    "scripting",
+    "notifications"
+  ],
+  "host_permissions": [
+    "*://archiveofourown.org/*",
+    "*://*.archiveofourown.org/*",
+    "*://*.sofurry.com/*",
+    "*://*.sofurryfiles.com/*",
+    "*://*.furaffinity.net/*",
+    "*://*.inkbunny.net/*",
+    "*://*.metapix.net/*"
+  ],
+  "optional_host_permissions": [
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "*://archiveofourown.org/*",
+        "*://*.archiveofourown.org/*",
+        "*://*.sofurry.com/*",
+        "*://*.furaffinity.net/*",
+        "*://inkbunny.net/*",
+        "*://*.inkbunny.net/*"
+      ],
+      "js": [
+        "vellum.js"
+      ],
+      "css": [
+        "vellum.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
   "action": {
     "default_title": "Hyrust companion",
     "default_popup": "popup.html",

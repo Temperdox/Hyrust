@@ -71,7 +71,7 @@ pub async fn add_file(State(state): State<SharedState>, Extension(caller): Exten
         if bytes.is_empty() {
             return Err(HyError::bad_request("empty body: send the file bytes with Content-Type application/octet-stream"));
         }
-        blocking(move || Ok(lib.import_bytes(bytes, None, &ImportOptions::default()))).await?
+        blocking(move || Ok(lib.import_bytes(bytes, None, &ImportOptions { allow_deleted: lib.deleted_let_in()?, ..Default::default() }))).await?
     };
     Ok(ok(match outcome {
         Ok(r) => json!({ "status": import_status(&r.status), "hash": r.sha256, "note": "" }),

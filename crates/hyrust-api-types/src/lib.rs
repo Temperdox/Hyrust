@@ -1077,6 +1077,10 @@ pub struct LibraryStats {
     pub mapping_events: u64,
     pub urls: u64,
     pub thumbnail_codecs: Vec<String>,
+    /// Files deleted for good are let back in while this is on (see
+    /// `DeletedLetIn`).
+    #[serde(default)]
+    pub deleted_let_in: bool,
     pub domains: Vec<DomainCount>,
     pub mimes: Vec<MimeCount>,
 }
@@ -2063,6 +2067,28 @@ pub struct ClearAiTagsResponse {
     pub tags: u32,
 }
 
+/// `PUT /import/deleted`: whether imports and downloads started from now on
+/// bring back files that were deleted for good. Off, they are left out.
+/// Subscriptions never do: they would bring back all that was weeded out.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DeletedLetIn {
+    pub enabled: bool,
+}
+
+/// `POST /files/download-again`: what came of asking for files deleted for
+/// good to be downloaded again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DownloadAgain {
+    /// The job that downloads them; none when no file had a link.
+    pub job: Option<JobInfo>,
+    /// Files with no link kept, so nowhere to download them from.
+    pub without_link: u32,
+    /// Files that are in the library or its trash, so not downloaded.
+    pub still_here: u32,
+}
+
 /// Whether downloads are tagged with the site they came from (`source:e621`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -2670,6 +2696,8 @@ pub enum Change {
     DuplicatesChanged,
     /// A tag service's siblings or parents changed.
     TagRulesChanged { service: u16 },
+    /// Whether files deleted for good are let back in was switched.
+    ImportsChanged,
     IndexRebuilt,
     /// Something to tell the person: a toast in every open app.
     Notice { notice: NoticeInfo },
@@ -2680,6 +2708,9 @@ pub enum Change {
     /// Nexus's queue on the server changed (a task added, moved, or a
     /// running one's progress).
     NexusTasksChanged,
+    /// Stories in Vellum were saved, changed or removed (or its authors
+    /// or reader looks changed: `ids` empty).
+    StoriesChanged { ids: Vec<u64> },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2803,7 +2834,8 @@ pub struct LibraryActivity {
     pub from_ms: u64,
     pub bucket_ms: u64,
     pub days: u32,
-    /// Daily series: imported, trashed, purged, tag_events.
+    /// Daily series: imported, trashed, purged, tag_events, games_added,
+    /// stories_added.
     pub daily: Vec<TimelineSeries>,
     pub growth: Vec<GrowthPoint>,
     pub bytes_total: u64,
@@ -2819,6 +2851,85 @@ pub struct LibraryActivity {
     pub subscriptions: u64,
     pub jobs: u64,
     pub pages: u64,
+    /// The games and stories beside the files, as the caller may see them.
+    /// None from a daemon older than this.
+    #[serde(default)]
+    pub content: Option<ContentStats>,
+}
+
+/// One row of a breakdown: a name and how many.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct NameCount {
+    pub name: String,
+    pub count: u64,
+}
+
+/// Nexus's games, counted for the statistics page.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameStats {
+    pub games: u64,
+    /// Installed on a PC.
+    pub installed: u64,
+    /// With an archive or an unpacked folder kept on the server.
+    pub kept: u64,
+    /// Archives kept (saves apart), and their size.
+    pub archives: u64,
+    pub archive_bytes: u64,
+    /// The unpacked folders kept, and their size.
+    pub folders: u64,
+    pub folder_bytes: u64,
+    pub played: u64,
+    pub play_seconds: u64,
+    pub favourites: u64,
+    pub rated: u64,
+    /// Whose site offers a version other than yours.
+    pub updates: u64,
+    /// By engine, most first.
+    pub engines: Vec<NameCount>,
+    pub oldest_ms: Option<u64>,
+    pub newest_ms: Option<u64>,
+}
+
+/// Vellum's stories, counted for the statistics page.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StoryStats {
+    pub stories: u64,
+    pub chapters: u64,
+    pub words: u64,
+    pub authors: u64,
+    pub read: u64,
+    /// Begun and not finished: a place kept.
+    pub started: u64,
+    pub favourites: u64,
+    /// By the site they came from, most first.
+    pub sites: Vec<NameCount>,
+    /// By rating, most first.
+    pub ratings: Vec<NameCount>,
+    pub oldest_ms: Option<u64>,
+    pub newest_ms: Option<u64>,
+}
+
+/// What the library holds besides files.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ContentStats {
+    pub games: GameStats,
+    pub stories: StoryStats,
+    /// Games and stories added each month, from the first to now.
+    pub growth: Vec<ContentGrowth>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ContentGrowth {
+    /// First millisecond of the month (UTC).
+    pub month_ms: u64,
+    /// Games there were up to and including this month.
+    pub games: u64,
+    pub stories: u64,
 }
 
 // Arranging
@@ -3351,8 +3462,9 @@ pub struct GameLink {
     pub how: String,
 }
 
-/// A game's archive kept on the NAS: a release as downloaded, or "your
-/// copy", the whole game folder packed when it was uninstalled.
+/// A game's archive kept on the NAS: a release as downloaded, the save files
+/// kept when it was uninstalled, or "your copy" (a whole game folder, from
+/// uninstalls before 2026-12-16).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct GameArchive {
@@ -3361,7 +3473,7 @@ pub struct GameArchive {
     /// The version it holds.
     #[serde(default)]
     pub version: String,
-    /// `release` or `your-copy`.
+    /// `release`, `saves` or `your-copy`.
     pub kind: String,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub size_bytes: u64,
@@ -3526,6 +3638,9 @@ pub struct GameCard {
     /// The PC it is installed on (`installed` is any).
     #[serde(default)]
     pub installed_on: String,
+    /// Its folder on that PC.
+    #[serde(default)]
+    pub installed_in: String,
     /// Archives kept on the NAS.
     #[serde(default)]
     pub archives: u32,
@@ -3591,6 +3706,45 @@ pub struct GameList {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct GameFromUrlBody {
     pub url: String,
+    /// Add it though you marked it as bad when you deleted it (the answer
+    /// without this is an error that starts with [`DELETED_GAME`]).
+    #[serde(default)]
+    pub again: bool,
+}
+
+/// How the server's refusal to add a game you deleted as bad starts, so an
+/// app can offer to add it all the same.
+pub const DELETED_GAME: &str = "You marked this game as bad";
+
+/// What Nexus remembers of a game you deleted: enough to know it by, none
+/// of its files. One marked `bad` is not added again unasked; any other
+/// can be added again as if it had never been here.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DeletedGame {
+    /// The id it had.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    pub title: String,
+    #[serde(default)]
+    pub developers: Vec<String>,
+    #[serde(default)]
+    pub sources: Vec<GameSource>,
+    /// Where it was imported from (`Game::imported_from`).
+    #[serde(default)]
+    pub imported_from: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub deleted_ms: u64,
+    /// Marked as a bad game: adding it again is refused.
+    #[serde(default)]
+    pub bad: bool,
+}
+
+/// `PUT /nexus/deleted/<id>`: mark a deleted game as bad, or not.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DeletedGameBody {
+    pub bad: bool,
 }
 
 /// What `POST /nexus/games/from-url` did: the game (a new one, or the one
@@ -4012,6 +4166,35 @@ pub struct GameFolderFile {
     pub size: u64,
 }
 
+/// A collection of games in Nexus (the tag `collection:<name>` on each of
+/// its games), and how many games it has.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameCollection {
+    pub name: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub games: u64,
+}
+
+/// `POST /nexus/collections` (make one) and `POST /nexus/collections/remove`
+/// (delete one: its games stay).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameCollectionBody {
+    pub name: String,
+}
+
+/// `POST /nexus/collections/games`: put games in a collection (made if it
+/// is not there), or with `add` false take them out.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GameCollectionGames {
+    pub name: String,
+    #[cfg_attr(feature = "ts", ts(type = "Array<number>"))]
+    pub ids: Vec<u64>,
+    pub add: bool,
+}
+
 /// A tag on games, and on how many.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -4069,6 +4252,486 @@ pub struct GameVaultImport {
     /// The game library folder the games' folders were looked for in.
     #[serde(default)]
     pub library: String,
+    /// What could not be read, one line each.
+    pub problems: Vec<String>,
+}
+
+// ------------------------------------------------------------- Vellum
+
+/// How a story is set out for reading. Every field may be left unset, so
+/// the three levels (everywhere, an author's, a story's) lay one over the
+/// other: a story's set fields win over its author's, those over the
+/// everywhere ones, those over [`ReaderLook::standard`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ReaderLook {
+    /// Points, 14 to 30.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f32>,
+    /// `serif`, `georgia`, `charter`, `times` or `sans`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// 1.3 to 2.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f32>,
+    /// Characters a line, 40 to 110.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// The page: `midnight`, `slate` or `ink`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justify: Option<bool>,
+}
+
+impl ReaderLook {
+    pub const FONTS: [&'static str; 5] = ["serif", "georgia", "charter", "times", "sans"];
+    pub const THEMES: [&'static str; 3] = ["midnight", "slate", "ink"];
+
+    /// Old Vellum's own: what a reader starts with.
+    pub fn standard() -> Self {
+        ReaderLook { font_size: Some(18.0), font: Some("serif".into()), line_height: Some(1.6), width: Some(68), theme: Some("midnight".into()), justify: Some(false) }
+    }
+
+    /// These with `over`'s set fields laid on top.
+    pub fn under(&self, over: &ReaderLook) -> ReaderLook {
+        ReaderLook {
+            font_size: over.font_size.or(self.font_size),
+            font: over.font.clone().or_else(|| self.font.clone()),
+            line_height: over.line_height.or(self.line_height),
+            width: over.width.or(self.width),
+            theme: over.theme.clone().or_else(|| self.theme.clone()),
+            justify: over.justify.or(self.justify),
+        }
+    }
+
+    /// Nothing set.
+    pub fn is_empty(&self) -> bool {
+        *self == ReaderLook::default()
+    }
+
+    /// The values kept in their ranges; a font or page not offered is unset.
+    pub fn checked(&self) -> ReaderLook {
+        ReaderLook {
+            font_size: self.font_size.filter(|v| v.is_finite()).map(|v| v.clamp(14.0, 30.0)),
+            font: self.font.clone().filter(|f| Self::FONTS.contains(&f.as_str())),
+            line_height: self.line_height.filter(|v| v.is_finite()).map(|v| v.clamp(1.3, 2.2)),
+            width: self.width.map(|v| v.clamp(40, 110)),
+            theme: self.theme.clone().filter(|t| Self::THEMES.contains(&t.as_str())),
+            justify: self.justify,
+        }
+    }
+}
+
+/// One of a story's chapters, as the story lists it; its text is kept
+/// apart (`GET /vellum/stories/<id>/chapters/<chapter>`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StoryChapter {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    /// What a save matches it by (AO3's chapter id, or the page's
+    /// address), so saving it again replaces it rather than adding it.
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub words: u64,
+    /// Its place among the chapters on the site (AO3's chapter list), when
+    /// the site gave one: a chapter saved later goes in by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_idx: Option<u32>,
+}
+
+/// Where a reader stopped: a chapter and the paragraph in it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StoryProgress {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub chapter: u64,
+    #[serde(default)]
+    pub para: u32,
+}
+
+/// A story in Vellum, the stories app.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct Story {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    /// `ao3`, `sofurry`, `furaffinity`, `inkbunny`, or `file` for one
+    /// made from a file alone.
+    #[serde(default)]
+    pub site: String,
+    /// Its page: what a save finds it again by.
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub source_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub author_url: String,
+    /// The summary, as text.
+    #[serde(default)]
+    pub description: String,
+    /// The site's score (kudos, favourites, ...).
+    #[serde(default)]
+    pub score: i64,
+    #[serde(default)]
+    pub rating: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub words: u64,
+    /// When the site says it was published, as it says it.
+    #[serde(default)]
+    pub published: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub added_ms: u64,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub updated_ms: u64,
+    #[serde(default)]
+    pub favourite: bool,
+    #[serde(default)]
+    pub read: bool,
+    #[serde(default)]
+    pub progress: Option<StoryProgress>,
+    /// This story's own reader look (over its author's and everywhere's).
+    #[serde(default)]
+    pub look: ReaderLook,
+    /// In the tag system's form. Categories are `category:<name>` tags,
+    /// a series a `series:<name>` tag.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// The tags the site gave: saving again replaces these, the rest
+    /// (yours) stay.
+    #[serde(default)]
+    pub site_tags: Vec<String>,
+    /// Its place in each series it is in, by the series' name.
+    #[serde(default)]
+    pub positions: std::collections::BTreeMap<String, u32>,
+    /// In reading order.
+    #[serde(default)]
+    pub chapters: Vec<StoryChapter>,
+    /// Where an import brought it from (`vellum:<id>`), to update it on
+    /// importing again.
+    #[serde(default)]
+    pub imported_from: String,
+}
+
+/// A story as a list shows it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StoryCard {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    pub title: String,
+    pub author: String,
+    pub site: String,
+    /// The summary's first words.
+    pub summary: String,
+    pub score: i64,
+    pub rating: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub words: u64,
+    pub chapters: u32,
+    pub favourite: bool,
+    pub read: bool,
+    /// Started: a place kept.
+    pub started: bool,
+    pub published: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub added_ms: u64,
+    /// The first of its tags (not categories or series), for the card.
+    pub tags: Vec<String>,
+    /// Its series and place in it, when it is in one.
+    pub series: Option<(String, u32)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum StorySort {
+    /// When it was saved here.
+    #[default]
+    Added,
+    Published,
+    Score,
+    Title,
+    Author,
+    Words,
+    /// The order of the one series searched for.
+    Series,
+}
+
+/// `POST /vellum/search`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StorySearch {
+    /// Words the title, author or summary must have.
+    #[serde(default)]
+    pub text: String,
+    /// Tags, the search's syntax.
+    #[serde(default)]
+    pub terms: Vec<String>,
+    /// Only this site's.
+    #[serde(default)]
+    pub site: String,
+    /// Only this author's.
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub favourites: bool,
+    #[serde(default)]
+    pub unread: bool,
+    #[serde(default)]
+    pub min_score: i64,
+    #[serde(default)]
+    pub sort: StorySort,
+    #[serde(default)]
+    pub descending: bool,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StoryList {
+    pub total: usize,
+    pub offset: usize,
+    pub stories: Vec<StoryCard>,
+}
+
+/// A story to read: it, and its reader look with the three levels laid
+/// together.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StoryToRead {
+    pub story: Story,
+    pub look: ReaderLook,
+    /// Its author's own look.
+    pub author_look: ReaderLook,
+}
+
+/// A chapter's text: HTML kept to a reader's tags.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ChapterText {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    pub title: String,
+    pub html: String,
+}
+
+/// One chapter in a save: its text, or a file to read it from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StorySaveChapter {
+    #[serde(default)]
+    pub ckey: Option<String>,
+    /// Where it goes among the chapters (from 0); absent: at the end.
+    #[serde(default)]
+    pub idx: Option<u32>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub content: Option<String>,
+    /// A story file (base64): EPUB, DOCX, ODT, RTF, text or HTML.
+    #[serde(default)]
+    pub file_b64: Option<String>,
+    #[serde(default)]
+    pub file_mime: Option<String>,
+    #[serde(default)]
+    pub file_name: Option<String>,
+}
+
+/// `POST /vellum/save`: a story page read by the extension. The fields
+/// are old Vellum's `/api/save`'s, so the extension's readers carry over.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StorySave {
+    pub site: String,
+    pub source_url: String,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub author_url: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub description_html: Option<String>,
+    #[serde(default)]
+    pub score: Option<i64>,
+    #[serde(default)]
+    pub rating: Option<String>,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub author_avatar_url: Option<String>,
+    #[serde(default)]
+    pub author_avatar_b64: Option<String>,
+    /// The chapters on the page (one, as a rule).
+    #[serde(default)]
+    pub chapters: Vec<StorySaveChapter>,
+    /// A page with no chapter list: its text.
+    #[serde(default)]
+    pub content: Option<String>,
+}
+
+/// What a save did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StorySaved {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    /// It was here already.
+    pub updated: bool,
+    pub chapters: u32,
+}
+
+/// `GET /vellum/exists?url=&ckey=`: whether a page's story, and that
+/// chapter of it, is saved (the extension's button).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StoryExists {
+    pub exists: bool,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub id: Option<u64>,
+    pub has_chapter: bool,
+    pub chapters: u32,
+}
+
+/// `PATCH /vellum/stories/<id>`: what to change; absent fields stay.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StoryBody {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub rating: Option<String>,
+    #[serde(default)]
+    pub favourite: Option<bool>,
+    #[serde(default)]
+    pub read: Option<bool>,
+    /// Tags to add.
+    #[serde(default)]
+    pub add_tags: Vec<String>,
+    /// Tags to take off.
+    #[serde(default)]
+    pub remove_tags: Vec<String>,
+    /// The story's own look, in place of what it had (unset: its author's).
+    #[serde(default)]
+    pub look: Option<ReaderLook>,
+    /// Where the reader is; `null` clears it.
+    #[serde(default)]
+    pub progress: Option<Option<StoryProgress>>,
+    /// The chapters' order, by id; ones not named keep theirs after.
+    #[serde(default)]
+    pub chapter_order: Option<Vec<u64>>,
+}
+
+/// An author, as the authors page lists them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StoryAuthor {
+    pub name: String,
+    pub site: String,
+    pub stories: u32,
+    /// A picture of them is kept (`GET /vellum/authors/<name>/avatar`).
+    pub avatar: bool,
+    /// Their own reader look.
+    pub look: ReaderLook,
+}
+
+/// An author as Vellum keeps them, in its settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AuthorRecord {
+    #[serde(default)]
+    pub site: String,
+    /// A kept picture's name, under `vellum/avatars`.
+    #[serde(default)]
+    pub avatar: String,
+    /// Its web address, when it was not kept.
+    #[serde(default)]
+    pub avatar_url: String,
+    #[serde(default)]
+    pub look: ReaderLook,
+}
+
+/// Vellum's settings (the `vellum` settings key).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VellumSettings {
+    /// The everywhere reader look.
+    #[serde(default)]
+    pub look: ReaderLook,
+    #[serde(default)]
+    pub authors: std::collections::BTreeMap<String, AuthorRecord>,
+}
+
+/// `POST /vellum/merge`: one story's chapters moved to the end of
+/// another's, then it is removed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StoryMergeBody {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub into: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub from: u64,
+}
+
+/// `POST /vellum/tags/rename`: a tag renamed on every story (onto one
+/// that exists: the two merged).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StoryTagRename {
+    pub from: String,
+    pub to: String,
+}
+
+/// `POST /vellum/import`: old Vellum's database and avatars, as paths on
+/// the server.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct VellumImportBody {
+    /// `vellum.db`, or a copy of it.
+    pub db: String,
+    /// Its `authors` folder; absent: `authors` beside the database.
+    #[serde(default)]
+    pub avatars: Option<String>,
+}
+
+/// What an import from old Vellum did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct VellumImport {
+    pub stories: u64,
+    pub added: u64,
+    /// Imported before: brought up to date.
+    pub updated: u64,
+    pub chapters: u64,
+    pub authors: u64,
+    pub avatars: u64,
+    pub categories: u64,
+    pub series: u64,
+    /// Reader looks kept (everywhere, authors', stories').
+    pub looks: u64,
     /// What could not be read, one line each.
     pub problems: Vec<String>,
 }

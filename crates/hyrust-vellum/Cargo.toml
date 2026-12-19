@@ -1,0 +1,16 @@
+[package]
+name = "hyrust-vellum"
+description = "Vellum's text work: a story's chapters made safe and readable (HTML kept to a reader's tags, BBCode and Markdown, scene breaks, unreadable colours), and story files (text, RTF, EPUB, DOCX, ODT) read into chapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+regex = { workspace = true }
+scraper = { workspace = true }
+ego-tree = "0.11"
+html-escape = { workspace = true }
+# already vetted for the desktop app (docs/ARCHITECTURE.md, Dependency
+# policy); here with only the deflate reader, which is pure Rust
+flate2 = "1"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }

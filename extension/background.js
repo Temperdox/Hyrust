@@ -21,12 +21,31 @@ async function sendNow() {
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  // Vellum's button on a story page (vellum.js)
+  if (typeof msg?.type === "string" && msg.type.startsWith("vellum-")) {
+    const fn = VELLUM[msg.type.slice(7)];
+    if (!fn) {
+      reply({ error: `unknown message ${msg.type}` });
+      return false;
+    }
+    // every failure comes back as {error}, for the button to show
+    fn(msg).then(reply, (e) => reply({ error: message(e) }));
+    return true;
+  }
   if (msg?.type === "game") {
-    addGame(msg.url).then(reply, async (e) => {
-      await tell(false, message(e));
-      reply({ ok: false, error: message(e) });
+    addGame(msg.url, msg.again).then(reply, async (e) => {
+      const deleted = message(e).includes(H.WAS_DELETED);
+      await tell(false, deleted ? DELETED_SAID : message(e));
+      reply({ ok: false, deleted, error: deleted ? DELETED_SAID : message(e) });
     });
     return true; // the reply comes later
+  }
+  // what Nexus knows of the page in front (the popup's line)
+  if (msg?.type === "game-state") {
+    H.settings()
+      .then((cfg) => H.gameState(cfg, msg.url))
+      .then((state) => reply({ state }), () => reply({ state: "" }));
+    return true;
   }
   if (msg?.type === "send") {
     sendNow().then(reply);
@@ -74,14 +93,15 @@ const MENUS = [
 
 // A game's page to Nexus. The site's cookies go first (when the companion
 // sends that site's), so Hyrust can read pages that need a sign-in.
-async function addGame(url) {
+const DELETED_SAID = "You marked this game as bad when you deleted it from Nexus, so it was not added. To add it anyway, open the companion's popup on its page and press \"add this game anyway\".";
+async function addGame(url, again) {
   const cfg = await H.settings();
   try {
     await H.send(cfg);
   } catch {
     // no cookies to send, or not allowed yet: the page may still be open to all
   }
-  const r = await H.addGame(cfg, url);
+  const r = await H.addGame(cfg, url, again);
   const said = r.existed ? `Already in Nexus: ${r.game.title}` : "Added to Nexus. Hyrust is reading the page for its title, pictures, tags and downloads.";
   await tell(true, said, "hyrust-game-" + r.game.id);
   return { ok: true, text: said };
@@ -296,7 +316,12 @@ async function clicked(info, tab) {
     let body;
     const extra = {};
     if (info.menuItemId === "hyrust-game-page" || info.menuItemId === "hyrust-game-link") {
-      await addGame(info.menuItemId === "hyrust-game-link" ? info.linkUrl : info.pageUrl || tab?.url);
+      try {
+        await addGame(info.menuItemId === "hyrust-game-link" ? info.linkUrl : info.pageUrl || tab?.url);
+      } catch (e) {
+        if (!message(e).includes(H.WAS_DELETED)) throw e;
+        await tell(false, DELETED_SAID);
+      }
       return;
     }
     if (info.menuItemId === "hyrust-image-search") {
@@ -337,3 +362,174 @@ globalThis.HyrustMenu = { clicked };
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "hyrust-send") void sendNow();
 });
+
+
+// ---- Vellum: the stories ----------------------------------------------------
+//
+// What the save button on a story page (vellum.js) asks for. The story goes
+// to Hyrust's Vellum with the companion's address and key; the button is the
+// old Vellum extension's, its answers the same shape as old Vellum's server
+// gave. Nothing here logs story text.
+
+/** ArrayBuffer -> base64, in pieces so a large file cannot pass the argument limit. */
+function vellumB64(buf) {
+  const bytes = new Uint8Array(buf);
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+async function vellumSettings() {
+  const cfg = await H.settings();
+  const problem = H.validate(cfg, false);
+  if (problem) throw new Error(problem + " (click the Hyrust companion icon)");
+  return cfg;
+}
+
+// FurAffinity's picture host answers an <img> load and refuses every fetch
+// (403), so its avatars and story files are taken from the page's own loads:
+// filterResponseData passes each response through and keeps a copy. Firefox
+// only; elsewhere the fetch routes are the only ones (as in old Vellum).
+// The copies live while the background does: Firefox's MV3 background
+// sleeps when idle, so a page loaded long before the press may have to be
+// loaded again (the button's capture asks for the picture once more).
+const VELLUM_STORES = {
+  image: { map: new Map(), keep: 12, maxBytes: 2 * 1024 * 1024, urls: ["*://a.furaffinity.net/*"], types: ["image"] },
+  file: { map: new Map(), keep: 2, maxBytes: 48 * 1024 * 1024, urls: ["*://d.furaffinity.net/art/*", "*://d.furaffinity.net/download/*"], types: ["xmlhttprequest", "sub_frame", "object", "other"] },
+};
+const vellumTypes = new Map();
+
+function vellumFileName(url) {
+  try {
+    return decodeURIComponent(new URL(url).pathname.split("/").pop() || "").toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function vellumKeep(kind, url, chunks) {
+  const store = VELLUM_STORES[kind];
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  if (!total || total > store.maxBytes) return;
+  const all = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    all.set(c, at);
+    at += c.length;
+  }
+  store.map.set(url, { b64: vellumB64(all.buffer), mime: vellumTypes.get(url) || "", bytes: total });
+  vellumTypes.delete(url);
+  while (store.map.size > store.keep) store.map.delete(store.map.keys().next().value);
+}
+
+const vellumCapturing = (() => {
+  const wr = typeof browser !== "undefined" && browser.webRequest;
+  if (!wr || !wr.filterResponseData) return false;
+  try {
+    for (const [kind, store] of Object.entries(VELLUM_STORES)) {
+      const spec = { urls: store.urls, types: store.types };
+      wr.onHeadersReceived.addListener(
+        (d) => {
+          const ct = (d.responseHeaders || []).find((h) => h.name.toLowerCase() === "content-type");
+          if (ct) vellumTypes.set(d.url, ct.value || "");
+        },
+        spec,
+        ["responseHeaders"],
+      );
+      wr.onBeforeRequest.addListener(
+        (d) => {
+          const filter = wr.filterResponseData(d.requestId);
+          const chunks = [];
+          let over = false;
+          let held = 0;
+          filter.ondata = (e) => {
+            // passed on first and always: the page is waiting for these bytes
+            filter.write(e.data);
+            if (over) return;
+            held += e.data.byteLength;
+            if (held > store.maxBytes) {
+              over = true;
+              chunks.length = 0;
+              return;
+            }
+            chunks.push(new Uint8Array(e.data));
+          };
+          filter.onstop = () => {
+            filter.disconnect();
+            if (!over) vellumKeep(kind, d.url, chunks);
+          };
+          filter.onerror = () => {};
+          return {};
+        },
+        spec,
+        ["blocking"],
+      );
+    }
+    return true;
+  } catch {
+    // the permission was not granted: no capture
+    return false;
+  }
+})();
+
+const VELLUM = {
+  async config() {
+    const cfg = await H.settings();
+    return { ok: true, configured: !H.validate(cfg, false) };
+  },
+
+  async exists({ url, ckey }) {
+    const cfg = await vellumSettings();
+    return H.call(cfg, `/vellum/exists?url=${encodeURIComponent(url)}&ckey=${encodeURIComponent(ckey || "")}`);
+  },
+
+  async save({ payload }) {
+    const cfg = await vellumSettings();
+    const r = await H.call(cfg, "/vellum/save", { method: "POST", body: JSON.stringify(payload) });
+    const said = r.updated ? `Vellum: brought up to date (${plural(r.chapters, "chapter", "chapters")}).` : `Saved to Vellum (${plural(r.chapters, "chapter", "chapters")}).`;
+    await chrome.storage.local.set({ last_web: { ok: true, text: said, at: Date.now() } });
+    return r;
+  },
+
+  /** A story file the reader downloaded, as the story's text. */
+  async importFile({ id, file_b64, file_mime, file_name }) {
+    const cfg = await vellumSettings();
+    return H.call(cfg, `/vellum/stories/${encodeURIComponent(id)}/file`, { method: "PUT", body: JSON.stringify({ file_b64, file_mime, file_name }) });
+  },
+
+  /** A page's text in the signed-in session (the AO3 author's page, for their icon). */
+  async fetchText({ url }) {
+    const res = await fetch(url, { credentials: "include" });
+    if (!res.ok) return { ok: false, status: res.status };
+    const text = await res.text();
+    return { ok: true, status: res.status, length: text.length, text };
+  },
+
+  /** A file's bytes as base64: avatars and story files. */
+  async fetchBinary({ url }) {
+    const res = await fetch(url, { credentials: "include" });
+    if (!res.ok) return { ok: false, status: res.status };
+    const buf = await res.arrayBuffer();
+    return { ok: true, status: res.status, mime: res.headers.get("content-type") || "", bytes: buf.byteLength, b64: vellumB64(buf) };
+  },
+
+  /** Bytes kept from a load the page itself made (FurAffinity). */
+  async captured({ url, kind = "image" }) {
+    const store = VELLUM_STORES[kind] || VELLUM_STORES.image;
+    let hit = store.map.get(url);
+    if (!hit) {
+      // the viewer and the download link name the same file by different paths
+      const want = vellumFileName(url);
+      if (want) {
+        for (const [key, value] of store.map) {
+          if (vellumFileName(key) === want) {
+            hit = value;
+            break;
+          }
+        }
+      }
+    }
+    return hit ? { ok: true, b64: hit.b64, mime: hit.mime, bytes: hit.bytes } : { ok: false, armed: vellumCapturing, held: store.map.size };
+  },
+};

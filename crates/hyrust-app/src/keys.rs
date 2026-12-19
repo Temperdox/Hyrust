@@ -412,7 +412,7 @@ impl KeysPage {
                 mono_block(ui, &key, 13.0, t.primary_fg, true);
             });
             if ui.add(Button::new("copy the key").small()).clicked() {
-                ui.ctx().copy_text(key.clone());
+                crate::clip::text(ui.ctx(), key.clone(), "key copied");
             }
             kit::say(ui, "MCP setup", 12.5, BOLD, t.text_soft);
             note(ui, "Put the hyrust-mcp binary on the agent's machine and add it to the agent's MCP config. For Claude Desktop that is claude_desktop_config.json; for Claude Code run the command below.", t);
@@ -442,7 +442,7 @@ impl KeysPage {
                     mono_block(ui, &snippet, 11.5, t.text, true);
                 });
                 if ui.add(Button::new(what).small()).clicked() {
-                    ui.ctx().copy_text(snippet);
+                    crate::clip::text(ui.ctx(), snippet, "copied");
                 }
             }
             note(ui, "Test it with hyrust-mcp --check --server \u{2026} --key \u{2026}, which prints the tools this key gets.", t);
@@ -650,7 +650,7 @@ impl KeysPage {
             let ctx = ui.ctx().clone();
             self.run(ui.ctx(), move |c| match c.reveal_key(&prefix) {
                 Ok(key) => {
-                    ctx.copy_text(key);
+                    crate::clip::text(&ctx, key, "key copied");
                     Msg::Copied(Ok(name))
                 }
                 Err(e) => Msg::Copied(Err(e.to_string())),

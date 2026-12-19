@@ -150,10 +150,15 @@ pub fn tag_row_marked(ui: &mut Ui, tag: &str, count: Option<&str>, selected: boo
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+    // The pointer over the cross is still over the row: the cross takes the
+    // hover from the row's own response, so asking only the row's hover
+    // dropped the cross the frame after it showed, and it flickered in and
+    // out under the pointer and could not be clicked (the owner, 2026-12-15).
+    let over = response.hovered() || (mark.is_some() && ui.rect_contains_pointer(rect));
     let painter = ui.painter().clone();
     if selected {
         painter.rect_filled(rect, corner(8.0), t.select_soft());
-    } else if response.hovered() {
+    } else if over {
         painter.rect_filled(rect, corner(8.0), t.card_hover);
     }
     let mid = rect.center().y;
@@ -163,9 +168,12 @@ pub fn tag_row_marked(ui: &mut Ui, tag: &str, count: Option<&str>, selected: boo
         // .x: a bare multiplication-sign button, padding 0 4px, seen only under the pointer
         let g = text::line(ui.ctx(), mark, BODY, SEMIBOLD, Color32::PLACEHOLDER, 1.5);
         let cross = Rect::from_min_max(pos2(right - g.size().x - 8.0, rect.top()), pos2(right, rect.bottom()));
-        if response.hovered() {
+        if over {
             let r = ui.interact(cross, response.id.with("x"), Sense::click());
             remove = r.clicked();
+            if r.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
             painter.galley(pos2(cross.left() + 4.0, mid - g.size().y / 2.0), g, if r.hovered() { t.text } else { t.muted });
         }
         right = cross.left() - 6.0;
@@ -370,6 +378,9 @@ pub struct Cell<'a> {
     /// The picture fills the cell, cut to fit (the booru's "crop"); else it
     /// shows whole.
     pub crop: bool,
+    /// For a file with no picture to wait for: what it is, a line each, in
+    /// the picture's place.
+    pub note: Option<&'a str>,
 }
 
 /// `.cell`: one thumbnail in the grid. A 2px line, 14px corners; the
@@ -415,6 +426,14 @@ pub fn thumb_cell(ui: &mut Ui, size: Vec2, cell: Cell<'_>) -> Response {
             let radius = (12.0 - gap).max(0.0);
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             painter.add(egui::epaint::RectShape::filled(fit, corner(radius), Color32::WHITE).with_texture(texture, uv));
+        }
+        _ if let Some(note) = cell.note => {
+            let lines: Vec<_> = note.lines().enumerate().map(|(i, line)| text::line(ui.ctx(), line, if i == 0 { BODY } else { SMALL }, if i == 0 { SEMIBOLD } else { text::REGULAR }, if i == 0 { t.text } else { t.muted }, text::NORMAL)).collect();
+            let mut y = inner.center().y - lines.iter().map(|g| g.size().y).sum::<f32>() / 2.0;
+            for g in lines {
+                painter.galley(pos2(inner.center().x - g.size().x / 2.0, y), g.clone(), t.text);
+                y += g.size().y;
+            }
         }
         _ => {
             // .loading-thumb: a faint band crossing every 1.1s
@@ -651,6 +670,40 @@ pub(crate) fn raster(img: &mut image::RgbaImage, y0: u32, h: u32, prims: Vec<egu
 mod tests {
     use super::*;
     use crate::kit::{Accent, Mode};
+
+    /// The cross holds still under the pointer, frame after frame, and a
+    /// click on it removes the tag: it once took the row's hover, went out
+    /// the next frame and flickered (the owner, 2026-12-15).
+    #[test]
+    fn a_tag_rows_cross_stays_under_the_pointer_and_clicks() {
+        let ctx = egui::Context::default();
+        Tokens::new(Mode::Dark, Accent::Rose).apply(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 100.0));
+        // the cross sits at the row's right, 10 in from the edge
+        let at = pos2(300.0 - 16.0, tag_row_height() / 2.0);
+        let mut removed = 0;
+        for frame in 0..12 {
+            let mut events = vec![egui::Event::PointerMoved(at)];
+            if frame == 8 {
+                events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+            }
+            if frame == 9 {
+                events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+            }
+            let input = egui::RawInput { time: Some(frame as f64 / 60.0), screen_rect: Some(screen), events, ..Default::default() };
+            let mut full = ctx.run_ui(input, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let row = tag_row(ui, "a tag", Some("233"), false, true, false);
+                removed += row.remove as usize;
+            });
+            full.textures_delta.clear();
+            if frame >= 2 {
+                let shown = full.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "\u{d7}")).count();
+                assert_eq!(shown, 1, "frame {frame}: the cross is not shown");
+            }
+        }
+        assert_eq!(removed, 1);
+    }
 
     /// Where a tag row's right edge (where its count ends) sits, frame by
     /// frame, as the box goes from loading to a list taller than itself.

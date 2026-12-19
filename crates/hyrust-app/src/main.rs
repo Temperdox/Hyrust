@@ -29,10 +29,13 @@ use eframe::egui;
 mod accounts;
 mod audit;
 mod backdrop;
+mod booru_item;
 mod bench;
 mod builder;
 mod choose;
+mod clip;
 mod config;
+mod control;
 mod daemon;
 mod dialogs;
 mod diff;
@@ -42,6 +45,9 @@ mod downloads;
 mod pulse;
 mod quality;
 mod nexus_local;
+mod nexus_cheats;
+mod nexus_saves;
+mod nexus_update;
 mod reach;
 mod recon;
 mod review;
@@ -50,6 +56,8 @@ mod stats;
 mod live;
 mod notices;
 mod experiments;
+mod files_settings;
+mod filedrag;
 mod find;
 mod gallery;
 mod keys;
@@ -73,6 +81,8 @@ mod startup;
 mod tray;
 mod ambient;
 mod vault;
+mod translate;
+mod vellum;
 #[cfg(feature = "video")]
 mod video;
 mod viewer;
@@ -188,11 +198,13 @@ struct App {
     drawn: u32,
     /// The wheel's glide (see `kit::wheel`).
     glide: kit::wheel::Glide,
+    /// Where files dragged over the window are.
+    drag: filedrag::FileDrag,
 }
 
 /// One thing `--do` plays, for a picture of the app in use:
-/// `click:X,Y`, `rclick:X,Y`, `type:TEXT`, `key:NAME` (egui's key names)
-/// and `wait:SECONDS`, with `;` between them; a drag is `press:X,Y`, any
+/// `click:X,Y`, `rclick:X,Y`, `type:TEXT`, `key:NAME` (egui's key names,
+/// `Ctrl+C` or `Ctrl+Shift+C`) and `wait:SECONDS`, with `;` between them; a drag is `press:X,Y`, any
 /// number of `move:X,Y`, then `release:X,Y`. `scroll:NOTCHES` turns the
 /// wheel, `drop:FILE` drops a file, `shot:FILE` saves a picture of the
 /// window there and goes on.
@@ -203,6 +215,10 @@ enum Step {
     Release(egui::Pos2),
     Type(String),
     Key(egui::Key),
+    /// Ctrl+C, as the system hands it over.
+    Copy,
+    /// Ctrl+Shift+C.
+    CopyWhole,
     Wait(f32),
     /// A file dropped on the window, as the system would hand it over.
     Drop(std::path::PathBuf),
@@ -244,6 +260,8 @@ fn steps(spec: &str) -> anyhow::Result<VecDeque<Step>> {
                 "move" => Step::Move(at(v)?),
                 "release" => Step::Release(at(v)?),
                 "type" => Step::Type(v.to_string()),
+                "key" if v == "Ctrl+C" => Step::Copy,
+                "key" if v == "Ctrl+Shift+C" => Step::CopyWhole,
                 "key" => Step::Key(egui::Key::from_name(v).ok_or_else(|| anyhow::anyhow!("no key is called {v}"))?),
                 "wait" => Step::Wait(v.parse()?),
                 "drop" => Step::Drop(v.into()),
@@ -302,6 +320,13 @@ impl App {
                     raw.events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
                 }
             }
+            Some(Step::Copy) => raw.events.push(egui::Event::Copy),
+            Some(Step::CopyWhole) => {
+                let modifiers = egui::Modifiers { ctrl: true, command: true, shift: true, ..Default::default() };
+                for pressed in [true, false] {
+                    raw.events.push(egui::Event::Key { key: egui::Key::C, physical_key: None, pressed, repeat: false, modifiers });
+                }
+            }
             Some(Step::Wait(seconds)) => self.until = Some(std::time::Instant::now() + std::time::Duration::from_secs_f32(seconds)),
             Some(Step::Scroll(notches)) => raw.events.push(egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Line,
@@ -320,6 +345,9 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if !self.scripted {
+            self.drag.take(ctx, raw);
+        }
         // `--pointer`: hold the pointer still where the picture wants it
         if let Some(at) = self.pointer {
             raw.events.push(egui::Event::PointerMoved(at));
@@ -346,6 +374,7 @@ impl eframe::App for App {
             Showing::Gallery(g) => g.ui(ui),
             Showing::Shell(s) => s.ui(ui),
         }
+        clip::toast(ui.ctx());
         if self.drawn == 0 {
             bench::mark("first-frame");
         }
@@ -443,6 +472,8 @@ fn main() -> anyhow::Result<()> {
         bench::begin(file.clone(), start);
     }
     let shot = args.screenshot.is_some();
+    // nor does a script touch the clipboard of whoever is at the computer
+    clip::SCRIPTED.store(shot || !args.steps.is_empty(), std::sync::atomic::Ordering::Relaxed);
     // a run that takes a picture is a test: it makes no sound
     #[cfg(feature = "video")]
     video::MUTED.store(shot, std::sync::atomic::Ordering::Relaxed);
@@ -516,7 +547,7 @@ fn main() -> anyhow::Result<()> {
                 bench::mark("shell");
                 Showing::Shell(Box::new(shell))
             };
-            Ok(Box::new(App { showing, screenshot: args.screenshot, wait: args.wait, started: std::time::Instant::now(), frames: 0, saved: None, pointer: args.pointer, drawn: 0, scripted: !args.steps.is_empty(), steps: args.steps, held: None, gap: 0, until: None, shot: None, glide: Default::default() }))
+            Ok(Box::new(App { showing, screenshot: args.screenshot, wait: args.wait, started: std::time::Instant::now(), frames: 0, saved: None, pointer: args.pointer, drawn: 0, scripted: !args.steps.is_empty(), steps: args.steps, held: None, gap: 0, until: None, shot: None, glide: Default::default(), drag: Default::default() }))
         }),
     );
     bench::finish();

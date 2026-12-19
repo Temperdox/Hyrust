@@ -58,6 +58,16 @@ fn invalid(msg: impl Into<String>) -> LibraryError {
     LibraryError::Invalid(msg.into())
 }
 
+/// Someone else's collection is not changed; a private one is answered as
+/// if it were not there, so its being there is not told.
+fn not_anothers(c: &CollectionRecord, user: u32, id: u64) -> Result<()> {
+    match c.owner == user {
+        true => Ok(()),
+        false if c.public => Err(forbidden("that collection is someone else's")),
+        false => Err(LibraryError::NoSuchCollection(id)),
+    }
+}
+
 fn forbidden(msg: impl Into<String>) -> LibraryError {
     LibraryError::Forbidden(msg.into())
 }
@@ -530,11 +540,9 @@ impl Library {
         let mut w = self.store.write()?;
         let mut c: CollectionRecord = match w.collection(id)? {
             Some(b) => decode_json(&b)?,
-            None => return Err(invalid(format!("no collection {id}"))),
+            None => return Err(LibraryError::NoSuchCollection(id)),
         };
-        if c.owner != user {
-            return Err(forbidden("that collection is someone else's"));
-        }
+        not_anothers(&c, user, id)?;
         f(&mut c)?;
         c.updated_ms = now_ms();
         w.put_collection(id, Some(&encode_json(&c)?))?;
@@ -585,11 +593,9 @@ impl Library {
         let mut w = self.store.write()?;
         let c: CollectionRecord = match w.collection(id)? {
             Some(b) => decode_json(&b)?,
-            None => return Ok(()),
+            None => return Err(LibraryError::NoSuchCollection(id)),
         };
-        if c.owner != user {
-            return Err(forbidden("that collection is someone else's"));
-        }
+        not_anothers(&c, user, id)?;
         w.put_collection(id, None)?;
         w.commit()?;
         Ok(())

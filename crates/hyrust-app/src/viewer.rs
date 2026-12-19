@@ -340,10 +340,12 @@ impl Viewer {
         let mut go = None;
         let mut reset = false;
         let mut outside = false;
+        let menu = kit::menu_open(&ctx, copy_menu_id());
         if keys {
             ctx.input(|i| {
                 use egui::Key;
-                events.close = i.key_pressed(Key::Escape);
+                // Escape closes an open menu first
+                events.close = i.key_pressed(Key::Escape) && !menu;
                 if i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::PageDown) {
                     go = Some(self.index + 1);
                 } else if i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::PageUp) {
@@ -419,7 +421,7 @@ impl Viewer {
         // the picture: whole when it has come, its thumbnail until then
         let is_picture = file.mime.starts_with("image/");
         // stream mode: the blurred thumbnail stands for the file, which is neither fetched nor played
-        let veiled = !self.plain && crate::stream::blurred(file.id);
+        let veiled = !self.plain && crate::stream::Scope::Files.blurred(file.id);
         if is_picture && !veiled {
             self.want_full(file.id, staged(&file), &ctx);
         }
@@ -439,12 +441,16 @@ impl Viewer {
         #[cfg(not(feature = "video"))]
         let moving: Option<egui::TextureHandle> = None;
         let full = self.fulls.get(&file.id);
+        // of an animated picture, the frame on show
+        let mut nth = None;
         let texture = match full {
             _ if veiled => thumb(file.id),
             _ if moving.is_some() => moving,
             Some(Full::Staged(texture)) => Some(texture.clone()),
             Some(Full::Ready(frames)) => {
-                let (texture, wait) = frame_at(frames, ctx.input(|i| i.time));
+                let (at, wait) = frame_at(frames, ctx.input(|i| i.time));
+                let texture = &frames[at].0;
+                nth = (frames.len() > 1).then_some(at);
                 if let Some(wait) = wait {
                     ctx.request_repaint_after(std::time::Duration::from_secs_f32(wait));
                 }
@@ -524,6 +530,23 @@ impl Viewer {
             });
         });
 
+        // a right click or Ctrl+C: the picture onto the clipboard, or of one
+        // that moves the frame on show, or the whole of it
+        #[cfg(feature = "video")]
+        let player = self.playing.as_ref().filter(|p| p.0 == file.id && file.mime.starts_with("video/")).map(|p| &p.1);
+        #[cfg(feature = "video")]
+        let plays = player.is_some() || nth.is_some();
+        #[cfg(not(feature = "video"))]
+        let plays = nth.is_some();
+        let chosen = crate::clip::menu(&r, copy_menu_id(), &crate::clip::file_lines(&file, plays));
+        if let Some(take) = chosen.or_else(|| crate::clip::asked(&ctx).filter(|_| keys)) {
+            let nth = nth.map(crate::clip::Frame::Nth);
+            #[cfg(feature = "video")]
+            let frame = player.and_then(|p| p.frame()).map(crate::clip::Frame::Pixels).or(nth);
+            #[cfg(not(feature = "video"))]
+            let frame = nth;
+            crate::clip::file(&ctx, &self.client, &file, take, frame);
+        }
         if outside {
             self.open_outside(&file, &ctx);
         }
@@ -537,6 +560,10 @@ impl Viewer {
         self.cache_around(files, &ctx);
         events
     }
+}
+
+fn copy_menu_id() -> Id {
+    Id::unique("hyrust-viewer-copy")
 }
 
 /// About how much a picture takes once decoded: four bytes a pixel, for
@@ -626,41 +653,46 @@ pub fn clear_opened() {
     }
 }
 
-/// The frame of an animated picture that shows at `time`, and how long
-/// until the next; a still's only frame and no wait.
-fn frame_at(frames: &[(egui::TextureHandle, f32)], time: f64) -> (&egui::TextureHandle, Option<f32>) {
+/// Which frame of an animated picture shows at `time`, and how long until
+/// the next; a still's only frame and no wait.
+fn frame_at<T>(frames: &[(T, f32)], time: f64) -> (usize, Option<f32>) {
     let total: f32 = frames.iter().map(|f| f.1).sum();
     if frames.len() < 2 || total <= 0.0 {
-        return (&frames[0].0, None);
+        return (0, None);
     }
     let mut at = (time % total as f64) as f32;
-    for (texture, length) in frames {
+    for (n, (_, length)) in frames.iter().enumerate() {
         if at < *length {
-            return (texture, Some(length - at));
+            return (n, Some(length - at));
         }
         at -= length;
     }
-    (&frames[0].0, Some(0.0))
+    (0, Some(0.0))
+}
+
+/// The frames of an animated GIF, PNG or WebP, in their own size; none for
+/// a still.
+pub fn animation(bytes: &[u8]) -> Option<image::Frames<'_>> {
+    use image::AnimationDecoder;
+    let cursor = std::io::Cursor::new(bytes);
+    match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Gif) => image::codecs::gif::GifDecoder::new(cursor).ok().map(|d| d.into_frames()),
+        Ok(image::ImageFormat::WebP) => image::codecs::webp::WebPDecoder::new(cursor).ok().filter(|d| d.has_animation()).map(|d| d.into_frames()),
+        Ok(image::ImageFormat::Png) => image::codecs::png::PngDecoder::new(cursor).ok().filter(|d| d.is_apng().unwrap_or(false)).and_then(|d| d.apng().ok()).map(|d| d.into_frames()),
+        _ => None,
+    }
 }
 
 /// A picture's bytes as frames to draw: every frame of an animated GIF,
 /// PNG or WebP with how long it shows, or the one of a still. Frames
 /// larger than a texture may be (`most` a side) are made smaller.
 pub fn decode_full(bytes: &[u8], most: u32) -> Result<Vec<(egui::ColorImage, f32)>, String> {
-    use image::AnimationDecoder;
     let fit = |picture: image::RgbaImage| {
         let picture = if picture.width() > most || picture.height() > most { image::DynamicImage::ImageRgba8(picture).resize(most, most, image::imageops::FilterType::Triangle).to_rgba8() } else { picture };
         egui::ColorImage::from_rgba_unmultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw())
     };
-    let cursor = std::io::Cursor::new(bytes);
-    let frames: Option<image::Frames<'_>> = match image::guess_format(bytes) {
-        Ok(image::ImageFormat::Gif) => image::codecs::gif::GifDecoder::new(cursor).ok().map(|d| d.into_frames()),
-        Ok(image::ImageFormat::WebP) => image::codecs::webp::WebPDecoder::new(cursor).ok().filter(|d| d.has_animation()).map(|d| d.into_frames()),
-        Ok(image::ImageFormat::Png) => image::codecs::png::PngDecoder::new(cursor).ok().filter(|d| d.is_apng().unwrap_or(false)).and_then(|d| d.apng().ok()).map(|d| d.into_frames()),
-        _ => None,
-    };
     let mut out = Vec::new();
-    if let Some(frames) = frames {
+    if let Some(frames) = animation(bytes) {
         let mut used = 0;
         for frame in frames {
             let Ok(frame) = frame else { break };

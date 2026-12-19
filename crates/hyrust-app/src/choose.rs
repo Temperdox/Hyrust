@@ -32,6 +32,12 @@ pub fn files(owner: isize, title: &str) -> Result<Vec<PathBuf>, String> {
     imp::open(owner, title, "All files\0*.*\0\0", true)
 }
 
+/// Ask for any number of pictures. Empty when none was chosen.
+pub fn pictures(owner: isize, title: &str) -> Result<Vec<PathBuf>, String> {
+    const KINDS: &str = "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.avif";
+    imp::open(owner, title, &format!("Pictures\0{KINDS}\0All files\0*.*\0\0"), true)
+}
+
 /// Ask for one file of a kind (`kind` names it, `pattern` is what its
 /// names look like, as `*.json`). None when none was chosen.
 pub fn one(owner: isize, title: &str, kind: &str, pattern: &str) -> Result<Option<PathBuf>, String> {

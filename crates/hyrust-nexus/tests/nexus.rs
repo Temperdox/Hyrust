@@ -65,6 +65,8 @@ fn an_f95_thread_is_read() {
 fn a_dlsite_page_is_read() {
     let html = r#"<html><head><meta property="og:image" content="https://img.dlsite.jp/modpub/images2/work/doujin/RJ01000000/RJ01234567_img_main.jpg">
 <meta property="og:description" content="A short story about a lighthouse."></head><body>
+<header id="header"><div class="search-suggestions"><div class="popular-keywords-list"><div class="popular-keyword-item"><a href="https://www.dlsite.com/maniax/fsr/=/genre/111/"><span>1</span> <span>Sailing</span></a></div></div></div></header>
+<div class="popular-keywords-list"><a href="https://www.dlsite.com/maniax/fsr/=/genre/112/">Knitting</a></div>
 <h1 id="work_name">The Lighthouse Keeper</h1>
 <span class="maker_name"><a href="https://www.dlsite.com/maniax/circle/profile/=/maker_id/RG00000.html">Harbor Circle</a></span>
 <table id="work_outline">

@@ -13,6 +13,7 @@ hyrust-store = { workspace = true }
 hyrust-index = { workspace = true }
 hyrust-media = { workspace = true }
 hyrust-sqlite = { workspace = true }
+hyrust-vellum = { workspace = true }
 roaring = { workspace = true }
 serde_json = { workspace = true }
 rayon = { workspace = true }

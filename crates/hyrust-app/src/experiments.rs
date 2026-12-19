@@ -92,7 +92,8 @@ fn ago(ms: u64) -> String {
     }
 }
 
-fn dot_colour(status: PresenceStatus, t: &Tokens) -> Color32 {
+/// The colour a status is written in.
+fn status_colour(status: PresenceStatus, t: &Tokens) -> Color32 {
     match status {
         PresenceStatus::Online => kit::tokens::STATE_GOOD,
         PresenceStatus::Away => kit::State::Paused.color(t),
@@ -443,8 +444,6 @@ impl ExperimentsPage {
             for p in &list {
                 let row = ui.horizontal(|ui| {
                     ui.set_min_height(34.0);
-                    let (dot, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 5.0, dot_colour(p.status, t));
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         let you = if p.choice.is_some() { " (you)" } else { "" };
@@ -458,8 +457,13 @@ impl ExperimentsPage {
                                 None => "offline".to_string(),
                             },
                         };
-                        let line = if p.note.is_empty() { status } else { format!("{status} \u{b7} {}", p.note) };
-                        kit::say(ui, &line, 11.5, REGULAR, t.muted);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            kit::say(ui, &status, 11.5, SEMIBOLD, status_colour(p.status, t));
+                            if !p.note.is_empty() {
+                                kit::say(ui, &format!(" \u{b7} {}", p.note), 11.5, REGULAR, t.muted);
+                            }
+                        });
                     });
                 });
                 if p.choice.is_none() {

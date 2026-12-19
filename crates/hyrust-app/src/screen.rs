@@ -9,7 +9,7 @@ use crate::keys::{note, wrapped};
 use crate::kit::text::{BOLD, REGULAR, SEMIBOLD};
 use crate::kit::tokens::Tokens;
 use crate::kit::{self, Button, Field};
-use crate::stream::{self, Profile, clean};
+use crate::stream::{self, Profile, Scope, clean};
 
 fn lines(text: &str) -> Vec<String> {
     clean(&text.lines().collect::<Vec<_>>())
@@ -18,6 +18,8 @@ fn lines(text: &str) -> Vec<String> {
 /// The stream mode card: the switches, the profiles, and the one
 /// profile being edited. Nothing of a profile changes until it is saved.
 pub struct StreamCard {
+    /// Whose stream mode this is.
+    scope: Scope,
     /// The id of the profile in the editor.
     editing: String,
     /// The profile as it was when the editor's fields were filled from it.
@@ -54,33 +56,29 @@ impl StreamCard {
         Some(format!("{} the {kind} list: save to use it", if was { "replaced * in" } else { "added to" }))
     }
 
-    pub fn new() -> Self {
-        let mode = stream::mode();
+    pub fn new(scope: Scope) -> Self {
+        let mode = scope.mode();
         let editing = mode.active.first().cloned().or_else(|| mode.profiles.first().map(|p| p.id.clone())).unwrap_or_default();
-        Self { editing, loaded: None, name: String::new(), blur: String::new(), hide: String::new(), deleting: false, builder: None }
+        Self { scope, editing, loaded: None, name: String::new(), blur: String::new(), hide: String::new(), deleting: false, builder: None }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, t: &Tokens, suggest: &mut crate::suggest::Suggest) {
-        let before = stream::mode();
+        let before = self.scope.mode();
         let mut mode = before.clone();
         if !mode.profiles.iter().any(|p| p.id == self.editing) {
             self.editing = mode.profiles.first().map(|p| p.id.clone()).unwrap_or_default();
         }
+        let things = self.scope.things();
+        // what it does to them, and what a list can say of them besides tags
+        let (blurs, hides, more) = match self.scope {
+            Scope::Nexus => ("pictures, titles and details show blurred: library, game page, downloads, notices", "the game is left out entirely: no card, no page, no download", "A plain word also finds a game by its title or developer, as the search box does (grove catches a game named so, -grove spares it); a tag with a namespace (engine:, collection: and the rest) goes by the game's own tags only. "),
+            Scope::Vellum => ("titles, summaries, authors' pictures and the text itself show blurred", "the story is left out entirely, and so are authors with no other story", "A plain word also finds a story by its title or author. rating:explicit, rating:mature, rating:teen and rating:general go by a story's rating. "),
+            Scope::Files | Scope::Booru => ("the picture shows blurred: grid, viewer, duplicates", "the file is left out entirely: no cell, no picture", ""),
+        };
         kit::card(ui, 16.0, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             kit::say(ui, "stream mode", 14.0, BOLD, t.text);
-            note(ui, "So the app can be shown without showing what is in it. Tags use e621's search syntax, with underscores for the spaces inside a tag. Each tag on a line counts on its own (a b catches files with either); wrap tags in parentheses to need all of them: ( a b ). Inside brackets, ~ means or and - means not, and groups nest: ( rating:explicit ( ~species:dragon ~species:wolf ) ). At the top of a line -tag spares files with that tag. Wildcards work (* everything, species:* a namespace, *dragon* any tag with the word). Kept with this app's settings only, and the management view and the booru view each keep their own.", t);
-            // `.stream-switches`
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                kit::checkbox(ui, &mut mode.enabled, "blur");
-                kit::say(ui, "the picture shows blurred: grid, viewer, duplicates", 12.5, REGULAR, t.muted);
-            });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                kit::checkbox(ui, &mut mode.hide_enabled, "hide");
-                kit::say(ui, "the file is left out entirely: no cell, no picture", 12.5, REGULAR, t.muted);
-            });
+            note(ui, &format!("So the app can be shown without showing what is in it. Tags use e621's search syntax, with underscores for the spaces inside a tag. Each tag on a line counts on its own (a b catches {things} with either); wrap tags in parentheses to need all of them: ( a b ). Inside brackets, ~ means or and - means not, and groups nest: ( rating:explicit ( ~species:dragon ~species:wolf ) ). At the top of a line -tag spares {things} with that tag. A line of nothing but -tags turns the list round: everything is caught except {things} with those tags, whatever its other lines say ( -a -b spares either, -( a b ) only those with both). Wildcards work (* everything, species:* a namespace, *dragon* any tag with the word). {more}Kept with this app's settings only. The files, Nexus, Vellum and the booru each keep their own."), t);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 kit::say(ui, "blur strength", 12.5, SEMIBOLD, t.muted);
@@ -94,11 +92,16 @@ impl StreamCard {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 kit::say(ui, "profiles", 13.0, BOLD, t.text);
-                kit::say(ui, "Tick the ones to use: stream mode blurs and hides what any ticked profile lists. Press a name to edit it.", 12.0, REGULAR, t.muted);
+                kit::say(ui, "Tick the ones to use: stream mode blurs and hides what any ticked profile lists. Press a name to edit it. Each profile has its own blur and hide switch, under its name.", 12.0, REGULAR, t.muted);
             });
             let mut add = false;
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            // "new profile" at the far right, away from the profiles' own buttons
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), kit::tokens::CONTROL_H), Layout::right_to_left(Align::Min), |ui| {
+              ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+              add = ui.allocate_ui_with_layout(vec2(0.0, kit::tokens::CONTROL_H), Layout::right_to_left(Align::Center), |ui| ui.add(Button::new("new profile").small()).clicked()).inner;
+              ui.add_space(10.0);
+              // the profiles fill the rest from the left, onto more rows when they are many
+              ui.allocate_ui_with_layout(vec2(ui.available_width(), kit::tokens::CONTROL_H), Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
                 for p in &mode.profiles {
                     let mut used = mode.active.contains(&p.id);
                     // in the middle of the name's button beside it, not at the row's top
@@ -121,13 +124,15 @@ impl StreamCard {
                     }
                     ui.add_space(8.0);
                 }
-                add = ui.add(Button::new("new profile").small()).clicked();
+              });
             });
             if add {
                 self.editing = mode.add_profile();
             }
             if mode.active.is_empty() {
                 wrapped(ui, "No profile is ticked: stream mode blurs and hides nothing until one is.", 12.5, t.danger);
+            } else if mode.paused && mode.profiles.iter().any(|p| mode.active.contains(&p.id) && (p.blur_on || p.hide_on)) {
+                wrapped(ui, "Stream mode is switched off as a whole (the stream mode pill at the bottom of the window): nothing is blurred or hidden until it is switched back on there.", 12.5, t.muted);
             }
             // `StreamProfileEditor`
             let Some(at) = mode.profiles.iter().position(|p| p.id == self.editing) else { return };
@@ -149,18 +154,43 @@ impl StreamCard {
                     self.deleting |= delete.clicked();
                 });
             });
+            // `.stream-switches`: this profile's own blur and hide switch
+            let (mut blur_on, mut hide_on) = (saved.blur_on, saved.hide_on);
+            for (on, label, does, what) in [(&mut blur_on, "blur", blurs, "blur"), (&mut hide_on, "hide", hides, "hide")] {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let ticked = kit::checkbox(ui, on, label);
+                    kit::tooltip(ui, &ticked, &format!("{what} with this profile. Unticked, its {what} list is kept and does nothing; the other profiles are left as they are"));
+                    kit::say(ui, does, 12.5, REGULAR, t.muted);
+                });
+            }
             let half = ((ui.available_width() - 12.0) / 2.0).max(120.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                for (title, text, hint) in [("blur these", &mut self.blur, "*"), ("hide these", &mut self.hide, "rating:explicit")] {
+                for (title, on, text, hint) in [("blur these", blur_on, &mut self.blur, "*"), ("hide these", hide_on, &mut self.hide, if self.scope == Scope::Nexus { "collection:private" } else { "rating:explicit" })] {
                     ui.allocate_ui_with_layout(vec2(half, 0.0), Layout::top_down(Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
-                        kit::say(ui, title, 12.5, BOLD, t.text);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            kit::say(ui, title, 12.5, BOLD, t.text);
+                            if !on {
+                                kit::say(ui, "off for this profile", 12.0, REGULAR, t.muted);
+                            }
+                        });
                         let r = kit::text_area(ui, text, hint, Some(half), 5);
                         suggest.under(ui.ctx(), &r, text, crate::suggest::Sep::Lines, true);
                     });
                 }
             });
+            // they change at once, as the profile's tick does: what is typed and not saved stays
+            if (blur_on, hide_on) != (saved.blur_on, saved.hide_on) {
+                // switching one on switches stream mode on, if the pill had it all off
+                if (blur_on && !saved.blur_on) || (hide_on && !saved.hide_on) {
+                    mode.paused = false;
+                }
+                (mode.profiles[at].blur_on, mode.profiles[at].hide_on) = (blur_on, hide_on);
+                self.loaded = Some(mode.profiles[at].clone());
+            }
             let name = self.name.trim().chars().take(40).collect::<String>();
             let (blur, hide) = (lines(&self.blur), lines(&self.hide));
             let dirty = name != saved.name || blur != clean(&saved.blur) || hide != clean(&saved.hide);
@@ -168,7 +198,7 @@ impl StreamCard {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if ui.add(Button::new("save profile").primary().enabled(dirty && !name.is_empty())).clicked() {
-                        mode.profiles[at] = Profile { id: saved.id.clone(), name, blur, hide };
+                        mode.profiles[at] = Profile { id: saved.id.clone(), name, blur, hide, blur_on, hide_on };
                     }
                     if ui.add(Button::new("revert").enabled(dirty)).clicked() {
                         self.loaded = None;
@@ -192,7 +222,7 @@ impl StreamCard {
             }
         }
         if mode != before {
-            stream::set(mode);
+            self.scope.set(mode);
         }
     }
 }

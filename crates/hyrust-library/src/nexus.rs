@@ -82,7 +82,7 @@ fn is_hidden(game: &Game, hiding: &[Predicate]) -> bool {
     hiding.iter().any(|p| answers(p, &tags))
 }
 
-fn card(g: &Game) -> GameCard {
+pub(crate) fn card(g: &Game) -> GameCard {
     GameCard {
         id: g.id,
         title: g.title.clone(),
@@ -99,7 +99,9 @@ fn card(g: &Game) -> GameCard {
         released_ms: g.releases.first().map(|r| r.seen_ms),
         installed: g.install.is_some(),
         installed_on: g.install.as_ref().map(|i| i.pc.clone()).unwrap_or_default(),
-        archives: g.archives.len() as u32,
+        installed_in: g.install.as_ref().map(|i| i.folder.clone()).unwrap_or_default(),
+        // saves alone are no copy of the game
+        archives: g.archives.iter().filter(|a| a.kind != "saves").count() as u32,
         has_folder: !g.folder.trim().is_empty(),
     }
 }
@@ -150,8 +152,16 @@ fn list_of(v: &[String], longest: usize) -> Vec<String> {
     out
 }
 
+/// A place in a site's top list, not a tag: one or two digits, then a
+/// space ("1 sailing"). "2d game" and "2dcg" are tags. No game keeps one
+/// (the owner's rule, 2026-12-16).
+pub(crate) fn ranked(tag: &str) -> bool {
+    let digits = tag.bytes().take_while(u8::is_ascii_digit).count();
+    (1..=2).contains(&digits) && tag.as_bytes().get(digits) == Some(&b' ')
+}
+
 pub(crate) fn tags_from(raw: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = raw.iter().filter_map(|t| clean_tag(t)).collect();
+    let mut out: Vec<String> = raw.iter().filter_map(|t| clean_tag(t)).filter(|t| !ranked(t)).collect();
     out.sort();
     out.dedup();
     out
@@ -164,6 +174,12 @@ fn check_choice(what: &str, v: &str, of: &[&str]) -> Result<String> {
     } else {
         Err(LibraryError::Invalid(format!("{what} is one of {}", of.join(", "))))
     }
+}
+
+/// The same page: the same address, or the same game on the same site.
+pub(crate) fn same_page(a: &GameSource, b: &GameSource) -> bool {
+    let key = |u: &str| u.trim().trim_end_matches('/').to_lowercase();
+    key(&a.url) == key(&b.url) || (!a.id.is_empty() && a.site == b.site && a.id == b.id)
 }
 
 pub(crate) fn source_of(url: &str) -> GameSource {
@@ -245,6 +261,38 @@ impl Library {
             .find(|g| g.id == id && !is_hidden(g, &hiding))
             .cloned()
             .ok_or(LibraryError::NoSuchGame(id))
+    }
+
+    /// The games a caller may see, counted for the statistics page, and
+    /// when each was added.
+    pub fn game_stats(&self, hidden: &[String]) -> Result<(hyrust_api_types::GameStats, Vec<u64>)> {
+        let hiding = hiding(hidden);
+        let mut s = hyrust_api_types::GameStats::default();
+        let mut engines: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+        let mut added = Vec::new();
+        for g in self.games_all()?.iter().filter(|g| !is_hidden(g, &hiding)) {
+            // saves alone are no copy of the game
+            let archives: Vec<&hyrust_api_types::GameArchive> = g.archives.iter().filter(|a| a.kind != "saves").collect();
+            let folder = !g.folder.trim().is_empty();
+            s.games += 1;
+            s.installed += u64::from(g.install.is_some());
+            s.kept += u64::from(folder || !archives.is_empty());
+            s.archives += archives.len() as u64;
+            s.archive_bytes += archives.iter().map(|a| a.size_bytes).sum::<u64>();
+            s.folders += u64::from(folder);
+            s.folder_bytes += if folder { g.size_bytes } else { 0 };
+            s.played += u64::from(g.play_seconds > 0);
+            s.play_seconds += g.play_seconds;
+            s.favourites += u64::from(g.favourite);
+            s.rated += u64::from(g.rating > 0.0);
+            s.updates += u64::from(has_update(g));
+            let engine = g.engine.trim();
+            *engines.entry(if engine.is_empty() { "not known".to_string() } else { engine.to_string() }).or_default() += 1;
+            added.push(g.added_ms);
+        }
+        s.engines = crate::activity::most_first(engines);
+        (s.oldest_ms, s.newest_ms) = (added.iter().min().copied(), added.iter().max().copied());
+        Ok((s, added))
     }
 
     /// The games a hidden list hides.
@@ -370,13 +418,81 @@ impl Library {
         let mut game = Game { id: self.allocate_game_id()?, title, added_ms: now, updated_ms: now, ..Default::default() };
         apply(&mut game, body, false)?;
         self.put_game(&game, client)?;
+        // added by hand: it is no longer a deleted game
+        self.forget_deleted(&game.sources)?;
         Ok(game)
+    }
+
+    /// The games deleted from Nexus, as remembered (`delete_game`).
+    pub fn deleted_games(&self) -> Result<Vec<hyrust_api_types::DeletedGame>> {
+        let mut out = Vec::new();
+        for (id, json) in self.store.read()?.deleted_games()? {
+            if let Ok(mut d) = serde_json::from_slice::<hyrust_api_types::DeletedGame>(&json) {
+                d.id = id;
+                out.push(d);
+            }
+        }
+        out.sort_by_key(|d| std::cmp::Reverse((d.deleted_ms, d.id)));
+        Ok(out)
+    }
+
+    /// Forget that a game was deleted (by the id it had), so it can be
+    /// added again as any other.
+    pub fn forget_deleted_game(&self, id: u64) -> Result<bool> {
+        let mut w = self.store.write()?;
+        let gone = w.forget_deleted_game(id)?;
+        w.commit()?;
+        Ok(gone)
+    }
+
+    /// Mark a deleted game as bad (adding it again is refused), or not.
+    /// `false`: no such deleted game.
+    pub fn mark_deleted_game(&self, id: u64, bad: bool) -> Result<bool> {
+        let Some(mut d) = self.deleted_games()?.into_iter().find(|d| d.id == id) else {
+            return Ok(false);
+        };
+        d.bad = bad;
+        let json = serde_json::to_vec(&d).map_err(|e| LibraryError::Invalid(e.to_string()))?;
+        let mut w = self.store.write()?;
+        w.put_deleted_game(id, &json)?;
+        w.commit()?;
+        Ok(true)
+    }
+
+    /// Which of these pages are a game you deleted as bad, spelled as
+    /// given (as `games_having` says which are a game here).
+    pub fn deleted_among(&self, urls: &[String]) -> Result<Vec<String>> {
+        let deleted: Vec<_> = self.deleted_games()?.into_iter().filter(|d| d.bad).collect();
+        Ok(urls.iter().filter(|u| { let s = source_of(u); deleted.iter().any(|d| d.sources.iter().any(|mine| same_page(mine, &s))) }).cloned().collect())
+    }
+
+    /// The game deleted as bad that had one of these pages, if there is one.
+    pub fn deleted_having(&self, sources: &[GameSource]) -> Result<Option<hyrust_api_types::DeletedGame>> {
+        if sources.is_empty() {
+            return Ok(None);
+        }
+        Ok(self.deleted_games()?.into_iter().filter(|d| d.bad).find(|d| d.sources.iter().any(|mine| sources.iter().any(|s| same_page(mine, s)))))
+    }
+
+    /// Forget that the games with these pages were deleted.
+    fn forget_deleted(&self, sources: &[GameSource]) -> Result<()> {
+        let gone: Vec<u64> = self.deleted_games()?.iter().filter(|d| d.sources.iter().any(|mine| sources.iter().any(|s| same_page(mine, s)))).map(|d| d.id).collect();
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let mut w = self.store.write()?;
+        for id in gone {
+            w.forget_deleted_game(id)?;
+        }
+        w.commit()?;
+        Ok(())
     }
 
     /// A game added from its page's address, titled from the address until
     /// the page is read. A page a game here has already gives that game
-    /// back instead (`true`).
-    pub fn add_game_from_url(&self, url: &str, client: Option<&str>) -> Result<(Game, bool)> {
+    /// back instead (`true`). The page of a game you deleted as bad is
+    /// refused (the error starts with `DELETED_GAME`) unless `again`.
+    pub fn add_game_from_url(&self, url: &str, again: bool, client: Option<&str>) -> Result<(Game, bool)> {
         let url = url.trim();
         let parsed = url::Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
         let Some(parsed) = parsed else {
@@ -389,6 +505,9 @@ impl Library {
             if let Some(g) = found {
                 return Ok((g, true));
             }
+        }
+        if !again && let Some(d) = self.deleted_having(&[source_of(url)])? {
+            return Err(LibraryError::Invalid(format!("{}: \u{201c}{}\u{201d}, so it was not added. Add it anyway to bring its page back; its files are not brought back.", hyrust_api_types::DELETED_GAME, d.title)));
         }
         let body = GameBody {
             title: Some(title_from_address(&parsed)),
@@ -440,6 +559,10 @@ impl Library {
         let (mut game, new) = match found {
             Some(g) => (g, false),
             None => {
+                // one you deleted as bad is not kept again unasked
+                if let Some(d) = self.deleted_having(&sources)? {
+                    return Err(LibraryError::Invalid(format!("{}: \u{201c}{}\u{201d}, so it was not kept. To have it back, add it by its page's address (Add game).", hyrust_api_types::DELETED_GAME, d.title)));
+                }
                 let now = now_ms();
                 (Game { id: self.allocate_game_id()?, title: title.clone(), added_ms: now, updated_ms: now, progress: "not-started".into(), ..Default::default() }, true)
             }
@@ -505,15 +628,35 @@ impl Library {
         Ok(game)
     }
 
-    pub fn delete_game(&self, id: u64, hidden: &[String], client: Option<&str>) -> Result<bool> {
+    /// Delete a game: its files in the game library, its archives and saves
+    /// on the server, its pictures and its page all go. What it was (title,
+    /// developers, source pages) is remembered; marked `bad`, it is not
+    /// added again unasked (`deleted_having`). Its files go first: when
+    /// they cannot be deleted the game stays. A game marked Disliked (the
+    /// "bad" mark) is deleted as bad whatever is asked.
+    pub fn delete_game(&self, id: u64, bad: bool, hidden: &[String], client: Option<&str>) -> Result<bool> {
         let _one = self.games_write.lock().unwrap_or_else(|e| e.into_inner());
         let game = self.game(id, hidden)?;
+        let bad = bad || game.disliked;
+        self.delete_game_files(&game)?;
+        let record = hyrust_api_types::DeletedGame {
+            id,
+            title: game.title.clone(),
+            developers: game.developers.clone(),
+            sources: game.sources.iter().map(|s| GameSource { checked_ms: None, ..s.clone() }).collect(),
+            imported_from: game.imported_from.clone(),
+            deleted_ms: now_ms(),
+            bad,
+        };
+        let json = serde_json::to_vec(&record).map_err(|e| LibraryError::Invalid(e.to_string()))?;
         let existed = {
             let mut w = self.store.write()?;
             let existed = w.delete_game(id)?;
+            w.put_deleted_game(id, &json)?;
             w.commit()?;
             existed
         };
+        self.drop_game_tasks(id);
         for name in [&game.cover, &game.banner].into_iter().chain(game.screenshots.iter()) {
             if let Ok(path) = self.game_image(name) {
                 let _ = std::fs::remove_file(path);
@@ -915,7 +1058,7 @@ mod tests {
         let list = lib.search_games(&GameSearch { updates: true, ..Default::default() }, &[]).unwrap();
         assert_eq!(list.total, 0);
         assert!(lib.edit_game(g.id, &GameBody { progress: Some("halfway".into()), ..Default::default() }, &[], None).is_err());
-        assert!(lib.delete_game(g.id, &[], None).unwrap());
+        assert!(lib.delete_game(g.id, false, &[], None).unwrap());
         assert!(lib.game(g.id, &[]).is_err());
     }
 
@@ -976,7 +1119,7 @@ mod tests {
         assert!(lib.game_image(&old).is_err());
         // deleting the game takes every picture
         let kept = [g.banner.clone(), g.screenshots[0].clone()];
-        lib.delete_game(g.id, &[], None).unwrap();
+        lib.delete_game(g.id, false, &[], None).unwrap();
         assert!(kept.iter().all(|n| lib.game_image(n).is_err()));
     }
 
@@ -999,21 +1142,21 @@ mod tests {
     #[test]
     fn a_game_is_added_from_its_page_once() {
         let (_d, lib) = lib();
-        let (g, existed) = lib.add_game_from_url("https://f95zone.to/threads/lanterns-of-the-deep-wood-v0-9-mossbark.12345/", None).unwrap();
+        let (g, existed) = lib.add_game_from_url("https://f95zone.to/threads/lanterns-of-the-deep-wood-v0-9-mossbark.12345/", false, None).unwrap();
         assert!(!existed);
         assert_eq!(g.title, "Lanterns Of The Deep Wood V0 9 Mossbark");
         assert_eq!((g.sources[0].site.as_str(), g.sources[0].id.as_str()), ("f95", "12345"));
         // the same thread, spelled another way: the game already here
-        let (again, existed) = lib.add_game_from_url("https://f95zone.to/threads/12345/", None).unwrap();
+        let (again, existed) = lib.add_game_from_url("https://f95zone.to/threads/12345/", false, None).unwrap();
         assert!(existed);
         assert_eq!(again.id, g.id);
         assert_eq!(lib.games_all().unwrap().len(), 1);
-        let (d, _) = lib.add_game_from_url("https://www.dlsite.com/maniax/work/=/product_id/RJ123456.html", None).unwrap();
+        let (d, _) = lib.add_game_from_url("https://www.dlsite.com/maniax/work/=/product_id/RJ123456.html", false, None).unwrap();
         assert_eq!(d.title, "RJ123456");
-        let (w, _) = lib.add_game_from_url("https://example.org/", None).unwrap();
+        let (w, _) = lib.add_game_from_url("https://example.org/", false, None).unwrap();
         assert_eq!(w.title, "A game from example.org");
-        assert!(lib.add_game_from_url("not an address", None).is_err());
-        assert!(lib.add_game_from_url("ftp://example.org/x", None).is_err());
+        assert!(lib.add_game_from_url("not an address", false, None).is_err());
+        assert!(lib.add_game_from_url("ftp://example.org/x", false, None).is_err());
     }
 
     #[test]

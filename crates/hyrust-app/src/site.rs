@@ -87,11 +87,28 @@ pub struct GridLayout {
     pub ambient_strength: u8,
     /// A soft glow of the second colour on screen in the page's corner.
     pub ambient_glow: bool,
+    /// What the listings show: 0 everything, 1 art (the files), 2 stories,
+    /// 3 games.
+    pub kind: usize,
+    /// How stories read here, over the look Vellum gives them.
+    pub reader: hyrust_api_types::ReaderLook,
+}
+
+/// The listing's kinds, as the filter names them and the booru reads them.
+const KINDS: [(&str, &str); 4] = [("all", "all"), ("art", "art"), ("stories", "stories"), ("games", "games")];
+
+/// A game or story to open in its own app, asked for from the booru: the
+/// shell takes it, shows Nexus or Vellum, and opens it there.
+static OPEN_ITEM: std::sync::Mutex<Option<(bool, u64)>> = std::sync::Mutex::new(None);
+
+/// What the booru asked to open: (a story, its id), or (a game, its id).
+pub fn take_open_item() -> Option<(bool, u64)> {
+    OPEN_ITEM.lock().ok().and_then(|mut o| o.take())
 }
 
 impl Default for GridLayout {
     fn default() -> Self {
-        Self { list: false, crop: true, size: 1, hover: 1, ribbons: true, ambient: false, ambient_strength: 45, ambient_glow: true }
+        Self { list: false, crop: true, size: 1, hover: 1, ribbons: true, ambient: false, ambient_strength: 45, ambient_glow: true, kind: 0, reader: Default::default() }
     }
 }
 
@@ -148,7 +165,6 @@ enum Msg {
     Event(BooruEvent),
     Lost,
     /// The open post's picture, read whole for Ctrl+C.
-    Copied(Option<egui::ColorImage>),
     /// A picture chosen for the profile picture, for the cropper.
     ForCrop(Result<(image::RgbaImage, egui::ColorImage), String>),
 }
@@ -378,6 +394,8 @@ enum Do {
     Favourite(u32, bool),
     Vote(u32, i8),
     PostMenu(Post, Pos2),
+    /// A post's picture onto the clipboard, or the whole of one that moves.
+    Copy(Post, crate::clip::Take),
     TagMenu(String, Pos2),
     Dialog(Dialog),
     Profile(ProfilePatch, &'static str),
@@ -395,6 +413,8 @@ enum Do {
     SignIn,
     /// Someone signed in asks to sign out (the shell asks first).
     SignOut,
+    /// A story (true) or game opened in Vellum or Nexus.
+    OpenItem(bool, u64),
 }
 
 #[derive(Default)]
@@ -433,6 +453,8 @@ pub struct Site {
     stream_card: crate::screen::StreamCard,
     /// Someone's game library, as shared with this account.
     games: crate::shared_games::SharedGames,
+    /// The game or story that is open.
+    item: crate::booru_item::ItemView,
     /// Friends on this booru.
     friends: crate::shared_games::FriendsCard,
     /// Each thumbnail's colour signature worked out here, by hash (for a
@@ -501,6 +523,8 @@ pub struct Site {
     tip_tags: HashMap<u32, Option<Vec<String>>>,
     dialog: Option<Dialog>,
     post_menu: Option<Post>,
+    /// The post under the pointer in a listing, for Ctrl+C.
+    over: Option<Post>,
     tag_menu: Option<String>,
     notice: Option<(String, bool, Instant)>,
     sync: Sync,
@@ -606,6 +630,7 @@ impl Site {
             suggest: Suggest::booru(booru.clone()),
             lines: Suggest::booru(booru.clone()),
             games: crate::shared_games::SharedGames::new(booru.clone()),
+            item: crate::booru_item::ItemView::new(booru.clone()),
             friends: crate::shared_games::FriendsCard::new(booru.clone()),
             booru,
             tx,
@@ -619,7 +644,7 @@ impl Site {
             listing: Listing::default(),
             thumbs: HashMap::new(),
             veils: HashMap::new(),
-            stream_card: crate::screen::StreamCard::new(),
+            stream_card: crate::screen::StreamCard::new(crate::stream::Scope::Booru),
             ambs: HashMap::new(),
             ambient: crate::ambient::Ambient::default(),
             server_colours: false,
@@ -627,7 +652,7 @@ impl Site {
             colour_progress: (None, Instant::now() - Duration::from_secs(60)),
             colour_asking: false,
             stream_suggest,
-            stream_seen: crate::stream::epochs(),
+            stream_seen: crate::stream::Scope::Booru.epochs(),
             pending: HashSet::new(),
             account: None,
             collections: Vec::new(),
@@ -660,6 +685,7 @@ impl Site {
             tip_tags: HashMap::new(),
             dialog: None,
             post_menu: None,
+            over: None,
             tag_menu: None,
             notice: None,
             sync: Sync::Connecting,
@@ -710,7 +736,7 @@ impl Site {
         if self.lists()
             && let Some(post) = self.viewing.and_then(|at| self.listing.posts.get(at))
         {
-            return (format!("post #{}", post.id), None);
+            return (post_name(post.id), None);
         }
         match self.page {
             Page::Home => ("home".to_string(), count),
@@ -720,7 +746,7 @@ impl Site {
             Page::Collection(id) => (self.collections.iter().find(|c| c.id == id).map_or("collection".to_string(), |c| c.name.clone()), count),
             Page::Slideshow => ("slideshow".to_string(), None),
             Page::Settings => ("settings".to_string(), None),
-            Page::Post(id) => (format!("post #{id}"), None),
+            Page::Post(id) => (post_name(id), None),
             Page::User(_) => (self.person.as_ref().and_then(|p| p.0.as_ref().ok()).map_or("person".to_string(), |u| u.name.clone()), None),
             Page::Games | Page::Game(_) => self.games.title(),
         }
@@ -787,6 +813,11 @@ impl Site {
     /// The libraries games can be added to.
     pub fn set_game_targets(&mut self, targets: Vec<crate::shared_games::Target>) {
         self.games.set_targets(targets);
+    }
+
+    /// The management API of this booru's server: what plays its games.
+    pub fn set_manager(&mut self, address: &str, credential: &str, open: Option<&hyrust_client::Client>) {
+        self.item.set_manager(address, credential, open);
     }
 
     pub fn signed(&self) -> bool {
@@ -936,12 +967,13 @@ impl Site {
         }
         (self.listing.loading, self.listing.error) = (true, None);
         let (serial, query, place, surprise) = (self.serial, self.query.trim().to_string(), self.place(), self.listing.surprise);
+        let kind = KINDS[self.layout.kind.min(KINDS.len() - 1)].1;
         let pages = if whole { self.listing.pages.clamp(1, 12) } else { 1 };
         self.run(ctx, move |b| {
             let mut all: Option<Posts> = None;
             let mut result = Ok(());
             for p in page..page + pages {
-                match b.listing(&query, p, place, surprise) {
+                match b.listing(&query, p, place, surprise, kind) {
                     Ok(got) => match &mut all {
                         Some(all) => all.posts.extend(got.posts),
                         None => all = Some(got),
@@ -954,7 +986,7 @@ impl Site {
             }
             // hiding not settled yet: wait for it (a while), so nothing hidden shows early
             let since = std::time::Instant::now();
-            while !crate::stream::hide_ready() && since.elapsed() < std::time::Duration::from_secs(15) {
+            while !crate::stream::Scope::Booru.hide_ready() && since.elapsed() < std::time::Duration::from_secs(15) {
                 std::thread::sleep(std::time::Duration::from_millis(60));
             }
             Msg::Listing { serial, page: if whole { pages - 1 } else { page }, whole, result: result.and_then(|()| all.ok_or_else(|| "nothing came".to_string())) }
@@ -973,7 +1005,7 @@ impl Site {
             let sha = sha.to_string();
             self.run(ctx, move |b| {
                 let image = b.thumbnail(&sha).ok().and_then(|bytes| crate::search::decode(&bytes));
-                let veil = image.as_ref().map(crate::stream::veil);
+                let veil = image.as_ref().map(|i| crate::stream::Scope::Booru.veil(i));
                 let amb = None;
                 Msg::Thumb { sha, image, veil, amb }
             });
@@ -1041,7 +1073,7 @@ impl Site {
                     self.listing.loading = false;
                     match result {
                         Ok(mut got) => {
-                            got.posts.retain(|p| !crate::stream::hidden(p.id));
+                            got.posts.retain(|p| !crate::stream::Scope::Booru.hidden(p.id));
                             self.server_colours = got.colours;
                             if page == 0 || whole {
                                 // the post open in the viewer stays open: new
@@ -1117,11 +1149,6 @@ impl Site {
                     }
                     self.access = a;
                 }
-                Msg::Copied(Some(image)) => {
-                    ctx.copy_image(image);
-                    self.say("picture copied", false);
-                }
-                Msg::Copied(None) => self.say("could not copy the picture", true),
                 Msg::Detail(id, detail) => {
                     self.details.asked.remove(&id);
                     if let Some(d) = &detail {
@@ -1253,6 +1280,12 @@ impl Site {
 
     fn apply(&mut self, what: Do, ctx: &Context) {
         match what {
+            Do::OpenItem(story, id) => {
+                if let Ok(mut o) = OPEN_ITEM.lock() {
+                    *o = Some((story, id));
+                }
+                ctx.request_repaint();
+            }
             Do::Search => {
                 self.listing.surprise = None;
                 if !self.lists() || self.page == Page::Home && !self.query.trim().is_empty() {
@@ -1318,6 +1351,7 @@ impl Site {
                 Ok((up, down)) => Msg::Voted(post, up, down),
                 Err(e) => Msg::Done(Err(e.to_string())),
             }),
+            Do::Copy(post, take) => self.copy_post(&post, take, ctx),
             Do::PostMenu(post, at) => {
                 self.post_menu = Some(post);
                 kit::open_menu(ctx, Id::unique("site-post-menu"), at);
@@ -1407,6 +1441,27 @@ impl Site {
         }
     }
 
+    /// The post is the one playing.
+    fn plays(&self, post: &Post) -> bool {
+        #[cfg(feature = "video")]
+        return self.player.as_ref().is_some_and(|p| p.0 == post.sha256);
+        #[cfg(not(feature = "video"))]
+        {
+            let _ = post;
+            false
+        }
+    }
+
+    /// A post's picture onto the clipboard, or of one playing the frame on
+    /// show, or the whole of it.
+    fn copy_post(&self, post: &Post, take: crate::clip::Take, ctx: &Context) {
+        #[cfg(feature = "video")]
+        let frame = self.player.as_ref().filter(|p| p.0 == post.sha256).and_then(|p| p.1.frame());
+        #[cfg(not(feature = "video"))]
+        let frame: Option<egui::ColorImage> = None;
+        crate::clip::post(ctx, &self.booru, post, take, frame);
+    }
+
     /// The booru is out of sight: nothing of it plays.
     pub fn hidden(&mut self) {
         #[cfg(feature = "video")]
@@ -1420,7 +1475,7 @@ impl Site {
     /// preview picture showing until the first frame comes; a still is
     /// the picture fetched for it, its thumbnail until then.
     fn picture(&mut self, post: &Post, ctx: &Context) -> Option<egui::TextureHandle> {
-        if crate::stream::blurred(post.id) {
+        if crate::stream::Scope::Booru.blurred(post.id) {
             let wanted = [post.sha256.as_str()];
             self.want_thumbs(&wanted, ctx);
             return self.veils.get(&post.sha256).cloned();
@@ -1449,7 +1504,7 @@ impl Site {
     /// blurred. `None`: not fetched yet; `Some(None)`: there is none.
     fn thumb(&self, post: &Post) -> Option<Option<egui::TextureHandle>> {
         let got = self.thumbs.get(&post.sha256)?;
-        if crate::stream::blurred(post.id) {
+        if crate::stream::Scope::Booru.blurred(post.id) {
             return Some(self.veils.get(&post.sha256).cloned());
         }
         Some(got.clone())
@@ -1670,8 +1725,8 @@ impl Site {
             return;
         }
         // stream mode: what the lists catch on this booru, kept up to date
-        crate::stream::tick_with(&format!("booru {}", self.booru.server()), &ctx, crate::stream::booru_finder(self.booru.clone()));
-        let seen = crate::stream::epochs();
+        crate::stream::Scope::Booru.tick_with(&format!("booru {}", self.booru.server()), &ctx, crate::stream::booru_finder(self.booru.clone()));
+        let seen = crate::stream::Scope::Booru.epochs();
         if seen != self.stream_seen {
             let (hide_changed, veil_changed) = (seen.0 != self.stream_seen.0, seen.1 != self.stream_seen.1);
             self.stream_seen = seen;
@@ -1680,35 +1735,29 @@ impl Site {
                 (self.thumbs, self.veils) = (HashMap::new(), HashMap::new());
             }
             if hide_changed && self.lists() {
-                if self.open_post().is_some_and(|p| crate::stream::hidden(p.id)) {
+                if self.open_post().is_some_and(|p| crate::stream::Scope::Booru.hidden(p.id)) {
                     (self.viewing, self.full) = (None, false);
                 }
                 self.fetch(0, true, &ctx);
             }
         }
-        // Ctrl+C: the open post's picture onto the clipboard (as the web's
-        // `copyCurrentImage`), not while a field has the keyboard
-        if !ctx.text_edit_focused()
-            && !self.show.running()
-            && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
-            && let Some(post) = self.open_post()
+        // Ctrl+C: the open post's picture onto the clipboard, or in a
+        // listing the one under the pointer (as the web's `copyKey`), not
+        // while a field has the keyboard
+        let over = self.over.take();
+        if !self.show.running()
+            && self.dialog.is_none()
+            && let Some(take) = crate::clip::asked(&ctx)
         {
-            // a playing post: the frame on show
-            #[cfg(feature = "video")]
-            let frame = self.player.as_ref().filter(|p| p.0 == post.sha256).and_then(|p| p.1.frame());
-            #[cfg(not(feature = "video"))]
-            let frame: Option<egui::ColorImage> = None;
-            if let Some(frame) = frame {
-                ctx.copy_image(frame);
-                self.say("picture copied", false);
-            } else {
-                let (sha, still) = (post.sha256.clone(), !post.is_moving());
-                self.say("copying the picture\u{2026}", false);
-                self.run(&ctx, move |b| {
-                    // a still whole; a moving post not playing, its thumbnail
-                    let bytes = if still { b.file(&sha) } else { b.thumbnail(&sha) };
-                    Msg::Copied(bytes.ok().and_then(|bytes| crate::viewer::decode_full(&bytes, 16384).ok()).and_then(|f| f.into_iter().next()).map(|f| f.0))
-                });
+            match self.open_post() {
+                // a screenshot is over the window: that one is copied (booru_item.rs)
+                Some(post) if post.item.is_some() && self.item.over_all() => {}
+                Some(post) => self.copy_post(&post, take, &ctx),
+                None => match over {
+                    Some(post) => self.copy_post(&post, take, &ctx),
+                    None if self.lists() => crate::clip::refuse(&ctx, "point at an image to copy it"),
+                    None => {}
+                },
             }
         }
         // space: pause or play the video open (not while typing)
@@ -1824,12 +1873,14 @@ impl Site {
             kit::section(ui, "search", |_| {}, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 10 }).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
-                    let r = Field::new(&mut self.query).hint("tags, -tags, creator:name").show(ui);
+                    let r = Field::new(&mut self.query).hint("tags, -tags, a name or author").show(ui);
                     // Enter on a lit suggestion takes it; otherwise it searches
                     let took = self.suggest.under(ui.ctx(), &r, &mut self.query, Sep::Space, true);
                     if !took && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         acts.push(Do::Search);
                     }
+                    // in a narrow window the second set is under the first
+                    let roomy = ui.available_width() >= 370.0;
                     ui.horizontal(|ui| {
                         if ui.add(Button::new("search").small().primary()).clicked() {
                             acts.push(Do::Search);
@@ -1840,28 +1891,21 @@ impl Site {
                         if surprise.clicked() {
                             acts.push(Do::Surprise(!surprised));
                         }
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            let more = ui.add(Button::new("layout").small().on(self.layout_open));
-                            if !self.layout_open {
-                                kit::tooltip(ui, &more, "layout settings: crop, card size, hover text, ribbons");
-                            }
-                            if more.clicked() {
-                                self.layout_open = !self.layout_open;
-                            }
-                            self.layout_at = more.rect;
-                            let mut size = self.layout.size;
-                            if kit::segmented(ui, "site-size", &mut size, &["S", "M", "L"]) {
-                                self.layout.size = size;
-                                set_layout(self.layout.clone());
-                            }
-                            let list = ui.add(Button::new(if self.layout.list { "grid" } else { "list" }).small());
-                            kit::tooltip(ui, &list, "show the posts as a grid or as a list");
-                            if list.clicked() {
-                                self.layout.list = !self.layout.list;
-                                set_layout(self.layout.clone());
-                            }
-                        });
+                        if roomy {
+                            self.listing_buttons(ui);
+                        }
                     });
+                    if !roomy {
+                        ui.horizontal(|ui| self.listing_buttons(ui));
+                    }
+                    // what the listing shows: art, stories, games, or all of them
+                    let mut kind = self.layout.kind.min(KINDS.len() - 1);
+                    let names: Vec<&str> = KINDS.iter().map(|k| k.0).collect();
+                    if kit::segmented(ui, "site-kind", &mut kind, &names) {
+                        self.layout.kind = kind;
+                        set_layout(self.layout.clone());
+                        acts.push(Do::Search);
+                    }
                 });
             });
             ui.add_space(16.0);
@@ -1879,7 +1923,7 @@ impl Site {
                 _ => None,
             });
             let fresh = match own {
-                Some(Some(tags)) => Some((open.map_or_else(String::new, |id| format!("tags of post #{id}")), tags)),
+                Some(Some(tags)) => Some((open.map_or_else(String::new, |id| format!("tags of {}", post_name(id))), tags)),
                 Some(None) => None,
                 // the listing's, unless they are being fetched anew and none are here
                 None if self.listing.loading && self.listing.tags.is_empty() => None,
@@ -1978,6 +2022,7 @@ impl Site {
             // in sight, for the ambient colour (blurred ones count too)
             let mut on_screen: Vec<(hyrust_core::colour::ColourSig, f32)> = Vec::new();
             let ambient = self.ambient_on();
+            let mut over = None;
             let mut colour_wanted: Vec<String> = Vec::new();
             area.show_rows(ui, tall, rows, |ui, range| {
                 near_end = range.end + 2 >= rows;
@@ -1998,7 +2043,7 @@ impl Site {
                             };
                             let length = length_of(post);
                             let favourite = self.is_favourite(post.id);
-                            let blurred = crate::stream::blurred(post.id);
+                            let blurred = crate::stream::Scope::Booru.blurred(post.id);
                             let r = if self.layout.list {
                                 // `listTags`: the row's tags, asked for as it shows
                                 let tags = if blurred {
@@ -2013,6 +2058,14 @@ impl Site {
                                 kit::thumb_cell(ui, vec2(cell, cell), kit::Cell { picture, crop: self.layout.crop, duration, ..Default::default() })
                             };
                             let painter = ui.painter().with_clip_rect(r.rect);
+                            if post.item.is_some() {
+                                let spot = if self.layout.list { Rect::from_min_size(r.rect.min + vec2(6.0, 6.0), vec2(r.rect.height() - 12.0, r.rect.height() - 12.0)) } else { r.rect };
+                                if picture.is_none() {
+                                    item_card(&painter, ui.ctx(), spot, post, t, blurred, if self.layout.list { 8.0 } else { 10.0 });
+                                } else if !self.layout.list {
+                                    item_mark(&painter, ui.ctx(), post, spot.min + vec2(8.0, 8.0));
+                                }
+                            }
                             // `.badge.fmt`: what a moving post is, bottom left
                             let mut floor = r.rect.bottom() - 8.0;
                             if !self.layout.list && self.layout.ribbons && let Some(pill) = format_badge(&painter, ui.ctx(), post, pos2(r.rect.left() + 8.0, floor), t) {
@@ -2021,9 +2074,15 @@ impl Site {
                             // new since the follows were last looked at, or in the last day
                             if post.posted_ms() > fresh_since {
                                 let g = text::line(ui.ctx(), "new", 10.5, BOLD, Color32::WHITE, 1.2);
-                                let mark = Rect::from_min_size(pos2(r.rect.left() + 8.0, floor - g.size().y - 4.0), g.size() + vec2(12.0, 4.0));
+                                let size = g.size() + vec2(12.0, 4.0);
+                                // a game's or story's card has its numbers along the foot: top right
+                                let at = if post.item.is_some() && !self.layout.list { pos2(r.rect.right() - 8.0 - size.x, r.rect.top() + 8.0) } else { pos2(r.rect.left() + 8.0, floor - g.size().y - 4.0) };
+                                let mark = Rect::from_min_size(at, size);
                                 painter.rect_filled(mark, mark.height() / 2.0, t.accent);
                                 painter.galley(mark.min + vec2(6.0, 2.0), g, Color32::WHITE);
+                            }
+                            if r.hovered() {
+                                over = Some(post.clone());
                             }
                             // `.fav`: the heart, shown on a favourite and on the cell under the pointer
                             if self.someone && (favourite || r.hovered()) {
@@ -2078,6 +2137,7 @@ impl Site {
                 }
                 ui.add_space(10.0);
             });
+            self.over = over;
             self.ambient.saw(on_screen);
             self.want_colours(colour_wanted, ui.ctx());
             if near_end && !self.listing.loading && self.listing.error.is_none() && (self.listing.posts.len() as u64) < self.listing.total {
@@ -2149,14 +2209,21 @@ impl Site {
         // in zoom nothing but the picture shows, as the web's
         let bare = self.bare || zoomed.is_some();
         // Escape leaves the zoom first, then the full view
+        // (and an open menu before either)
+        let escape = escape && !kit::menu_open(ctx, Id::unique("site-post-menu"));
         let (mut to_post, mut to_search, mut step) = (escape && zoomed.is_none(), false, 0);
         if escape && zoomed.is_some() {
             self.zoom = None;
         }
         let mut picked: Option<usize> = None;
         let mut wanted: Vec<String> = Vec::new();
+        // the full view is for pictures: a game or a story is not in its
+        // strip, and a step goes past it (the owner, 2026-12-17)
+        let pictures: Vec<usize> = if viewing.is_some() { self.listing.posts.iter().enumerate().filter(|(_, p)| p.item.is_none()).map(|(i, _)| i).collect() } else { Vec::new() };
+        // where the open post stands among them
+        let place = viewing.map(|at| pictures.partition_point(|i| *i < at));
         // where the strip stands, sliding to the open post over 0.28 s
-        let slide = viewing.map(|at| ctx.animate_value_with_time(Id::unique("site-full-strip"), at as f32, 0.28));
+        let slide = place.map(|at| ctx.animate_value_with_time(Id::unique("site-full-strip"), at as f32, 0.28));
         egui::Area::new(Id::unique("site-full")).order(egui::Order::Middle).fixed_pos(screen.min).constrain(false).show(ctx, |ui| {
             let stage = ui.allocate_rect(screen, Sense::click());
             // the controls wake when the mouse makes for them (or rests on
@@ -2191,7 +2258,17 @@ impl Site {
                     if size.x > 0.0 && size.y > 0.0 {
                         let base = size * (screen.width() / size.x).min(screen.height() / size.y);
                         let big = base * scale;
-                        let m = at.unwrap_or(screen.center());
+                        // the pointer leaving the window keeps the part
+                        // last looked at, not the middle (the owner,
+                        // 2026-12-15): its last place is kept for then
+                        let kept = Id::unique("site-full-zoom-at");
+                        let m = match at {
+                            Some(p) => {
+                                ctx.data_mut(|d| d.insert_temp(kept, p));
+                                p
+                            }
+                            None => ctx.data(|d| d.get_temp(kept)).unwrap_or(screen.center()),
+                        };
                         let rx = ((m.x - screen.left()) / screen.width()).clamp(0.0, 1.0);
                         let ry = ((m.y - screen.top()) / screen.height()).clamp(0.0, 1.0);
                         let tx = if big.x > screen.width() { -(rx - 0.5) * big.x } else { 0.0 };
@@ -2212,6 +2289,9 @@ impl Site {
                     Some(_) => None,
                     None => Some((post.sha256.clone(), 2.4)),
                 };
+            }
+            if let Some(place) = stage.secondary_clicked().then(|| stage.interact_pointer_pos()).flatten() {
+                acts.push(Do::PostMenu(post.clone(), place));
             }
             // one click on a video: pause or play it
             if stage.clicked() {
@@ -2235,7 +2315,7 @@ impl Site {
             }
             // `.strip`: the posts around this one along the bottom, on a fade
             // to the ground; the open one larger with the accent's edge
-            if let (Some(at), Some(slide), false) = (viewing, slide, bare) {
+            if let (Some(at), Some(slide), false) = (place, slide, bare) {
                 let strip = Rect::from_min_max(pos2(screen.left(), screen.bottom() - 104.0), screen.max);
                 let ground = Color32::from_rgb(4, 6, 11);
                 kit::paint::gradient_by(&painter, strip, 0.0, |p| {
@@ -2246,8 +2326,9 @@ impl Site {
                 let pitch = 76.0;
                 let reach = (screen.width() / pitch / 2.0).ceil() as usize + 2;
                 let first = at.saturating_sub(reach);
-                for (i, other) in self.listing.posts.iter().enumerate().skip(first).take(reach * 2 + 1) {
-                    let d = i as f32 - slide;
+                for (k, i) in pictures.iter().copied().enumerate().skip(first).take(reach * 2 + 1) {
+                    let other = &self.listing.posts[i];
+                    let d = k as f32 - slide;
                     let near = (1.0 - d.abs()).max(0.0);
                     let x = strip.center().x + d * pitch + d.clamp(-1.0, 1.0) * 29.0;
                     let side = 66.0 * (1.0 + 0.24 * near);
@@ -2291,8 +2372,8 @@ impl Site {
             if !bare {
                 ui.scope_builder(UiBuilder::new().max_rect(bar).layout(Layout::left_to_right(Align::Center)), |ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    to_post |= ui.add(Button::new("back to post")).clicked();
                     to_search |= ui.add(Button::new("back to search")).clicked();
+                    to_post |= ui.add(Button::new("back to post")).clicked();
                 });
             }
             // "hide UI" / "show UI" at the top right, in the accent's gradient:
@@ -2322,14 +2403,17 @@ impl Site {
                 step = 1;
             }
         }
-        if let Some(at) = viewing
+        if let (Some(at), Some(place)) = (viewing, place)
             && step != 0
         {
-            let next = (at as i64 + i64::from(step)).clamp(0, self.listing.posts.len() as i64 - 1) as usize;
-            if next != at {
+            // so many pictures on or back, the games and stories between passed over
+            let on_one = pictures.get(place) == Some(&at);
+            let to = place as i64 + i64::from(step) - i64::from(step > 0 && !on_one);
+            let next = usize::try_from(to.min(pictures.len() as i64 - 1).max(0)).ok().and_then(|k| pictures.get(k)).copied();
+            if let Some(next) = next.filter(|next| *next != at) {
                 acts.push(Do::View(next));
             }
-            if next + 6 >= self.listing.posts.len() && (self.listing.posts.len() as u64) < self.listing.total && !self.listing.loading {
+            if next.unwrap_or(at) + 6 >= self.listing.posts.len() && (self.listing.posts.len() as u64) < self.listing.total && !self.listing.loading {
                 acts.push(Do::More);
             }
         }
@@ -2358,9 +2442,12 @@ impl Site {
             return;
         };
         let post = self.listing.posts[at].clone();
-        self.want_big(&post, &ctx);
+        if post.item.is_none() {
+            self.want_big(&post, &ctx);
+        }
         ground(ui, content, t);
-        let typing = hold_keys(&ctx);
+        // a game's screenshot over the window has the keys
+        let typing = hold_keys(&ctx) || post.item.is_some() && self.item.over_all();
         let (left, right, escape) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Escape)));
         let wheel = self.wheel_steps(&ctx);
         let mut step: i32 = 0;
@@ -2371,8 +2458,13 @@ impl Site {
             if ui.add(Button::new("back to search").small()).clicked() {
                 self.viewing = None;
             }
-            kit::say(ui, &format!("{} of {}", commas(at as u64 + 1), commas(self.listing.total)), SMALL, REGULAR, t.muted);
-            kit::say(ui, &hover_words(&post), SMALL, REGULAR, t.muted);
+            // a narrow bar is for the buttons
+            if bar.width() >= 640.0 {
+                kit::say(ui, &format!("{} of {}", commas(at as u64 + 1), commas(self.listing.total)), SMALL, REGULAR, t.muted);
+            }
+            if bar.width() >= 820.0 {
+                kit::say(ui, &hover_words(&post), SMALL, REGULAR, t.muted);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(Button::new("next").small().enabled(at + 1 < self.listing.posts.len())).clicked() {
                     step = 1;
@@ -2383,7 +2475,14 @@ impl Site {
                 if ui.add(Button::new("open its page").small()).clicked() {
                     acts.push(Do::Go(Page::Post(post.id)));
                 }
-                if self.someone {
+                if let Some(item) = &post.item {
+                    let story = item.kind == "story";
+                    if ui.add(Button::new(if story { "open in Vellum" } else { "open in Nexus" }).small()).clicked() {
+                        acts.push(Do::OpenItem(story, item.id));
+                    }
+                }
+                // a game's or story's own heart is on its page below
+                if self.someone && (post.item.is_none() || bar.width() >= 640.0) {
                     let favourite = self.is_favourite(post.id);
                     if ui.add(Button::new(if favourite { "favourited" } else { "favourite" }).small().on(favourite)).clicked() {
                         acts.push(Do::Favourite(post.id, !favourite));
@@ -2396,24 +2495,28 @@ impl Site {
         let stage = Rect::from_min_max(pos2(content.left() + 14.0, bar.bottom() + 6.0), pos2(content.right() - 14.0, strip.top() - 8.0));
         let response = ui.interact(stage, Id::unique("site-stage"), Sense::click());
         let painter = ui.painter().with_clip_rect(stage);
-        painter.rect_filled(stage, 12.0, t.card_soft);
-        match self.picture(&post, &ctx) {
-            Some(texture) => fit(&painter, &texture, stage.shrink(8.0)),
-            None => kit::skeleton_block(ui, Id::unique("site-stage-loading"), picture_box(&post, stage.shrink(8.0)), 10.0, false),
+        if post.item.is_some() {
+            self.item_ui(ui, stage, &post, t, acts);
+        } else {
+            painter.rect_filled(stage, 12.0, t.card_soft);
+            match self.picture(&post, &ctx) {
+                Some(texture) => fit(&painter, &texture, stage.shrink(8.0)),
+                None => kit::skeleton_block(ui, Id::unique("site-stage-loading"), picture_box(&post, stage.shrink(8.0)), 10.0, false),
+            }
+            self.controls(ui, stage, &post);
         }
-        self.controls(ui, stage, &post);
         // `#viewer.full`: the picture alone over the whole window
         if response.clicked() {
             self.pause_toggle(&post);
         }
-        if response.double_clicked() {
+        if response.double_clicked() && post.item.is_none() {
             self.full = true;
         }
         if let Some(place) = response.secondary_clicked().then(|| response.interact_pointer_pos()).flatten() {
             acts.push(Do::PostMenu(post.clone(), place));
         }
         // the wheel over the picture: the next and the last, a post a notch
-        if response.hovered() && wheel != 0 {
+        if response.hovered() && wheel != 0 && post.item.is_none() {
             step = wheel;
         }
         let mut wanted: Vec<String> = Vec::new();
@@ -2432,6 +2535,7 @@ impl Site {
             p.rect_filled(cell, 10.0, t.card_soft);
             match self.thumb(other) {
                 Some(Some(texture)) => cover(&p, &texture, cell.shrink(2.0), 8.0),
+                Some(None) if other.item.is_some() => item_card(&p, &ctx, cell.shrink(2.0), other, t, crate::stream::Scope::Booru.blurred(other.id), 8.0),
                 Some(None) => {}
                 None => wanted.push(other.sha256.clone()),
             }
@@ -2449,7 +2553,8 @@ impl Site {
             if right {
                 step = 1;
             }
-            if escape && self.dialog.is_none() {
+            // an open menu is closed first
+            if escape && self.dialog.is_none() && !kit::menu_open(&ctx, Id::unique("site-post-menu")) {
                 self.viewing = None;
             }
         }
@@ -2464,6 +2569,52 @@ impl Site {
         }
         let wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
         self.want_thumbs(&wanted, &ctx);
+    }
+
+    /// How the listing shows: grid or list, its size, its other settings.
+    fn listing_buttons(&mut self, ui: &mut Ui) {
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            let more = ui.add(Button::new("layout").small().on(self.layout_open));
+            if !self.layout_open {
+                kit::tooltip(ui, &more, "layout settings: crop, card size, hover text, ribbons");
+            }
+            if more.clicked() {
+                self.layout_open = !self.layout_open;
+            }
+            self.layout_at = more.rect;
+            let mut size = self.layout.size;
+            if kit::segmented(ui, "site-size", &mut size, &["S", "M", "L"]) {
+                self.layout.size = size;
+                set_layout(self.layout.clone());
+            }
+            let list = ui.add(Button::new(if self.layout.list { "grid" } else { "list" }).small());
+            kit::tooltip(ui, &list, "show the posts as a grid or as a list");
+            if list.clicked() {
+                self.layout.list = !self.layout.list;
+                set_layout(self.layout.clone());
+            }
+        });
+    }
+
+    /// The open game or story, played or read in the picture's place.
+    fn item_ui(&mut self, ui: &mut Ui, rect: Rect, post: &Post, t: &Tokens, acts: &mut Vec<Do>) {
+        // its description, screenshots and chapters come with its details
+        let Some(detail) = self.detail.as_ref().filter(|d| d.0 == post.id).and_then(|d| d.1.clone()) else {
+            kit::skeleton_block(ui, Id::unique("site-item-loading"), rect, 12.0, false);
+            return;
+        };
+        let favourite = self.is_favourite(post.id);
+        let asked = self.item.ui(ui, rect, t, &detail.post, &detail.sources, favourite, &mut self.layout.reader);
+        if asked.favourite {
+            if self.someone {
+                acts.push(Do::Favourite(post.id, !favourite));
+            } else {
+                self.say("sign in to keep favourites", true);
+            }
+        }
+        if asked.look {
+            set_layout(self.layout.clone());
+        }
     }
 
     /// A post's own page: what can be done with it, its tags, what it is.
@@ -2483,7 +2634,9 @@ impl Site {
             return;
         };
         let post = detail.post.clone();
-        self.want_big(&post, &ctx);
+        if post.item.is_none() {
+            self.want_big(&post, &ctx);
+        }
         let side_w = if inner.width() >= 900.0 { 420.0 } else { (inner.width() * 0.4).max(240.0) };
         let side = Rect::from_min_max(inner.min, pos2(inner.left() + side_w, inner.bottom()));
         let content = Rect::from_min_max(pos2(side.right() + 16.0, inner.top()), inner.max);
@@ -2501,6 +2654,12 @@ impl Site {
                     ui.horizontal_wrapped(|ui| {
                         if ui.add(Button::new("back").small()).clicked() {
                             acts.push(Do::Go(Page::Posts));
+                        }
+                        if let Some(item) = &post.item {
+                            let story = item.kind == "story";
+                            if ui.add(Button::new(if story { "open in Vellum" } else { "open in Nexus" }).small()).clicked() {
+                                acts.push(Do::OpenItem(story, item.id));
+                            }
                         }
                         if someone {
                             if ui.add(Button::new(if favourite { "favourited" } else { "favourite" }).small().on(favourite)).clicked() {
@@ -2546,7 +2705,28 @@ impl Site {
                 kit::card(ui, 14.0, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     kit::say(ui, "about", 14.0, BOLD, t.text);
-                    let mut rows = vec![("id", format!("#{}", post.id)), ("size", size_words(post.size)), ("kind", post.mime.clone())];
+                    let mut rows = match &post.item {
+                        Some(item) if item.kind == "story" => {
+                            let mut rows = vec![("id", post_name(post.id)), ("kind", "story".to_string()), ("site", item.site.clone()), ("words", commas(item.words)), ("chapters", commas(item.chapters.max(1) as u64))];
+                            if !item.rating.is_empty() {
+                                rows.push(("rating", item.rating.clone()));
+                            }
+                            if !item.published.is_empty() {
+                                rows.push(("published", item.published.chars().take(10).collect()));
+                            }
+                            rows
+                        }
+                        Some(item) => {
+                            let mut rows = vec![("id", post_name(post.id)), ("kind", "game".to_string())];
+                            for (name, value) in [("engine", &item.engine), ("version", &item.version), ("site", &item.site)] {
+                                if !value.is_empty() {
+                                    rows.push((name, value.clone()));
+                                }
+                            }
+                            rows
+                        }
+                        None => vec![("id", format!("#{}", post.id)), ("size", size_words(post.size)), ("kind", post.mime.clone())],
+                    };
                     if let (Some(w), Some(h)) = (post.width, post.height) {
                         rows.push(("pixels", format!("{w}\u{d7}{h}")));
                     }
@@ -2566,7 +2746,7 @@ impl Site {
                         let link = ui.add(Button::new(&clip(source, 54)).link().small());
                         kit::tooltip(ui, &link, "copy this address");
                         if link.clicked() {
-                            ui.ctx().copy_text(source.clone());
+                            crate::clip::text(ui.ctx(), source.clone(), "address copied");
                         }
                     }
                 });
@@ -2575,12 +2755,18 @@ impl Site {
         });
         ground(ui, content, t);
         let stage = content.shrink(12.0);
+        if post.item.is_some() {
+            return self.item_ui(ui, stage, &post, t, acts);
+        }
         let pressed = ui.interact(stage, Id::unique("site-post-stage"), Sense::click());
         if pressed.clicked() {
             self.pause_toggle(&post);
         }
         if pressed.double_clicked() {
             acts.push(Do::FullFrom(post.id));
+        }
+        if let Some(place) = pressed.secondary_clicked().then(|| pressed.interact_pointer_pos()).flatten() {
+            acts.push(Do::PostMenu(post.clone(), place));
         }
         let painter = ui.painter().with_clip_rect(stage);
         match self.picture(&post, &ctx) {
@@ -3043,7 +3229,7 @@ impl Site {
                         let (rect, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                         ui.painter().galley(rect.min, g, t.text);
                         if ui.add(Button::new("copy").small()).clicked() {
-                            ui.ctx().copy_text(code.clone());
+                            crate::clip::text(ui.ctx(), code.clone(), "code copied");
                         }
                         if ui.add(Button::new("I have kept it").small().primary()).clicked() {
                             self.forms.code = None;
@@ -3112,7 +3298,7 @@ impl Site {
         // a post's
         if let Some(post) = self.post_menu.clone() {
             let favourite = self.is_favourite(post.id);
-            let title = format!("post #{}", post.id);
+            let title = post_name(post.id);
             let account = self.account.as_ref();
             let signed = account.is_some_and(|a| a.user.is_some());
             let approved = account.is_some_and(|a| a.approved);
@@ -3130,6 +3316,11 @@ impl Site {
             what.push(Do::Go(Page::Post(post.id)));
             first.push(MenuItem::new("open the picture in the browser"));
             what.push(Do::Browse(post.sha256.clone()));
+            let copies = crate::clip::post_lines(&post, self.plays(&post));
+            for (take, label) in &copies {
+                first.push(MenuItem::new(label));
+                what.push(Do::Copy(post.clone(), *take));
+            }
             let mut sections = vec![MenuSection { title: Some(&title), items: first }];
             let mut more = Vec::new();
             if signed {
@@ -3145,7 +3336,7 @@ impl Site {
                 more.push(Do::Dialog(Dialog::AddTo(post.id)));
                 sections.push(MenuSection { title: None, items });
                 let mut last = Vec::new();
-                if !crate::stream::blurred(post.id) {
+                if !crate::stream::Scope::Booru.blurred(post.id) {
                     last.push(MenuItem::new("blacklist its tags\u{2026}"));
                     more.push(Do::Dialog(Dialog::Blacklist { post: post.id, tags: None, added: Vec::new() }));
                 }
@@ -3186,7 +3377,7 @@ impl Site {
                 Some((0, _)) => acts.push(Do::Tag(tag, -1)),
                 Some((1, 0)) => acts.push(Do::Follow(tag)),
                 Some((1, _)) => acts.push(Do::Blacklist(tag)),
-                Some((2, _)) => ctx.copy_text(tag),
+                Some((2, _)) => crate::clip::text(ctx, tag, "tag copied"),
                 _ => {}
             }
         }
@@ -3577,6 +3768,103 @@ fn format_badge(painter: &egui::Painter, ctx: &Context, post: &Post, at: Pos2, t
     Some(pill)
 }
 
+/// What a post is called: "post #12", or a game's or story's own number
+/// ("story #5"), not the large one the booru gives it.
+fn post_name(id: u32) -> String {
+    match id >> 30 {
+        3 => format!("story #{}", id & 0x3FFF_FFFF),
+        2 => format!("game #{}", id & 0x3FFF_FFFF),
+        _ => format!("post #{id}"),
+    }
+}
+
+/// The deep colours a game's or story's card takes, by its title.
+const ITEM_GROUNDS: [Color32; 6] = [
+    Color32::from_rgb(0x3b, 0x2a, 0x5c),
+    Color32::from_rgb(0x1f, 0x4a, 0x48),
+    Color32::from_rgb(0x5a, 0x27, 0x38),
+    Color32::from_rgb(0x22, 0x38, 0x5e),
+    Color32::from_rgb(0x44, 0x45, 0x1f),
+    Color32::from_rgb(0x5a, 0x33, 0x20),
+];
+
+/// What a game's or story's post is, in a small pill: its mark and word.
+fn item_mark(painter: &egui::Painter, ctx: &Context, post: &Post, at: Pos2) -> Option<Rect> {
+    let item = post.item.as_ref()?;
+    let story = item.kind == "story";
+    let g = text::line(ctx, if story { "STORY" } else { "GAME" }, 10.0, BOLD, Color32::WHITE, 1.2);
+    let pill = Rect::from_min_size(at, vec2(g.size().x + 30.0, 20.0));
+    painter.rect_filled(pill, 10.0, Color32::from_black_alpha(160));
+    kit::icon::paint(painter, &kit::icon::Icon { size: 12.0, ..if story { kit::icon::BOOK } else { kit::icon::GAMEPAD } }, pos2(pill.left() + 11.0, pill.center().y), Color32::WHITE);
+    painter.galley(pos2(pill.left() + 21.0, pill.center().y - g.size().y / 2.0), g, Color32::WHITE);
+    Some(pill)
+}
+
+/// A game's or story's card where a picture would be: a colour of its
+/// own, what it is, its title, who made it, and (with room) its summary
+/// and numbers. Veiled (stream mode blurs it): its colour and mark alone.
+fn item_card(painter: &egui::Painter, ctx: &Context, rect: Rect, post: &Post, t: &Tokens, veiled: bool, radius: f32) {
+    let Some(item) = &post.item else { return };
+    let story = item.kind == "story";
+    let h = item.title.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+    let ground = ITEM_GROUNDS[(h % 6) as usize];
+    let deep = ground.lerp_to_gamma(Color32::BLACK, 0.45);
+    let r = radius.min(rect.height() / 2.0);
+    let r8 = r as u8;
+    // its ground: the colour at the top, deeper at the foot
+    painter.rect_filled(Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + r)), egui::CornerRadius { nw: r8, ne: r8, sw: 0, se: 0 }, ground);
+    let mid = Rect::from_min_max(pos2(rect.left(), rect.top() + r), pos2(rect.right(), rect.bottom() - r));
+    let mut mesh = egui::Mesh::default();
+    for (y, c) in [(mid.top(), ground), (mid.bottom(), deep)] {
+        mesh.colored_vertex(pos2(mid.left(), y), c);
+        mesh.colored_vertex(pos2(mid.right(), y), c);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    painter.add(mesh);
+    painter.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - r), rect.max), egui::CornerRadius { nw: 0, ne: 0, sw: r8, se: r8 }, deep);
+    painter.rect_stroke(rect, r, Stroke::new(1.0, Color32::from_white_alpha(18)), StrokeKind::Inside);
+    let small = rect.width() < 110.0;
+    let icon = if story { kit::icon::BOOK } else { kit::icon::GAMEPAD };
+    if veiled || small {
+        let side = (rect.width().min(rect.height()) * 0.36).clamp(14.0, 96.0);
+        kit::icon::paint(painter, &kit::icon::Icon { size: side, ..icon }, rect.center(), Color32::from_white_alpha(if veiled { 90 } else { 200 }));
+        return;
+    }
+    let pad = (rect.width() * 0.08).clamp(10.0, 28.0);
+    let inner = rect.shrink(pad);
+    let top = item_mark(painter, ctx, post, inner.min).map_or(inner.top(), |p| p.bottom() + pad * 0.6);
+    // the title, as large as the card is
+    let size = (rect.width() / 11.0).clamp(13.0, 30.0);
+    let title = text::clipped(ctx, if item.title.is_empty() { "Untitled" } else { &item.title }, size, BOLD, Color32::WHITE, 1.2, inner.width(), 4);
+    painter.galley(pos2(inner.left(), top), title.clone(), Color32::WHITE);
+    let mut y = top + title.size().y + size * 0.35;
+    if !item.by.is_empty() {
+        let by = text::clipped(ctx, &format!("by {}", item.by), (size * 0.55).max(11.0), SEMIBOLD, Color32::from_white_alpha(200), 1.3, inner.width(), 1);
+        painter.galley(pos2(inner.left(), y), by.clone(), Color32::WHITE);
+        y += by.size().y + size * 0.5;
+    }
+    // the numbers along the foot
+    let foot = if story {
+        format!("{} words \u{b7} {} chapter{}", commas(item.words), item.chapters.max(1), if item.chapters.max(1) == 1 { "" } else { "s" })
+    } else {
+        item.site.clone()
+    };
+    let fsize = (size * 0.5).max(10.5);
+    let fg = text::clipped(ctx, &foot, fsize, SEMIBOLD, Color32::from_white_alpha(170), 1.2, inner.width(), 1);
+    let foot_y = inner.bottom() - fg.size().y;
+    painter.galley(pos2(inner.left(), foot_y), fg, Color32::WHITE);
+    // the summary in the room between, when there is room
+    let line_h = fsize * 1.25 * 1.45;
+    let rows = ((foot_y - pad * 0.6 - y) / line_h).floor();
+    if rows >= 1.0 && !item.summary.trim().is_empty() {
+        let words = item.summary.split_whitespace().collect::<Vec<_>>().join(" ");
+        let g = text::clipped(ctx, &words, fsize * 1.25, REGULAR, Color32::from_white_alpha(215), 1.45, inner.width(), rows as usize);
+        painter.galley(pos2(inner.left(), y), g, Color32::WHITE);
+    }
+    let _ = t;
+}
+
 /// The order a post's tags are listed in: who made it, who is in it,
 /// what it is from, what, then the rest, the file's own last.
 fn kind_rank(tag: &str) -> usize {
@@ -3655,7 +3943,8 @@ fn list_row(ui: &mut Ui, size: egui::Vec2, post: &Post, picture: Option<(egui::T
         painter.add(egui::epaint::RectShape::filled(spot, paint::corner(8.0), Color32::WHITE).with_texture(id, uv));
     }
     let x = spot.right() + 14.0;
-    let g = text::line(ui.ctx(), &format!("#{}", post.id), 14.0, BOLD, t.text, text::NORMAL);
+    let name = post.item.as_ref().map_or_else(|| format!("#{}", post.id), |i| i.title.clone());
+    let g = text::line(ui.ctx(), &name, 14.0, BOLD, t.text, text::NORMAL);
     painter.galley(pos2(x, rect.top() + 14.0), g, t.text);
     let mut words = hover_words(post);
     if let Some(length) = length {
@@ -3693,6 +3982,9 @@ fn list_row(ui: &mut Ui, size: egui::Vec2, post: &Post, picture: Option<(egui::T
 /// `tipMeta`: the number, then the format, pixels, size, length, sound and
 /// day.
 fn tip_meta(post: &Post) -> String {
+    if let Some(item) = &post.item {
+        return format!("{}  {}", item.title, hover_words(post));
+    }
     let mut bits = vec![post.extension.trim_start_matches('.').to_uppercase()];
     if let (Some(w), Some(h)) = (post.width, post.height) {
         bits.push(format!("{w}\u{d7}{h}"));
@@ -3713,6 +4005,18 @@ fn tip_meta(post: &Post) -> String {
 
 /// What a post is, in a line: its kind, its pixels, its size.
 fn hover_words(post: &Post) -> String {
+    if let Some(item) = &post.item {
+        let mut bits = vec![item.kind.clone()];
+        // whose it is is not said of one stream mode blurs
+        if !item.by.is_empty() && !crate::stream::Scope::Booru.blurred(post.id) {
+            bits.push(format!("by {}", item.by));
+        }
+        if item.kind == "story" {
+            bits.push(format!("{} words", commas(item.words)));
+            bits.push(format!("{} chapter{}", item.chapters.max(1), if item.chapters.max(1) == 1 { "" } else { "s" }));
+        }
+        return bits.join(" \u{b7} ");
+    }
     let kind = post.extension.trim_start_matches('.').to_string();
     match (post.width, post.height) {
         (Some(w), Some(h)) => format!("{kind} \u{b7} {w}\u{d7}{h} \u{b7} {}", size_words(post.size)),
@@ -3829,7 +4133,7 @@ mod tests {
 
     #[test]
     fn a_post_says_how_long_it_is() {
-        let post = |duration, mime: &str| Post { id: 1, sha256: String::new(), extension: String::new(), mime: mime.into(), size: 0, width: None, height: None, duration, up: 0, down: 0, posted: None, frames: None, has_audio: false, colour: None };
+        let post = |duration, mime: &str| Post { id: 1, item: None, sha256: String::new(), extension: String::new(), mime: mime.into(), size: 0, width: None, height: None, duration, up: 0, down: 0, posted: None, frames: None, has_audio: false, colour: None };
         assert_eq!(length_of(&post(Some(72.4), "video/mp4")).as_deref(), Some("1:12"));
         assert_eq!(length_of(&post(None, "image/gif")).as_deref(), Some("GIF"));
         assert_eq!(length_of(&post(None, "image/png")), None);

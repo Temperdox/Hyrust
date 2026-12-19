@@ -96,6 +96,10 @@ pub struct Runner {
 }
 
 type Boxed = Box<dyn std::error::Error + Send + Sync>;
+/// How often an item may be under way when the server is cut off (a crash,
+/// no memory, the power) before it is left out.
+const MOST_CUT_OFF: u32 = 2;
+
 type ItemOutcome = std::result::Result<(JobItemStatus, String, Option<FileId>), Boxed>;
 
 /// Text for the notice markup: a name or an error must not open a tag.
@@ -329,6 +333,33 @@ impl Runner {
         let lib = Arc::clone(&self.lib);
         let jobs = blocking(move || lib.jobs()).await?;
         for j in jobs.into_iter().filter(|j| j.state == JobState::Running) {
+            // A clean stop queues its jobs again first, so this one was cut
+            // off. What it was at is tried once more, then left alone: an
+            // item that ends the server would end it at every start.
+            let lib = Arc::clone(&self.lib);
+            let left = blocking(move || {
+                let mut left = Vec::new();
+                let mut from = 0;
+                loop {
+                    let page = lib.job_items(j.id, from, 1000)?;
+                    let Some((last, _)) = page.last() else { break };
+                    from = last + 1;
+                    for (i, mut item) in page {
+                        if item.status == JobItemStatus::Working && item.attempts >= MOST_CUT_OFF {
+                            item.status = JobItemStatus::Failed;
+                            item.note = format!("the server stopped {} times while working on this, so it was left out", item.attempts);
+                            item.updated_ms = now_ms();
+                            lib.put_job_item(j.id, i, &item)?;
+                            left.push(i);
+                        }
+                    }
+                }
+                Ok(left)
+            })
+            .await?;
+            for i in left {
+                self.log(j.id, LogLevel::Warn, format!("item {}: left out, the server kept stopping while working on it", i + 1)).await;
+            }
             let lib = Arc::clone(&self.lib);
             blocking(move || lib.update_job(j.id, |r| r.state = JobState::Queued)).await?;
             tracing::info!(job = j.id, "requeued job interrupted by shutdown");
@@ -692,12 +723,26 @@ impl Runner {
                 .map_err(|e| JobsError::Params(e.to_string()))?;
             sources = vec![url];
         }
+        let mut params = params.clone();
+        self.let_deleted_in(&mut params).await?;
         let lib = Arc::clone(&self.lib);
         let name = name.to_string();
-        let params = serde_json::to_string(params).map_err(|e| JobsError::Params(e.to_string()))?;
+        let params = serde_json::to_string(&params).map_err(|e| JobsError::Params(e.to_string()))?;
         let rec = blocking(move || lib.create_job(kind, &name, &params, &sources)).await?;
         self.wake.notify_one();
         Ok(rec)
+    }
+
+    /// The library's switch that lets files deleted for good back in, put
+    /// into a job as it is made: what is sent while it is on brings them
+    /// back, also if it runs after the switch is off again. Never a
+    /// subscription's, which would fetch all that was weeded out of it.
+    async fn let_deleted_in(&self, params: &mut ImportJobParams) -> Result<()> {
+        if params.subscription.is_none() && !params.allow_deleted {
+            let lib = Arc::clone(&self.lib);
+            params.allow_deleted = blocking(move || lib.deleted_let_in()).await?;
+        }
+        Ok(())
     }
 
     /// A browser's "send to Hyrust". A page (or the link an image sits
@@ -794,11 +839,14 @@ impl Runner {
             let set = self.downloaders.read().expect("downloader lock poisoned");
             images.iter().map(|u| set.normalise(u)).collect()
         };
+        let mut params = params.clone();
+        self.let_deleted_in(&mut params).await?;
         let lib = Arc::clone(&self.lib);
+        let again = params.allow_deleted;
         let known = blocking(move || {
             let mut n = 0u32;
             for u in &normal {
-                if !lib.files_with_url(u)?.is_empty() {
+                if known_under(&lib, u, again)?.is_some() {
                     n += 1;
                 }
             }
@@ -807,7 +855,6 @@ impl Runner {
         .await?;
         let lib = Arc::clone(&self.lib);
         // Already here under its own address: nothing to ask SauceNAO for.
-        let mut params = params.clone();
         if known as usize >= images.len() {
             params.find_original = None;
         }
@@ -1385,6 +1432,7 @@ impl Runner {
                     Ok(JobContext {
                         source_tags: lib.source_tags_on()?,
                         behind,
+                        again: p.allow_deleted && p.subscription.is_none(),
                         opts,
                         parsed_tag_service,
                         file_limit: p.file_limit,
@@ -1657,7 +1705,7 @@ impl Runner {
         };
         match plan {
             Planned::Direct(normalised) => {
-                if let Some(f) = self.known_by_url(&normalised).await? {
+                if let Some(f) = self.known_by_url(&normalised, ctx).await? {
                     return Ok((
                         JobItemStatus::Skipped,
                         format!("already in db (url known, file #{})", f.raw()),
@@ -1679,7 +1727,7 @@ impl Runner {
                 parser_key,
                 headers,
             } => {
-                if !is_gallery && let Some(f) = self.known_by_url(&normalised).await? {
+                if !is_gallery && let Some(f) = self.known_by_url(&normalised, ctx).await? {
                     return Ok((
                         JobItemStatus::Skipped,
                         format!("already in db (url known, file #{})", f.raw()),
@@ -1891,7 +1939,7 @@ impl Runner {
         };
         candidates.push(file_url.clone());
         for u in &candidates {
-            if let Some(f) = self.known_by_url(u).await? {
+            if let Some(f) = self.known_by_url(u, ctx).await? {
                 self.attach(f, &post, ctx).await?;
                 return Ok((
                     JobItemStatus::Skipped,
@@ -1906,7 +1954,13 @@ impl Runner {
             .and_then(|h| h.parse::<hyrust_core::Md5>().ok())
         {
             let lib = Arc::clone(&self.lib);
-            if let Some(f) = blocking(move || lib.file_by_md5(&md5)).await? {
+            let again = ctx.again;
+            if let Some(f) = blocking(move || Ok(match lib.file_by_md5(&md5)? {
+                Some(f) if again && lib.is_deleted_for_good(f)? => None,
+                f => f,
+            }))
+            .await?
+            {
                 self.attach(f, &post, ctx).await?;
                 return Ok((
                     JobItemStatus::Skipped,
@@ -2001,19 +2055,22 @@ impl Runner {
         Ok(())
     }
 
-    async fn known_by_url(&self, url: &str) -> std::result::Result<Option<FileId>, Boxed> {
+    async fn known_by_url(&self, url: &str, ctx: &JobContext) -> std::result::Result<Option<FileId>, Boxed> {
         let lib = Arc::clone(&self.lib);
-        let u = url.to_string();
-        let known = blocking(move || lib.files_with_url(&u)).await?;
-        Ok(known.first().copied())
+        let (u, again) = (url.to_string(), ctx.again);
+        Ok(blocking(move || known_under(&lib, &u, again)).await?)
     }
 
     async fn import_path(&self, path: &str, ctx: &Arc<JobContext>) -> ItemOutcome {
         let lib = Arc::clone(&self.lib);
         let opts = ctx.opts.clone();
         let p = PathBuf::from(path);
-        let result = blocking(move || lib.import_path(&p, &opts)).await?;
-        Ok(classify(result))
+        match blocking(move || lib.import_path(&p, &opts)).await {
+            Ok(result) => Ok(classify(result)),
+            // not a failure: a folder of pictures has other files in it too
+            Err(JobsError::Library(LibraryError::NotMedia(why))) => Ok((JobItemStatus::Skipped, why, None)),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Download a lost file again. Its urls are tried in turn, a file's own
@@ -2022,16 +2079,21 @@ impl Runner {
     /// that now serves other bytes under the url is passed over, so the
     /// library never gains a near copy in place of the file it had.
     async fn recover_file(&self, source: &str, ctx: &Arc<JobContext>) -> ItemOutcome {
-        let id = source
-            .strip_prefix("file:")
-            .and_then(|n| n.parse::<u32>().ok())
-            .map(FileId::new)
-            .ok_or("not a file to recover")?;
+        // `again:` a file deleted for good, put back in my files as well
+        let (again, id) = match source.split_once(':') {
+            Some((kind @ ("file" | "again"), n)) => (kind == "again", n.parse::<u32>().ok().map(FileId::new)),
+            _ => (false, None),
+        };
+        let id = id.ok_or("not a file to recover")?;
         let lib = Arc::clone(&self.lib);
         let Some((hash, mime, there, urls)) = blocking(move || lib.recover_target(id)).await? else {
             return Ok((JobItemStatus::Skipped, "no longer in the library".into(), None));
         };
         if there {
+            let lib = Arc::clone(&self.lib);
+            if again && blocking(move || lib.bring_back(id)).await? {
+                return Ok((JobItemStatus::Done, "restored".into(), Some(id)));
+            }
             return Ok((JobItemStatus::Skipped, "the file is there".into(), Some(id)));
         }
         if urls.is_empty() {
@@ -2095,8 +2157,8 @@ impl Runner {
                 };
                 let lib = Arc::clone(&self.lib);
                 let bytes = fetched.bytes;
-                if blocking(move || lib.put_back(&hash, mime, &bytes)).await? {
-                    return Ok((JobItemStatus::Done, "recovered".into(), Some(id)));
+                if blocking(move || Ok(lib.put_back(&hash, mime, &bytes)? && (!again || lib.bring_back(id)?))).await? {
+                    return Ok((JobItemStatus::Done, if again { "downloaded again" } else { "recovered" }.into(), Some(id)));
                 }
             }
         }
@@ -2119,6 +2181,9 @@ struct JobContext {
     /// Tag each download with the site it came from (`source:e621`).
     source_tags: bool,
     opts: ImportOptions,
+    /// Files deleted for good are downloaded and imported again. Not in a
+    /// subscription's job, whatever its import options say.
+    again: bool,
     parsed_tag_service: ServiceId,
     file_limit: u32,
     subscription: Option<u64>,
@@ -2153,6 +2218,21 @@ enum Planned {
         /// Headers the url class asks for (a Referer, say).
         headers: Vec<(String, String)>,
     },
+}
+
+/// The file a url is known under, if that is reason not to download it.
+/// With `again`, a url one of whose files was deleted for good is not
+/// known: the download itself then says which file it is.
+fn known_under(lib: &Library, url: &str, again: bool) -> hyrust_library::Result<Option<FileId>> {
+    let files = lib.files_with_url(url)?;
+    if again {
+        for f in &files {
+            if lib.is_deleted_for_good(*f)? {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(files.first().copied())
 }
 
 fn classify(r: hyrust_api_types::ImportResult) -> (JobItemStatus, String, Option<FileId>) {
@@ -2704,6 +2784,70 @@ mod tests {
     /// first before any of the second, though two jobs may run at once (an
     /// import from disk still runs beside them).
     #[tokio::test]
+    async fn files_deleted_for_good_come_back_only_when_let_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let base = fake_booru().await;
+        let runner = Runner::with_downloaders(Arc::clone(&lib), fetcher(), 1, local_set(base.trim_start_matches("http://")));
+        let _loop = runner.start();
+        let none = ImportJobParams::default();
+        let urls = vec![format!("{base}/data/7.png"), format!("{base}/data/8.png")];
+        let run = async |params: &ImportJobParams| {
+            let job = runner.create(JobKind::ImportUrls, "urls", params, urls.clone()).await.unwrap();
+            let done = wait_final(&lib, job.id).await;
+            assert_eq!(done.state, JobState::Done, "{done:?}");
+            let items = lib.job_items(job.id, 0, 10).unwrap();
+            items.into_iter().map(|(_, i)| i.status).collect::<Vec<_>>()
+        };
+        use JobItemStatus::{Done, Skipped};
+        assert_eq!(run(&none).await, [Done, Done]);
+        let ids = lib.search_bitmap(&[], None, None).unwrap().iter().map(FileId::new).collect::<Vec<_>>();
+        let gone = ids[0];
+        lib.trash(&[gone], None).unwrap();
+        lib.purge(&[gone]).unwrap();
+
+        // off: the one deleted stays out. On: it alone is downloaded again.
+        assert_eq!(run(&none).await, [Skipped, Skipped]);
+        lib.set_deleted_let_in(true).unwrap();
+        let mut back = run(&none).await;
+        back.sort_by_key(|s| *s == Skipped);
+        assert_eq!(back, [Done, Skipped]);
+        assert!(!lib.is_deleted_for_good(gone).unwrap());
+        assert_eq!(lib.search_bitmap(&[], None, None).unwrap().len(), 2, "the same file, not a copy");
+        lib.set_deleted_let_in(false).unwrap();
+
+        // the tick of one import does the same without the switch
+        lib.trash(&[gone], None).unwrap();
+        // (in the trash it is not deleted for good, and is left there)
+        let ticked = ImportJobParams { allow_deleted: true, ..Default::default() };
+        assert_eq!(run(&ticked).await, [Skipped, Skipped]);
+        lib.purge(&[gone]).unwrap();
+        assert!(run(&ticked).await.contains(&Done));
+
+        // "download again": by its kept urls, byte for byte the same
+        lib.trash(&[gone], None).unwrap();
+        lib.purge(&[gone]).unwrap();
+        let job = runner.create(JobKind::RecoverFiles, "again", &none, vec![format!("again:{}", gone.raw())]).await.unwrap();
+        let done = wait_final(&lib, job.id).await;
+        assert_eq!((done.state, done.done), (JobState::Done, 1), "{done:?}");
+        assert!(!lib.is_deleted_for_good(gone).unwrap());
+        assert!(lib.recover_target(gone).unwrap().unwrap().2);
+
+        // a lost file's recovery never undoes a deletion
+        lib.trash(&[gone], None).unwrap();
+        lib.purge(&[gone]).unwrap();
+        let job = runner.create(JobKind::RecoverFiles, "lost", &none, vec![format!("file:{}", gone.raw())]).await.unwrap();
+        wait_final(&lib, job.id).await;
+        assert!(lib.is_deleted_for_good(gone).unwrap());
+
+        // nor does a subscription, switch or no switch
+        lib.set_deleted_let_in(true).unwrap();
+        let mut sub = ImportJobParams { subscription: Some(1), ..Default::default() };
+        runner.let_deleted_in(&mut sub).await.unwrap();
+        assert!(!sub.allow_deleted);
+    }
+
+    #[tokio::test]
     async fn downloads_take_turns_and_are_not_interlaced() {
         let dir = tempfile::tempdir().unwrap();
         let lib = Arc::new(Library::init(dir.path()).unwrap());
@@ -2890,6 +3034,38 @@ mod tests {
         runner.wake();
         let done = wait_final(&lib, check).await;
         assert_eq!((done.state, done.files), (JobState::Done, 3), "{done:?}");
+    }
+
+    /// An item that ends the server is not tried at every start for ever.
+    #[tokio::test]
+    async fn an_item_the_server_keeps_stopping_at_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::init(dir.path()).unwrap());
+        let src = tempfile::tempdir().unwrap();
+        let path = |n: &str| src.path().join(n).to_string_lossy().into_owned();
+        std::fs::write(path("one.png"), png(2)).unwrap();
+        std::fs::write(path("two.png"), png(3)).unwrap();
+        std::fs::write(path("words.txt"), "not media").unwrap();
+        let runner = Runner::new(Arc::clone(&lib), fetcher(), 1);
+        let job = runner.create(JobKind::ImportPaths, "paths", &ImportJobParams::default(), vec![path("one.png"), path("two.png"), path("words.txt")]).await.unwrap();
+        // as a crash leaves it: the job running, its first item under way
+        let cut_off = |attempts: u32| {
+            lib.update_job(job.id, |r| r.state = JobState::Running).unwrap();
+            let mut item = lib.job_item(job.id, 0).unwrap().unwrap();
+            (item.status, item.attempts) = (JobItemStatus::Working, attempts);
+            lib.put_job_item(job.id, 0, &item).unwrap();
+        };
+        // once may be the power: it is tried again
+        cut_off(1);
+        runner.recover().await.unwrap();
+        assert_eq!(lib.job_item(job.id, 0).unwrap().unwrap().status, JobItemStatus::Working);
+        cut_off(2);
+        let _loop = runner.start();
+        let done = wait_final(&lib, job.id).await;
+        assert_eq!((done.done, done.failed, done.skipped), (1, 1, 1), "{done:?}");
+        let at = |i: u32| lib.job_item(job.id, i).unwrap().unwrap();
+        assert!(at(0).note.contains("stopped 2 times"), "{}", at(0).note);
+        assert!(at(2).note.contains("not a picture"), "{}", at(2).note);
     }
 
     #[tokio::test]

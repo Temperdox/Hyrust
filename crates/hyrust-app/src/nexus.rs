@@ -25,6 +25,7 @@ use crate::kit::tokens::Tokens;
 use crate::kit::{self, Button, Chip, Field, MenuItem, MenuSection};
 use crate::nexus_local as local;
 use crate::search::commas;
+use crate::stream::Scope;
 use crate::suggest::{Sep, Suggest};
 
 /// A cover in the grid: 3:4, as game covers are.
@@ -47,6 +48,26 @@ const SORTS: [(&str, GameSort, bool); 7] = [
     ("Collection order", GameSort::Collection, false),
 ];
 const FILTERS: [&str; 3] = ["All", "Favorites", "Updates"];
+/// Where a game's files are; any number can be chosen, and a game in any
+/// of the chosen places is listed.
+const PLACES: [(&str, &str); 3] = [
+    ("Installed", "Games installed on this PC"),
+    ("On NAS", "Games with files kept on the NAS"),
+    ("Neither", "Games in the list only: no files on this PC or the NAS"),
+];
+
+/// Which of [`PLACES`] a game is in.
+fn places_of(g: &GameCard, this_pc: &str) -> [bool; 3] {
+    let here = !g.installed_on.is_empty() && g.installed_on.eq_ignore_ascii_case(this_pc);
+    let stored = g.archives > 0 || g.has_folder;
+    [here, stored, !here && !stored]
+}
+
+/// Is a game listed with these places chosen? None chosen lists all.
+fn in_places(chosen: [bool; 3], places: [bool; 3]) -> bool {
+    chosen == [false; 3] || chosen.iter().zip(places).any(|(c, p)| *c && p)
+}
+
 const PROGRESS: [&str; 5] = ["not-started", "in-progress", "finished", "on-hold", "dropped"];
 const PROGRESS_SAID: [&str; 5] = ["Not started", "Playing", "Finished", "On hold", "Dropped"];
 const CATEGORIES: [&str; 5] = ["game", "comic", "animation", "asset", "mod"];
@@ -56,7 +77,8 @@ enum Msg {
     Listed(GameSearch, Result<GameList, String>),
     Opened(Result<Game, String>),
     Saved(Result<Game, String>),
-    Deleted(u64, Result<(), String>),
+    /// What could not be deleted on this PC, in words (empty: all gone).
+    Deleted(u64, Result<(String, bool), String>),
     /// A game added from its page's address (or the one that had it).
     AddedFrom(Result<Box<hyrust_api_types::GameFromUrl>, String>),
     /// Pictures read from this computer for the add-by-hand form's slot
@@ -70,6 +92,8 @@ enum Msg {
     Tasks(Result<NexusTasks, String>),
     /// Something pressed was done (or not): said on the page.
     Said(Result<String, String>),
+    /// The games deleted from Nexus, for the settings page's list.
+    DeletedList(Result<Vec<hyrust_api_types::DeletedGame>, String>),
     /// The open game as the server has it now.
     GameNow(Result<Game, String>),
     Settings(Result<NexusSettings, String>),
@@ -87,12 +111,28 @@ enum Msg {
     Quick(bool, Result<Game, String>),
     /// A game read for a line of a card's right-click menu.
     Menu(CardAct, Result<Game, String>),
+    /// The collections, read or as a change left them.
+    Collections(Result<Vec<hyrust_api_types::GameCollection>, String>),
+    /// A game put in or taken out of a collection: the collections and the game now.
+    Collected(Result<(Vec<hyrust_api_types::GameCollection>, Game), String>),
+    /// Picked games put in or taken out of a collection: the collections
+    /// now, and what to say.
+    CollectedMany(Result<(Vec<hyrust_api_types::GameCollection>, String), String>),
+    /// Picked games changed together: what to say.
+    Batch(Result<String, String>),
     /// Where a game's files are on the server, to show its storage folder.
     Storage(Result<hyrust_api_types::GameFolder, String>),
     /// A refetch asked from a card's menu was queued (or not).
     Queued(Result<(), String>),
     /// A favourite toggled directly from a card or the game page's hero row.
     Favourited(u64, Result<Game, String>),
+    /// The saves an uninstall would keep.
+    SavesFound(u64, SavesFound),
+    /// A game rated on its page, without opening its editor.
+    Rated(u64, Result<Game, String>),
+    /// Pictures added to (or one taken out of) a game's gallery: the game
+    /// as it is now, and what went wrong.
+    Gallery(u64, Option<Game>, Vec<String>),
     /// A folder or archive picked via Windows Explorer in the Add game files dialog.
     UploadPicked(u64, Result<Option<std::path::PathBuf>, String>),
     /// Inspection result for the selected folder or archive in the Add game files dialog.
@@ -115,12 +155,58 @@ struct Chooser {
     busy: bool,
 }
 
+/// The Collections dialog, for one game (from its menu or its page) or the
+/// games picked in the library; and what the Collections page is typing.
+#[derive(Default)]
+struct Collecting {
+    /// The game whose collections these are: id, title, tags.
+    game: Option<(u64, String, Vec<String>)>,
+    /// The games picked in the library, when it is for them.
+    many: Vec<u64>,
+    /// The name being typed for a new one.
+    new: String,
+    busy: bool,
+    error: Option<String>,
+    /// The collection whose Delete was pressed once: the next press deletes.
+    sure: Option<String>,
+}
+
+impl Collecting {
+    fn of(game: &Game) -> Self {
+        Self { game: Some((game.id, game.title.clone(), game.tags.clone())), ..Default::default() }
+    }
+}
+
+/// The tag a collection's games have.
+fn collection_tag(name: &str) -> String {
+    format!("collection:{name}")
+}
+
 /// "Add game": the address of the game's page, which the server reads.
 #[derive(Default)]
 struct Adding {
     url: String,
     busy: bool,
     error: Option<String>,
+    /// The page that was refused as a game you deleted: Add becomes "Add
+    /// again" for it.
+    deleted: Option<String>,
+}
+
+/// What deleting a game deletes, a line each.
+fn delete_lines(game: &Game, place: Option<&GameFolder>) -> Vec<String> {
+    let mut lines = Vec::new();
+    match place.filter(|p| p.assigned) {
+        Some(p) => lines.push(format!("its folder in the game library on the server: {}", p.path)),
+        None if !game.folder.trim().is_empty() => lines.push(format!("its folder in the game library on the server: {}", game.folder)),
+        None => {}
+    }
+    if let Some(i) = local::installed_here(game) {
+        lines.push(format!("its install on this PC: {}", i.folder));
+    }
+    lines.push("its saves and archives kept on the server".into());
+    lines.push("its page in Nexus: pictures, tags, notes, play time".into());
+    lines
 }
 
 /// Does this look like a page's address?
@@ -209,6 +295,21 @@ fn add_by_hand(c: &Client, body: &GameBody, pictures: Vec<(&'static str, Upload)
         }
     }
     Ok((game, problems))
+}
+
+/// Send pictures to a game's gallery one by one: one refused does not
+/// stop the rest, and is said.
+fn add_to_gallery(c: &Client, id: u64, paths: Vec<std::path::PathBuf>) -> Msg {
+    let (mut game, mut problems) = (None, Vec::new());
+    for path in paths {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let sent = if path.is_file() { std::fs::read(&path).map_err(|e| e.to_string()) } else { Err("not a file".into()) };
+        match sent.and_then(|b| c.add_game_screenshot(id, b).map_err(|e| e.to_string())) {
+            Ok(g) => game = Some(g),
+            Err(e) => problems.push(format!("{name}: {e}")),
+        }
+    }
+    Msg::Gallery(id, game, problems)
 }
 
 /// One picture place of the add-by-hand form: what it holds (a press
@@ -352,9 +453,49 @@ pub fn size(b: u64) -> String {
     }
 }
 
+/// Whether stream mode blurs a game now.
+fn veiled(id: u64) -> bool {
+    Scope::Nexus.blurred(id as u32)
+}
+
+/// Whether stream mode leaves a game out now.
+fn hidden(id: u64) -> bool {
+    Scope::Nexus.hidden(id as u32)
+}
+
+/// A game's name as stream mode lets it be said.
+fn name_of(id: u64, title: &str) -> String {
+    if Scope::Nexus.covered(id as u32) { "Blurred game".to_string() } else { title.to_string() }
+}
+
+/// Work on a job of this PC, as stream mode lets it be said.
+fn job_said(j: &local::Job) -> String {
+    format!("{}: {}", j.what, name_of(j.game, &j.title))
+}
+
+/// A server task's title and message as stream mode lets them be said;
+/// `None` when every game it is about is hidden. A task about several
+/// games is titled by how many, but its message names them.
+fn task_said(k: &NexusTask) -> Option<(String, String)> {
+    if !k.games.is_empty() && k.games.iter().all(|g| hidden(*g)) {
+        return None;
+    }
+    let covered = |g: &u64| Scope::Nexus.covered(*g as u32);
+    if !k.games.iter().any(covered) && !(k.games.is_empty() && Scope::Nexus.mode().on()) {
+        return Some((k.title.clone(), k.message.clone()));
+    }
+    let title = if k.games.len() == 1 { "Blurred game".to_string() } else { k.title.clone() };
+    Some((title, String::new()))
+}
+
+fn queued(k: &NexusTask) -> String {
+    format!("Queued: {}", task_said(k).map_or("a hidden game".to_string(), |s| s.0))
+}
+
 enum Picture {
     Loading,
-    Ready(TextureHandle),
+    /// The picture, and the same as stream mode shows it.
+    Ready(TextureHandle, TextureHandle),
     /// Not there, or not a picture this app can read (AVIF, for now).
     Missing,
 }
@@ -392,8 +533,12 @@ struct Open {
     saving: bool,
     error: Option<String>,
     deleting: bool,
+    /// Ticked in the delete dialog: delete it as a bad game.
+    deleting_bad: bool,
     /// What waits on a second press: "uninstall", or "archive:<name>".
     confirm: Option<String>,
+    /// How many pictures are being sent to the gallery.
+    adding_pictures: usize,
     /// Drag-and-drop dialog for adding the game's files to the game library.
     uploading: Option<UploadDialog>,
     /// Where its files are in the game library and whether they are there,
@@ -407,7 +552,7 @@ struct Open {
 }
 
 fn open_of(game: Game) -> Open {
-    Open { draft: draft_of(&game), editing: false, game, saving: false, error: None, deleting: false, confirm: None, uploading: None, viewing: None, choosing: None, place: None, place_for: String::new() }
+    Open { draft: draft_of(&game), editing: false, game, saving: false, error: None, deleting: false, deleting_bad: false, confirm: None, adding_pictures: 0, uploading: None, viewing: None, choosing: None, place: None, place_for: String::new() }
 }
 
 #[derive(Clone, PartialEq)]
@@ -496,7 +641,7 @@ fn body_of(was: &Draft, now: &Draft) -> GameBody {
     b
 }
 
-fn hours(seconds: u64) -> String {
+pub(crate) fn hours(seconds: u64) -> String {
     match seconds {
         0 => "Never played".to_string(),
         s if s < 3600 => format!("{} min", s.div_ceil(60)),
@@ -526,6 +671,7 @@ enum CardAct {
     Upload,
     InstallFrom,
     Edit,
+    Collect,
     OpenLocal,
 }
 
@@ -587,6 +733,8 @@ pub struct NexusPage {
     text: String,
     terms: String,
     filter: usize,
+    /// Which of [`PLACES`] are chosen.
+    places: [bool; 3],
     sort: usize,
     /// The search as last sent, and when the fields last changed.
     asked: Option<GameSearch>,
@@ -615,6 +763,23 @@ pub struct NexusPage {
     settings_draft: SettingsDraft,
     settings_asked: bool,
     sharing_asked: bool,
+    /// The games deleted from Nexus (the settings page's list), and whether
+    /// they were asked for since the list last changed.
+    deleted: Option<Vec<hyrust_api_types::DeletedGame>>,
+    deleted_asked: bool,
+    /// Nexus's collections, once read, and the dialog over them while open.
+    collections: Option<Vec<hyrust_api_types::GameCollection>>,
+    collecting: Option<Collecting>,
+    /// The Collections page shows instead of the library; whether its list
+    /// was asked for since it opened; and what it is typing.
+    collections_view: bool,
+    collections_asked: bool,
+    col: Collecting,
+    /// The games picked in the library, whether plain clicks pick, and the
+    /// game a Shift+click picks from.
+    picked: std::collections::BTreeSet<u64>,
+    selecting: bool,
+    anchor: Option<u64>,
     /// Where games go on this PC, as typed.
     games_folder: String,
     /// What the last press said, and whether it went wrong.
@@ -627,12 +792,27 @@ pub struct NexusPage {
     /// The server's folders being browsed for one of its paths.
     browsing: Option<(Where, crate::library::Picker)>,
     /// A game whose uninstall waits on the person saying yes.
-    uninstall_ask: Option<Game>,
+    uninstall_ask: Option<(Game, Option<SavesFound>)>,
+    /// A translation waiting on the person saying yes, because a game
+    /// not started from Nexus looks to be running: the game, its folder,
+    /// and what is running.
+    translate_ask: Option<(Game, std::path::PathBuf, String, bool)>,
+    /// Asking whether to translate a game from the beginning again.
+    over_ask: Option<(Game, std::path::PathBuf)>,
+    /// The translation settings, as typed.
+    translate_model: String,
+    translate_language: String,
     /// Who on the booru sees the library: as kept, and as being changed.
     sharing: Option<hyrust_api_types::NexusSharing>,
     sharing_draft: hyrust_api_types::NexusSharing,
     /// Finding people to leave out, one for each part.
     pickers: Vec<crate::shared_games::PeoplePicker>,
+    /// Stream mode's settings, its tag suggestions, how strongly it blurred
+    /// when last looked, and whether it was on.
+    stream_card: crate::screen::StreamCard,
+    stream_suggest: Suggest,
+    veil_seen: u64,
+    stream_was: bool,
 }
 
 impl NexusPage {
@@ -640,12 +820,17 @@ impl NexusPage {
         let (tx, rx) = mpsc::channel();
         let mut page = Self {
             suggest: Suggest::games(client.clone()),
+            stream_card: crate::screen::StreamCard::new(Scope::Nexus),
+            stream_suggest: Suggest::games(client.clone()),
+            veil_seen: Scope::Nexus.epochs().1,
+            stream_was: false,
             client,
             tx,
             rx,
             text: String::new(),
             terms: String::new(),
             filter: 0,
+            places: [false; 3],
             // newest first, as the file pages show imports: a game just added is at the top
             sort: 1,
             asked: None,
@@ -668,12 +853,26 @@ impl NexusPage {
             settings_draft: SettingsDraft::default(),
             settings_asked: false,
             sharing_asked: false,
+            deleted: None,
+            deleted_asked: false,
+            collections: None,
+            collecting: None,
+            collections_view: false,
+            collections_asked: false,
+            col: Collecting::default(),
+            picked: std::collections::BTreeSet::new(),
+            selecting: false,
+            anchor: None,
             games_folder: local::settings().games,
             said: None,
             local_seen: HashMap::new(),
             notices: Vec::new(),
             browsing: None,
             uninstall_ask: None,
+            translate_ask: None,
+            over_ask: None,
+            translate_model: local::settings().translate_model,
+            translate_language: local::settings().translate_language,
             sharing: None,
             sharing_draft: hyrust_api_types::NexusSharing::default(),
             pickers: Vec::new(),
@@ -691,9 +890,11 @@ impl NexusPage {
     }
 
     fn inspect_upload(&self, ctx: &Context, id: u64, path: std::path::PathBuf) {
+        // a game with files already may be given a part of one
+        let patch = self.open.as_ref().is_some_and(|o| o.game.id == id && !o.game.folder.is_empty());
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let res = local::inspect_upload_source(&path);
+            let res = local::inspect_upload_source(&path, patch);
             let _ = tx.send(Msg::UploadInspected(id, path, res));
             ctx.request_repaint();
         });
@@ -738,6 +939,8 @@ impl NexusPage {
 
     /// The games changed on the server (here or elsewhere): read them again.
     pub fn changed(&mut self, ctx: &Context) {
+        Scope::Nexus.look_again();
+        self.collections_asked = false;
         self.search(ctx);
         self.read_tasks(ctx);
         self.read_game(ctx);
@@ -764,13 +967,28 @@ impl NexusPage {
     pub fn downloads(&mut self) {
         self.downloads_view = true;
         self.settings_view = false;
+        self.collections_view = false;
         self.open = None;
+    }
+
+    /// The Collections page.
+    pub fn show_collections(&mut self) {
+        (self.downloads_view, self.settings_view, self.collections_view) = (false, false, true);
+        self.collections_asked = false;
+        self.col = Collecting::default();
+        self.open = None;
+    }
+
+    pub fn on_collections(&self) -> bool {
+        self.collections_view
     }
 
     /// The Settings page: where games, archives and pictures are kept.
     pub fn settings(&mut self) {
         self.settings_view = true;
+        self.deleted_asked = false;
         self.downloads_view = false;
+        self.collections_view = false;
         self.open = None;
     }
 
@@ -790,7 +1008,7 @@ impl NexusPage {
 
     /// Opens a game's page (from a notice or the downloads panel).
     pub fn show_game(&mut self, ctx: &Context, id: u64) {
-        (self.downloads_view, self.settings_view) = (false, false);
+        (self.downloads_view, self.settings_view, self.collections_view) = (false, false, false);
         self.run(ctx, move |c| Msg::Opened(c.game(id).map_err(|e| e.to_string())));
     }
 
@@ -808,7 +1026,8 @@ impl NexusPage {
         let mut out: Vec<Card> = self
             .tasks
             .iter()
-            .map(|task| {
+            .filter_map(|task| {
+                let (title, message) = task_said(task)?;
                 let state = match task.state {
                     NexusTaskState::Queued => JobState::Queued,
                     NexusTaskState::Running => JobState::Running,
@@ -824,10 +1043,10 @@ impl NexusPage {
                     (false, JobState::Done) => vec![("no new releases".to_string(), Tone::Muted)],
                     _ => Vec::new(),
                 };
-                Card {
+                Some(Card {
                     id: task.id,
                     target: task.games.first().copied().unwrap_or(0),
-                    name: task.title.clone(),
+                    name: title,
                     kind: if download { "server download" } else if task.refetch { "metadata refetch" } else { "update check" }.to_string(),
                     state,
                     updated_ms: task.updated_ms,
@@ -837,15 +1056,15 @@ impl NexusPage {
                     files: 0,
                     failures: state == JobState::Failed,
                     outcome,
-                    error: (state == JobState::Failed).then(|| task.message.clone()),
+                    error: (state == JobState::Failed).then_some(message),
                     // a check that found nothing is not news
                     news: download || task.found > 0 || state == JobState::Failed,
                     open_tip: "open the game's page",
-                }
+                })
             })
             .collect();
         // this PC's jobs: ids kept apart from the server's
-        out.extend(local::jobs().into_iter().map(|j| {
+        out.extend(local::jobs().into_iter().filter(|j| !hidden(j.game)).map(|j| {
             let state = match j.state {
                 local::State::Queued => JobState::Queued,
                 local::State::Running => JobState::Running,
@@ -856,7 +1075,7 @@ impl NexusPage {
             Card {
                 id: (1 << 48) | j.id,
                 target: j.game,
-                name: j.title.clone(),
+                name: name_of(j.game, &j.title),
                 kind: j.what.to_string(),
                 state,
                 updated_ms: j.updated_ms,
@@ -866,7 +1085,7 @@ impl NexusPage {
                 files: 0,
                 failures: state == JobState::Failed,
                 outcome: if state == JobState::Done { vec![("done".to_string(), Tone::Good)] } else { Vec::new() },
-                error: (state == JobState::Failed).then(|| j.message.clone()),
+                error: (state == JobState::Failed).then(|| if veiled(j.game) { String::new() } else { j.message.clone() }),
                 news: true,
                 open_tip: "open the game's page",
             }
@@ -884,19 +1103,34 @@ impl NexusPage {
         if self.settings_view && self.open.is_none() {
             return "Settings".to_string();
         }
+        if self.collections_view && self.open.is_none() {
+            return match &self.collections {
+                Some(l) => format!("{} {}", commas(l.len() as u64), if l.len() == 1 { "collection" } else { "collections" }),
+                None => "Loading collections\u{2026}".to_string(),
+            };
+        }
         if self.downloads_view && self.open.is_none() {
             let n = self.active();
             return if n == 0 { "Idle".to_string() } else { format!("{n} active") };
         }
         match (&self.open, &self.list) {
-            (Some(o), _) => format!("{} \u{b7} {}", o.game.title, hours(o.game.play_seconds)),
-            (None, Some(l)) => format!("{} {}", commas(l.total as u64), if l.total == 1 { "game" } else { "games" }),
+            (Some(o), _) => format!("{} \u{b7} {}", name_of(o.game.id, &o.game.title), hours(o.game.play_seconds)),
+            (None, Some(l)) => {
+                let n = l.total - l.games.iter().filter(|g| hidden(g.id)).count();
+                format!("{} {}", commas(n as u64), if n == 1 { "game" } else { "games" })
+            }
             _ => "Loading games\u{2026}".to_string(),
         }
     }
 
     pub fn count(&self) -> Option<usize> {
-        self.list.as_ref().map(|l| l.total)
+        self.list.as_ref().map(|l| {
+            if self.places == [false; 3] {
+                return l.total - l.games.iter().filter(|g| hidden(g.id)).count();
+            }
+            let pc = local::this_pc();
+            l.games.iter().filter(|g| !hidden(g.id)).filter(|g| in_places(self.places, places_of(g, &pc))).count()
+        })
     }
 
     pub fn loading(&self) -> bool {
@@ -908,6 +1142,7 @@ impl NexusPage {
         self.open = None;
         self.downloads_view = false;
         self.settings_view = false;
+        self.collections_view = false;
     }
 
     fn poll(&mut self, ctx: &Context) {
@@ -925,6 +1160,63 @@ impl NexusPage {
                 Msg::Quick(_, Err(e)) => self.error = Some(e),
                 Msg::Menu(act, Ok(game)) => self.menu_act(ctx, act, game),
                 Msg::Menu(_, Err(e)) => self.error = Some(e),
+                Msg::Collections(got) => {
+                    if let Some(c) = &mut self.collecting {
+                        c.busy = false;
+                        c.error = got.as_ref().err().cloned();
+                        if got.is_ok() {
+                            (c.new, c.sure) = (String::new(), None);
+                        }
+                    }
+                    self.col.busy = false;
+                    self.col.error = got.as_ref().err().cloned();
+                    if got.is_ok() {
+                        (self.col.new, self.col.sure) = (String::new(), None);
+                    }
+                    if let Ok(list) = got {
+                        self.collections = Some(list);
+                    }
+                }
+                Msg::CollectedMany(Ok((list, said))) => {
+                    self.collections = Some(list);
+                    self.collecting = None;
+                    crate::clip::done(ctx, said);
+                    self.search(ctx);
+                }
+                Msg::CollectedMany(Err(e)) => match &mut self.collecting {
+                    Some(c) => (c.busy, c.error) = (false, Some(e)),
+                    None => self.error = Some(e),
+                },
+                Msg::Batch(got) => {
+                    match got {
+                        Ok(said) => crate::clip::done(ctx, said),
+                        Err(e) => self.error = Some(e),
+                    }
+                    self.search(ctx);
+                }
+                Msg::Collected(got) => {
+                    if let Some(c) = &mut self.collecting {
+                        c.busy = false;
+                        c.error = got.as_ref().err().cloned();
+                    }
+                    if let Ok((list, game)) = got {
+                        self.collections = Some(list);
+                        if let Some(c) = &mut self.collecting {
+                            c.new.clear();
+                            if let Some(g) = c.game.as_mut().filter(|g| g.0 == game.id) {
+                                g.2 = game.tags.clone();
+                            }
+                        }
+                        if let Some(o) = self.open.as_mut().filter(|o| o.game.id == game.id) {
+                            // what is being typed stays
+                            if draft_of(&o.game) == o.draft {
+                                o.draft = draft_of(&game);
+                            }
+                            o.game = game;
+                        }
+                        self.search(ctx);
+                    }
+                }
                 Msg::Storage(Ok(place)) => {
                     // a game kept only as archives has no folder of its own yet
                     let path = if place.exists { place.path } else { place.library };
@@ -961,6 +1253,43 @@ impl NexusPage {
                     }
                 }
                 Msg::Favourited(_, Err(e)) => self.error = Some(e),
+                Msg::SavesFound(id, got) => {
+                    if let Some((game, found)) = &mut self.uninstall_ask
+                        && game.id == id
+                    {
+                        *found = Some(got);
+                    }
+                }
+                Msg::Rated(id, got) => {
+                    if let Some(o) = &mut self.open
+                        && o.game.id == id
+                    {
+                        match got {
+                            Ok(game) => {
+                                (o.game.rating, o.game.updated_ms, o.draft.rating) = (game.rating, game.updated_ms, game.rating);
+                                o.error = None;
+                            }
+                            Err(e) => {
+                                // the stars go back to what is kept
+                                o.error = Some(e);
+                                self.read_game(ctx);
+                            }
+                        }
+                    }
+                    self.search(ctx);
+                }
+                Msg::Gallery(id, game, problems) => {
+                    if let Some(o) = &mut self.open
+                        && o.game.id == id
+                    {
+                        o.adding_pictures = 0;
+                        if let Some(game) = game {
+                            // the pictures alone: what is typed in the editor stays
+                            (o.game.screenshots, o.game.updated_ms) = (game.screenshots, game.updated_ms);
+                        }
+                        o.error = (!problems.is_empty()).then(|| problems.join("; "));
+                    }
+                }
                 Msg::UploadPicked(id, res) => {
                     if let Some(o) = &mut self.open
                         && o.game.id == id
@@ -1032,21 +1361,25 @@ impl NexusPage {
                     self.search(ctx);
                 }
                 Msg::Deleted(id, got) => match got {
-                    Ok(()) => {
+                    Ok((left, bad)) => {
                         if self.open.as_ref().is_some_and(|o| o.game.id == id) {
                             self.open = None;
                         }
+                        self.deleted_asked = false;
+                        self.said = Some(if left.is_empty() { (if bad { "Deleted and marked as bad: Nexus will not add it again unless you ask." } else { "Deleted. It can be added again." }.into(), false) } else { (format!("Deleted, but this could not be deleted on this PC: {left}"), true) });
                         self.search(ctx);
                     }
                     Err(e) => {
-                        if let Some(o) = &mut self.open {
-                            o.error = Some(e);
+                        if let Some(o) = self.open.as_mut().filter(|o| o.game.id == id) {
+                            o.saving = false;
+                            o.error = Some(format!("Not deleted: {e}"));
                         }
                     }
                 },
                 Msg::AddedFrom(got) => match got {
                     Ok(r) => {
                         self.adding = None;
+                        self.deleted_asked = false;
                         let r = *r;
                         self.open = Some(open_of(r.game));
                         self.said = Some((
@@ -1057,8 +1390,13 @@ impl NexusPage {
                         self.read_tasks(ctx);
                     }
                     Err(e) => {
+                        if self.adding.is_none() {
+                            self.said = Some((e.clone(), true));
+                        }
                         if let Some(a) = &mut self.adding {
                             a.busy = false;
+                            // one you deleted as bad: the next press adds it all the same
+                            a.deleted = e.contains(hyrust_api_types::DELETED_GAME).then(|| a.url.trim().to_string());
                             a.error = Some(e);
                         }
                     }
@@ -1154,6 +1492,10 @@ impl NexusPage {
                         }
                     }
                 }
+                Msg::DeletedList(got) => match got {
+                    Ok(list) => self.deleted = Some(list),
+                    Err(e) => self.said = Some((e, true)),
+                },
                 Msg::Said(got) => {
                     self.said = Some(match got {
                         Ok(s) => (s, false),
@@ -1233,7 +1575,10 @@ impl NexusPage {
                 Msg::Picture(name, image) => {
                     self.loading.remove(&name);
                     let picture = match image {
-                        Some(image) => Picture::Ready(ctx.load_texture(format!("nexus-{name}"), image, egui::TextureOptions::LINEAR)),
+                        Some(image) => {
+                            let veil = ctx.load_texture(format!("nexus-veil-{name}"), Scope::Nexus.veil(&image), egui::TextureOptions::LINEAR);
+                            Picture::Ready(ctx.load_texture(format!("nexus-{name}"), image, egui::TextureOptions::LINEAR), veil)
+                        }
                         None => Picture::Missing,
                     };
                     self.pictures.insert(name, picture);
@@ -1243,12 +1588,15 @@ impl NexusPage {
     }
 
     /// A kept picture's texture: asked for the first time it is wanted.
-    fn picture(&mut self, ctx: &Context, name: &str) -> Option<(egui::TextureId, egui::Vec2)> {
+    fn picture(&mut self, ctx: &Context, name: &str, veiled: bool) -> Option<(egui::TextureId, egui::Vec2)> {
         if name.is_empty() || name.contains("://") {
             return None;
         }
         match self.pictures.get(name) {
-            Some(Picture::Ready(t)) => Some((t.id(), t.resolution_vec2())),
+            Some(Picture::Ready(t, veil)) => {
+                let t = if veiled { veil } else { t };
+                Some((t.id(), t.resolution_vec2()))
+            }
             Some(_) => None,
             None if self.loading.len() < LOADING_AT_ONCE => {
                 self.pictures.insert(name.to_string(), Picture::Loading);
@@ -1270,12 +1618,34 @@ impl NexusPage {
     pub fn ui(&mut self, ui: &mut Ui, space: Rect) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
+        for (id, title, why) in local::take_not_started() {
+            match &mut self.open {
+                Some(o) if o.game.id == id => o.error = Some(why),
+                _ => self.error = Some(format!("{}: {why}", name_of(id, &title))),
+            }
+        }
         // the settings say whether storage is used, which every page needs
         if !self.settings_asked {
             self.settings_asked = true;
             self.run(&ctx, |c| Msg::Settings(c.nexus_settings().map_err(|e| e.to_string())));
         }
         let t = kit::tokens(&ctx);
+        // stream mode: blurred copies are made again at a new strength, and
+        // words said before it came on may name a game
+        let veil = Scope::Nexus.epochs().1;
+        if veil != self.veil_seen {
+            self.veil_seen = veil;
+            self.pictures.retain(|_, p| !matches!(p, Picture::Ready(..)));
+        }
+        let on = Scope::Nexus.mode().on();
+        if on && !self.stream_was {
+            (self.said, self.error) = (None, None);
+        }
+        self.stream_was = on;
+        // the page of a game that is hidden now is left, once that is known
+        if self.open.as_ref().is_some_and(|o| hidden(o.game.id)) && Scope::Nexus.hide_ready() {
+            self.open = None;
+        }
         // a search runs a moment after typing stops
         if let Some(at) = self.typed_at {
             if at.elapsed() > Duration::from_millis(300) {
@@ -1321,11 +1691,14 @@ impl NexusPage {
             // a game's page runs edge to edge: its banner is the page's top
             ui.scope_builder(UiBuilder::new().max_rect(space), |ui| self.game_page(ui, &t));
             self.dialogs(&ctx, &t);
+            crate::translate::overlay(ui, &t, space);
             return;
         }
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
             if self.settings_view {
                 self.settings_page(ui, &t);
+            } else if self.collections_view {
+                self.collections_page(ui, &t);
             } else if self.downloads_view {
                 self.downloads_page(ui, &t);
             } else {
@@ -1333,6 +1706,7 @@ impl NexusPage {
             }
         });
         self.dialogs(&ctx, &t);
+        crate::translate::overlay(ui, &t, space);
     }
 
     // ------------------------------------------------------------ library
@@ -1353,9 +1727,31 @@ impl NexusPage {
             if kit::segmented(ui, "nexus-filter", &mut self.filter, &FILTERS) {
                 self.search(&ctx);
             }
+            // any number of these: a press turns one on or off
+            let pc = local::this_pc();
+            let mut held = [0usize; 3];
+            for g in self.list.iter().flat_map(|l| &l.games).filter(|g| !hidden(g.id)) {
+                for (n, p) in held.iter_mut().zip(places_of(g, &pc)) {
+                    *n += p as usize;
+                }
+            }
+            for (i, (label, hint)) in PLACES.iter().enumerate() {
+                let words = format!("{label} ({})", held[i]);
+                if ui.add(Button::new(&words).on(self.places[i])).on_hover_text(*hint).clicked() {
+                    self.places[i] = !self.places[i];
+                }
+            }
             let names: Vec<&str> = SORTS.iter().map(|s| s.0).collect();
             if kit::select(ui, "nexus-sort", &mut self.sort, &names, 170.0) {
                 self.search(&ctx);
+            }
+            let picking = self.selecting || !self.picked.is_empty();
+            if ui.add(Button::new("Select").on(picking)).on_hover_text("Pick several games to change together, such as putting them in a collection. Ctrl+click and Shift+click pick too.").clicked() {
+                self.selecting = !picking;
+                if picking {
+                    self.picked.clear();
+                    self.anchor = None;
+                }
             }
             if ui.add(Button::new("Add game").primary()).clicked() {
                 self.adding = Some(Adding::default());
@@ -1370,12 +1766,26 @@ impl NexusPage {
         ui.add_space(10.0);
         self.header(ui, t);
         ui.add_space(10.0);
-        let Some(list) = self.list.clone() else {
+        let Some(mut list) = self.list.clone() else {
             kit::empty(ui, "Loading games\u{2026}");
             return;
         };
+        if !Scope::Nexus.hide_ready() {
+            kit::empty(ui, "Loading games\u{2026}");
+            return;
+        }
+        let had = list.games.len();
+        list.games.retain(|g| !hidden(g.id));
+        if had > 0 && list.games.is_empty() {
+            kit::empty(ui, "Stream mode hides every game here");
+            return;
+        }
+        if self.places != [false; 3] {
+            let pc = local::this_pc();
+            list.games.retain(|g| in_places(self.places, places_of(g, &pc)));
+        }
         if list.games.is_empty() {
-            let searching = !self.text.trim().is_empty() || !self.terms.trim().is_empty() || self.filter != 0;
+            let searching = !self.text.trim().is_empty() || !self.terms.trim().is_empty() || self.filter != 0 || self.places != [false; 3];
             if searching {
                 kit::empty(ui, "No matching games");
             } else {
@@ -1388,6 +1798,10 @@ impl NexusPage {
             return;
         }
         let ctx = ui.ctx().clone();
+        if self.selecting || !self.picked.is_empty() {
+            self.pick_bar(ui, &ctx, t, &list.games);
+            ui.add_space(8.0);
+        }
         let mut chosen = None;
         let mut fav_toggle: Option<(u64, bool)> = None;
         kit::scroll::page(ui, "nexus-grid", |ui| {
@@ -1417,7 +1831,20 @@ impl NexusPage {
                 if toggle_fav {
                     fav_toggle = Some((g.id, !g.favourite));
                 } else if resp.clicked() {
-                    chosen = Some(g.id);
+                    // Shift picks from the last game picked to this one, Ctrl
+                    // this one; while games are picked, so does a plain click
+                    let keys = ui.input(|i| i.modifiers);
+                    let from = self.anchor.filter(|_| keys.shift).and_then(|a| list.games.iter().position(|x| x.id == a));
+                    if let Some(from) = from {
+                        self.picked.extend(list.games[from.min(i)..=from.max(i)].iter().map(|x| x.id));
+                    } else if keys.command || keys.shift || self.selecting || !self.picked.is_empty() {
+                        if !self.picked.remove(&g.id) {
+                            self.picked.insert(g.id);
+                        }
+                        self.anchor = Some(g.id);
+                    } else {
+                        chosen = Some(g.id);
+                    }
                 }
             }
             ui.add_space(40.0);
@@ -1438,7 +1865,9 @@ impl NexusPage {
 
     fn card(&mut self, ui: &mut Ui, ctx: &Context, t: &Tokens, g: &GameCard, rect: Rect, cover_h: f32) -> (egui::Response, bool) {
         let cover = Rect::from_min_size(rect.min, vec2(rect.width(), cover_h));
-        let picture = self.picture(ctx, &g.cover);
+        let blurred = veiled(g.id);
+        let picked = self.picked.contains(&g.id);
+        let picture = self.picture(ctx, &g.cover, blurred);
         let dark = t.mode == kit::Mode::Dark;
         // Look up the previous frame's hover blend so the glow behind the cover
         // blooms smoothly without a one-frame layout lag.
@@ -1450,14 +1879,18 @@ impl NexusPage {
         }
         let mut response = ui
             .scope_builder(UiBuilder::new().max_rect(cover), |ui| {
-                kit::thumb_cell(ui, cover.size(), kit::Cell { picture, inbox: false, selected: false, banner: None, duration: None, crop: true })
+                kit::thumb_cell(ui, cover.size(), kit::Cell { picture, inbox: false, selected: picked, banner: None, duration: None, crop: true, note: None })
             })
             .inner;
         let painter = ui.painter_at(rect.expand(6.0));
         // No cover: an intentional atmospheric card with title, developer & subtle watermark
         let missing = picture.is_none() && (g.cover.is_empty() || matches!(self.pictures.get(&g.cover), Some(Picture::Missing)));
         if missing {
-            paint_placeholder_cover(&painter, ctx, t, cover.shrink(2.0), &g.title, &g.developer);
+            if blurred {
+                paint_placeholder_cover(&painter, ctx, t, cover.shrink(2.0), "", "");
+            } else {
+                paint_placeholder_cover(&painter, ctx, t, cover.shrink(2.0), &g.title, &g.developer);
+            }
         }
         let here = !g.installed_on.is_empty() && g.installed_on.eq_ignore_ascii_case(&local::this_pc());
         let job = local::jobs().into_iter().find(|j| j.game == g.id && matches!(j.state, local::State::Queued | local::State::Running));
@@ -1465,9 +1898,11 @@ impl NexusPage {
         let knob = match (&job, playing) {
             (_, true) => Knob::Playing,
             (Some(j), false) => Knob::Busy((j.total > 0).then(|| j.done as f32 / j.total as f32)),
+            (None, false) if local::updating(g.id).is_some() => Knob::Busy(None),
             (None, false) if here => Knob::Play,
             (None, false) if g.archives > 0 || g.has_folder => Knob::Install,
             // Not downloaded yet: show a crisp Download button that opens the game's page.
+            (None, false) if self.storage_on() => Knob::Send,
             (None, false) => Knob::Fetch,
         };
         // Interactive areas over the cover: favourite heart (top-right) and play/download button (center).
@@ -1501,18 +1936,27 @@ impl NexusPage {
             });
         }
 
-        // Top-left status badge: PLAYING (live pulse) or UPDATE (Nexus accent gradient).
-        if playing {
-            paint_status_pill(&painter, ctx, t, cover.left_top() + vec2(10.0, 10.0), "PLAYING", true);
-        } else if g.update {
-            paint_status_pill(&painter, ctx, t, cover.left_top() + vec2(10.0, 10.0), "UPDATE", false);
+        // Being translated with the overlay put away: the cover fills from
+        // the foot up in the stage's colour, so how far it is shows at a glance.
+        if let Some((colour, share)) = crate::translate::card_progress(g.id) {
+            paint_card_progress(&painter, ctx, inner, g.id, colour, share, 1.0 - warm);
         }
 
-        // Bottom-left metadata pills: engine + installed-ready dot.
+        // Top-left status badge: PLAYING or UPDATE (Nexus accent gradient),
+        // then whether the cheat panel comes with it.
+        let mut tx = cover.left() + 10.0;
+        if playing || g.update {
+            tx = paint_status_pill(&painter, ctx, t, pos2(tx, cover.top() + 10.0), if playing { "PLAYING" } else { "UPDATE" }) + 5.0;
+        }
+        if here && !g.installed_in.is_empty() && crate::nexus_update::has(ctx, std::path::Path::new(&g.installed_in)).cheats {
+            paint_accent_pill(&painter, ctx, t, pos2(tx, cover.top() + 29.0), "cheats");
+        }
+
+        // Bottom-left metadata pills: engine + ready.
         let mut bx = inner.left() + 8.0;
         let by = inner.bottom() - 8.0;
         if here {
-            bx = paint_installed_pill(&painter, ctx, t, pos2(bx, by)) + 5.0;
+            bx = paint_accent_pill(&painter, ctx, t, pos2(bx, by), "ready") + 5.0;
         }
         if !g.engine.is_empty() {
             let eng = pretty_engine(&g.engine);
@@ -1531,6 +1975,12 @@ impl NexusPage {
             kit::paint::shimmer_border(&painter, cover.shrink(1.0), 13.5, 1.5, 0.70 + 0.25 * warm, g.id as f32, dark);
         }
 
+        // Picked: the whole cover tinted and ringed in the selection's blue.
+        if picked {
+            painter.rect_filled(inner, 12.0, t.select().gamma_multiply(0.18));
+            painter.rect_stroke(cover.shrink(1.0), 13.5, egui::Stroke::new(2.5, t.select()), egui::StrokeKind::Inside);
+        }
+
         // Top-right favourite toggle button: clean frosted disc with filled heart when favourited,
         // fades in cleanly on hover when not favourited.
         if g.favourite || warm > 0.01 {
@@ -1546,7 +1996,7 @@ impl NexusPage {
         // (while active installs and running games stay visible).
         let visible = match knob {
             Knob::Busy(_) | Knob::Playing => 1.0,
-            Knob::Play | Knob::Install | Knob::Fetch => warm,
+            Knob::Play | Knob::Install | Knob::Fetch | Knob::Send => warm,
         };
         if visible > 0.01 {
             paint_knob(&painter, t, cover.center(), r, knob, visible, press);
@@ -1555,6 +2005,7 @@ impl NexusPage {
             Knob::Play => "Play",
             Knob::Install => "Install from the server",
             Knob::Fetch => "Open game page to download",
+            Knob::Send => "Open game page to upload its files to storage",
             Knob::Busy(_) => "In progress",
             Knob::Playing => "Running",
         });
@@ -1574,7 +2025,14 @@ impl NexusPage {
 
         // Caption under the cover: properly truncated title, then developer · version · playtime.
         let under = cover.left_bottom() + vec2(2.0, 8.0);
-        paint_truncated(&painter, &g.title, 13.5, SEMIBOLD, t.text, under, rect.width() - 4.0);
+        let caption = |words: &str, size: f32, weight: f32, color: Color32, at: Pos2| {
+            if blurred {
+                kit::text::smudge(&painter, at, &kit::text::clipped(ctx, words, size, weight, color, 1.3, rect.width() - 4.0, 1), color);
+            } else {
+                paint_truncated(&painter, words, size, weight, color, at, rect.width() - 4.0);
+            }
+        };
+        caption(&g.title, 13.5, SEMIBOLD, t.text, under);
         let ver = if !g.your_version.is_empty() && g.update && !g.version.is_empty() {
             format!("{} \u{2192} {}", g.your_version, g.version)
         } else if !g.your_version.is_empty() {
@@ -1585,7 +2043,7 @@ impl NexusPage {
         let played = short_hours(g.play_seconds);
         let line2 = [g.developer.as_str(), ver.as_str(), played.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" \u{b7} ");
         if !line2.is_empty() {
-            paint_truncated(&painter, &line2, 12.0, REGULAR, t.muted, under + vec2(0.0, 20.0), rect.width() - 4.0);
+            caption(&line2, 12.0, REGULAR, t.muted, under + vec2(0.0, 20.0));
         }
 
         response |= cap_resp;
@@ -1605,6 +2063,17 @@ impl NexusPage {
         let Some(mut o) = self.open.take() else { return };
         let mut back = false;
         let id = o.game.id;
+        if hidden(id) {
+            // what the lists catch is still being asked: nothing shows till then
+            kit::empty(ui, "Loading\u{2026}");
+            self.open = Some(o);
+            return;
+        }
+        if veiled(id) {
+            let back = self.veiled_page(ui, &ctx, t, &mut o);
+            self.open = (!back).then_some(o);
+            return;
+        }
         // where its files are, asked again whenever the game changes
         let place_for = format!("{}|{}|{}", o.game.folder, o.game.updated_ms, o.game.size_bytes);
         if o.place_for != place_for {
@@ -1617,6 +2086,12 @@ impl NexusPage {
                 && matches!(k.state, NexusTaskState::Queued | NexusTaskState::Running)
         });
         let has_sources = !o.game.sources.is_empty();
+        // an RPG Maker game on this PC can be translated
+        let here_folder = local::installed_here(&o.game).map(|i| std::path::PathBuf::from(&i.folder));
+        let rpgm = here_folder.as_ref().is_some_and(|f| {
+            let seen = crate::translate::found(&ctx, f);
+            o.game.engine == "rpgm" || matches!(seen, Some(hyrust_localize::source::Found::Rpgm(_) | hyrust_localize::source::Found::OlderRpgm))
+        });
         // Persistent top bar above the scroll region so Library, Add game,
         // Refetch metadata, and Edit are always visible regardless of scroll position.
         let top_bar_frame = egui::Frame::NONE
@@ -1632,7 +2107,7 @@ impl NexusPage {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if o.editing {
-                        if ui.add(Button::new("Delete").danger()).clicked() {
+                        if ui.add(Button::new("Delete").danger().enabled(!o.saving)).clicked() {
                             o.deleting = true;
                         }
                         if ui.add(Button::new("Cancel").enabled(!o.saving)).clicked() {
@@ -1649,6 +2124,37 @@ impl NexusPage {
                         if ui.add(Button::new("Edit").icon(&kit::icon::EDIT)).on_hover_text("Edit game details, tags, and URLs").clicked() {
                             o.editing = true;
                         }
+                        if ui.add(Button::new("Collections")).on_hover_text("Put this game in a collection, or take it out of one").clicked() {
+                            self.collect(&ctx, Collecting::of(&o.game));
+                        }
+                        if let Some(folder) = &here_folder
+                            && ui.add(Button::new("Open folder").icon(&kit::icon::FOLDER)).on_hover_text("Open the game's folder on this PC").clicked()
+                        {
+                            o.error = show_folder(&local::home(folder).to_string_lossy()).err();
+                        }
+                        if rpgm && let Some(folder) = &here_folder {
+                            let running = crate::translate::busy_with();
+                            let playing = local::any_playing();
+                            let can = !playing && running.is_none() && !local::busy_with(id);
+                            let label = if running == Some(id) { "Translating\u{2026}" } else { "Translate" };
+                            let hint = if playing {
+                                "Close the game first: translating needs the graphics card"
+                            } else if running.is_some_and(|g| g != id) {
+                                "Another game is being translated"
+                            } else if running == Some(id) {
+                                "Being translated"
+                            } else if local::busy_with(id) {
+                                "Wait for the game's files to finish changing"
+                            } else {
+                                "Translate the game from Japanese with the local Ollama, into a copy beside it: the game itself is not changed"
+                            };
+                            if ui.add(Button::new(label).icon(&kit::icon::LANGUAGES).enabled(can)).on_hover_text(hint).clicked() {
+                                o.error = self.translate(&ctx, &o.game, folder, false).err();
+                            }
+                            if crate::translate::begun(id) && running != Some(id) && ui.add(Button::new("Start over").icon(&kit::icon::REFRESH).enabled(can)).on_hover_text(if can { "Translate the whole game again from the beginning" } else { hint }).clicked() {
+                                self.over_ask = Some((o.game.clone(), folder.clone()));
+                            }
+                        }
                         if has_sources {
                             let label = if checking { "Refetching\u{2026}" } else { "Refetch metadata" };
                             if ui
@@ -1656,7 +2162,7 @@ impl NexusPage {
                                 .on_hover_text("Re-read source URLs to refresh images, description, tags, and releases")
                                 .clicked()
                             {
-                                self.run(&ctx, move |c| Msg::Said(c.nexus_refetch(vec![id]).map(|k| format!("Queued: {}", k.title)).map_err(|e| e.to_string())));
+                                self.run(&ctx, move |c| Msg::Said(c.nexus_refetch(vec![id]).map(|k| queued(&k)).map_err(|e| e.to_string())));
                             }
                         }
                     }
@@ -1669,35 +2175,8 @@ impl NexusPage {
         );
 
         kit::scroll::page(ui, ("nexus-game", o.game.id), |ui| {
-            let full = ui.available_width();
-            let wide = full >= 1000.0;
-            let hero_h = (full * 0.22).clamp(160.0, 270.0).round();
-            let (hero, hero_resp) = ui.allocate_exact_size(vec2(full, hero_h), Sense::hover());
-            let cover_w = if wide { 176.0 } else { 132.0 };
-            let cover_h = (cover_w * 4.0 / 3.0_f32).round();
-            let cover = Rect::from_min_size(pos2(hero.left() + EDGE, hero.bottom() - (cover_h * 0.62).round()), vec2(cover_w, cover_h));
-            // the room under the banner the cover and the play row reach into
-            let below = (cover.bottom() - hero.bottom()).max(PLAY_H + 10.0 + UNDER_GAP + PLAY_H) + 22.0;
-            ui.allocate_exact_size(vec2(full, below), Sense::hover());
-            self.hero(ui, &ctx, t, &mut o, hero, &hero_resp, cover);
-            // the play row, beside the cover under the banner
-            let row = Rect::from_min_max(pos2(cover.right() + 22.0, hero.bottom() + 6.0), pos2(hero.right() - EDGE, hero.bottom() + 6.0 + PLAY_H));
-            let mut row_ui = ui.new_child(UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            let play = self.play_row(&mut row_ui, &ctx, t, &mut o);
-            // under the play button, the same size: uninstall, when the game is on this PC
-            if local::installed_here(&o.game).is_some() {
-                let at = Rect::from_min_size(pos2(play.left(), play.bottom() + UNDER_GAP), play.size());
-                let mut under = ui.new_child(UiBuilder::new().max_rect(at).layout(egui::Layout::left_to_right(egui::Align::Center)));
-                let can = !local::busy_with(id) && local::playing(id).is_none();
-                let hint = if self.storage_on() {
-                    "Back up the game's files and saves to storage, then remove them from this PC"
-                } else {
-                    "Remove the game's files from this PC"
-                };
-                if uninstall_button(&mut under, t, play.width(), can).on_hover_text(hint).clicked() {
-                    self.uninstall_ask = Some(o.game.clone());
-                }
-            }
+            let wide = ui.available_width() >= 1000.0;
+            self.top_of_page(ui, &ctx, t, &mut o);
             // the cards, inside the page's edges
             egui::Frame::NONE.inner_margin(egui::Margin::symmetric(EDGE as i8, 0)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
@@ -1730,17 +2209,30 @@ impl NexusPage {
         self.upload_dialog(&ctx, t, &mut o);
         self.picture_chooser(&ctx, t, &mut o);
         if o.deleting {
-            let head = format!("Remove \u{201c}{}\u{201d}?", o.game.title);
-            let ((yes, no), dismissed) = kit::dialog(&ctx, Id::unique("nexus-delete"), 440.0, &head, |ui| {
-                kit::paragraph(ui, "This removes the game entry, tags, images, and notes from Nexus. Local game files are not deleted.");
-                ui.horizontal(|ui| (ui.add(Button::new("Remove").danger()).clicked(), ui.add(Button::new("Cancel")).clicked())).inner
+            let head = format!("Delete \u{201c}{}\u{201d}?", name_of(o.game.id, &o.game.title));
+            let ((yes, no), dismissed) = kit::dialog(&ctx, Id::unique("nexus-delete"), 480.0, &head, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                kit::paragraph(ui, "This deletes the game and its files for good:");
+                for line in delete_lines(&o.game, o.place.as_ref()) {
+                    kit::paragraph(ui, &format!("\u{2022} {line}"));
+                }
+                if !o.game.disliked {
+                    kit::paragraph(ui, "You can add it again later, from its page or an import.");
+                }
+                if o.game.disliked {
+                    kit::paragraph(ui, "It is marked Disliked, so Nexus will remember it as a bad game and refuse to add it again. Settings \u{2192} Deleted games can undo this.");
+                } else {
+                    kit::checkbox(ui, &mut o.deleting_bad, "It is a bad game: do not add it again").on_hover_text("Nexus then refuses to add it again: from its page, a friend's library or an import. Settings \u{2192} Deleted games can undo this.");
+                }
+                ui.horizontal(|ui| (ui.add(Button::new("Delete").danger()).clicked(), ui.add(Button::new("Cancel")).clicked())).inner
             });
             if yes {
-                let id = o.game.id;
-                self.run(&ctx, move |c| Msg::Deleted(id, c.delete_game(id).map(|_| ()).map_err(|e| e.to_string())));
+                let (id, game, bad) = (o.game.id, o.game.clone(), o.deleting_bad || o.game.disliked);
+                (o.saving, o.error) = (true, None);
+                self.run(&ctx, move |c| Msg::Deleted(id, local::delete_everywhere(c, &game, bad).map(|left| (left, bad))));
             }
             if yes || no || dismissed {
-                o.deleting = false;
+                (o.deleting, o.deleting_bad) = (false, false);
             }
         }
         if back {
@@ -1750,13 +2242,82 @@ impl NexusPage {
         }
     }
 
+    /// The top of a game's page: the banner with the cover over its foot,
+    /// the play row beside it, and Uninstall under Play.
+    fn top_of_page(&mut self, ui: &mut Ui, ctx: &Context, t: &Tokens, o: &mut Open) {
+        let id = o.game.id;
+        let full = ui.available_width();
+        let wide = full >= 1000.0;
+        let hero_h = (full * 0.22).clamp(160.0, 270.0).round();
+        let (hero, hero_resp) = ui.allocate_exact_size(vec2(full, hero_h), Sense::hover());
+        let cover_w = if wide { 176.0 } else { 132.0 };
+        let cover_h = (cover_w * 4.0 / 3.0_f32).round();
+        let cover = Rect::from_min_size(pos2(hero.left() + EDGE, hero.bottom() - (cover_h * 0.62).round()), vec2(cover_w, cover_h));
+        // the room under the banner the cover and the play row reach into
+        let below = (cover.bottom() - hero.bottom()).max(PLAY_H + 10.0 + UNDER_GAP + PLAY_H) + 22.0;
+        ui.allocate_exact_size(vec2(full, below), Sense::hover());
+        self.hero(ui, ctx, t, o, hero, &hero_resp, cover);
+        // the play row, beside the cover under the banner
+        let row = Rect::from_min_max(pos2(cover.right() + 22.0, hero.bottom() + 6.0), pos2(hero.right() - EDGE, hero.bottom() + 6.0 + PLAY_H));
+        let mut row_ui = ui.new_child(UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let play = self.play_row(&mut row_ui, ctx, t, o);
+        // under the play button, the same size: uninstall, when the game is on this PC
+        if local::installed_here(&o.game).is_some() {
+            let at = Rect::from_min_size(pos2(play.left(), play.bottom() + UNDER_GAP), play.size());
+            let mut under = ui.new_child(UiBuilder::new().max_rect(at).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            let can = !local::busy_with(id) && local::playing(id).is_none();
+            if uninstall_button(&mut under, t, play.width(), can).on_hover_text("Delete the game from this PC. Your save files are kept, and put back when you install it again").clicked() {
+                self.ask_uninstall(ctx, o.game.clone());
+            }
+        }
+    }
+
+    /// The page of a game stream mode blurs: the banner, cover and gallery
+    /// blurred, Play and what says nothing of which game it is. The rest
+    /// (its words, tags, files, sources and the editor) is not drawn at
+    /// all. Gives whether Library was pressed.
+    fn veiled_page(&mut self, ui: &mut Ui, ctx: &Context, t: &Tokens, o: &mut Open) -> bool {
+        let id = o.game.id;
+        let mut back = false;
+        let bar = egui::Frame::NONE.fill(t.canvas).inner_margin(egui::Margin { left: EDGE as i8, right: EDGE as i8, top: 8, bottom: 8 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                back = ui.add(Button::new("Library").icon(&kit::icon::BACK)).clicked();
+                note(ui, "Blurred by stream mode", t);
+            });
+        });
+        ui.painter().line_segment([bar.response.rect.left_bottom(), bar.response.rect.right_bottom()], egui::Stroke::new(1.0, t.line));
+        kit::scroll::page(ui, ("nexus-game-veiled", id), |ui| {
+            self.top_of_page(ui, ctx, t, o);
+            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(EDGE as i8, 0)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 14.0;
+                if o.error.is_some() {
+                    wrapped(ui, "Something went wrong: turn stream mode off to read what.", 12.5, t.danger);
+                }
+                let width = ui.available_width();
+                kit::card(ui, 16.0, |ui| {
+                    ui.set_width(width - 34.0);
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    kit::say(ui, "This game is blurred", 14.0, BOLD, t.text);
+                    note(ui, "Its title, description, notes, tags, files and links are not shown, and it cannot be edited, while stream mode blurs it. Turn stream mode off in the status bar, or change its lists in Settings.", t);
+                });
+                self.gallery_card(ui, ctx, t, o, width);
+                ui.add_space(48.0);
+            });
+        });
+        self.gallery_viewer(ctx, t, o);
+        back
+    }
+
     /// The banner across the top fading into the page, the cover over the
     /// seam, and the title on the banner's faded foot. A picture dropped on
     /// the cover becomes the cover; anywhere else on the banner, the banner.
     #[allow(clippy::too_many_arguments)]
     fn hero(&mut self, ui: &mut Ui, ctx: &Context, t: &Tokens, o: &mut Open, hero: Rect, hero_resp: &egui::Response, cover: Rect) {
         let painter = ui.painter_at(hero.union(cover).expand(24.0));
-        let banner = banner_of(&o.game).and_then(|name| self.picture(ctx, &name));
+        let blurred = veiled(o.game.id);
+        let banner = banner_of(&o.game).and_then(|name| self.picture(ctx, &name, blurred));
         match banner {
             Some(picture) => fill_cropped(&painter, hero, picture, 0.3),
             // no picture yet: the accent, softly
@@ -1774,10 +2335,14 @@ impl NexusPage {
         } else {
             kit::paint::shadow(&painter, cover, 14.0, t.shadow_pop);
         }
-        let picture = self.picture(ctx, &o.game.cover.clone());
-        let cover_resp = kit::thumb_cell(&mut ui.new_child(UiBuilder::new().max_rect(cover)), cover.size(), kit::Cell { picture, inbox: false, selected: false, banner: None, duration: None, crop: true });
+        let picture = self.picture(ctx, &o.game.cover.clone(), blurred);
+        let cover_resp = kit::thumb_cell(&mut ui.new_child(UiBuilder::new().max_rect(cover)), cover.size(), kit::Cell { picture, inbox: false, selected: false, banner: None, duration: None, crop: true, note: None });
         if picture.is_none() {
-            paint_placeholder_cover(&painter, ctx, t, cover.shrink(2.0), &o.game.title, &o.game.developers.join(", "));
+            if blurred {
+                paint_placeholder_cover(&painter, ctx, t, cover.shrink(2.0), "", "");
+            } else {
+                paint_placeholder_cover(&painter, ctx, t, cover.shrink(2.0), &o.game.title, &o.game.developers.join(", "));
+            }
         }
         if o.draft.favourite {
             kit::paint::shimmer_border(&painter, cover.shrink(1.0), 13.5, 2.0, 0.95, o.game.id as f32, dark);
@@ -1789,13 +2354,41 @@ impl NexusPage {
         let eng = if o.game.engine.is_empty() { String::new() } else { pretty_engine(&o.game.engine) };
         let by = [o.game.developers.join(", "), eng].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
         let by = kit::text::line(ctx, &by, 13.5, SEMIBOLD, t.text_soft, 1.3);
-        let has_sites = !o.game.sources.is_empty();
+        let has_sites = !o.game.sources.is_empty() && !blurred;
         let sites_h = if has_sites { 26.0 } else { 0.0 };
         let top = hero.bottom() - 12.0 - sites_h - by.size().y - 4.0 - title.size().y;
-        painter.galley(pos2(left, top + 1.5), kit::text::wrapped(ctx, &o.game.title, 30.0, BOLD, Color32::from_black_alpha(140), 1.15, room.max(100.0)), Color32::BLACK);
-        painter.galley(pos2(left, top), title.clone(), t.text);
+        if !blurred {
+            painter.galley(pos2(left, top + 1.5), kit::text::wrapped(ctx, &o.game.title, 30.0, BOLD, Color32::from_black_alpha(140), 1.15, room.max(100.0)), Color32::BLACK);
+        }
+        kit::text::put(&painter, pos2(left, top), title.clone(), t.text, blurred);
         let by_y = top + title.size().y + 4.0;
-        painter.galley(pos2(left, by_y), by.clone(), t.text_soft);
+        // a click on the name, or on who made it, copies it (never a blurred one)
+        if !blurred {
+            let makers = o.game.developers.join(", ");
+            let makers_w = if makers.is_empty() { 0.0 } else { kit::text::line(ctx, &makers, 13.5, SEMIBOLD, t.text_soft, 1.3).size().x };
+            let spots = [
+                ("title", Rect::from_min_size(pos2(left, top), title.size()), o.game.title.clone(), "Click to copy the name", "name copied"),
+                ("makers", Rect::from_min_size(pos2(left, by_y), vec2(makers_w, by.size().y)), makers, "Click to copy who made it", "author copied"),
+            ];
+            for (what, rect, text, hint, said) in spots {
+                if text.is_empty() || rect.width() <= 0.0 {
+                    continue;
+                }
+                let r = ui.interact(rect, Id::unique(("nexus-copy", what)), Sense::click());
+                if r.clicked() {
+                    crate::clip::text(ctx, text, said);
+                }
+                if r.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                r.on_hover_text(hint);
+            }
+        }
+        kit::text::put(&painter, pos2(left, by_y), by.clone(), t.text_soft, blurred);
+        if local::installed_here(&o.game).is_some_and(|i| crate::nexus_update::has(ctx, std::path::Path::new(&i.folder)).cheats) {
+            let gap = if by.size().x > 0.0 { 8.0 } else { 0.0 };
+            paint_accent_pill(&painter, ctx, t, pos2(left + by.size().x + gap, by_y + by.size().y / 2.0 + 9.5), "cheats");
+        }
         if has_sites {
             let sites_rect = Rect::from_min_size(pos2(left, by_y + by.size().y + 6.0), vec2(room.max(100.0), 24.0));
             let mut sites_ui = ui.new_child(UiBuilder::new().max_rect(sites_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -1808,7 +2401,7 @@ impl NexusPage {
             }
         }
         // while editing: a pen on the cover and on the banner opens the chooser
-        if o.editing && o.choosing.is_none() {
+        if o.editing && o.choosing.is_none() && !blurred {
             let at_cover = Rect::from_center_size(pos2(cover.right() - 22.0, cover.top() + 22.0), Vec2::splat(32.0));
             let at_banner = Rect::from_center_size(pos2(hero.right() - EDGE - 18.0, hero.top() + 112.0), Vec2::splat(32.0));
             for (rect, what) in [(at_cover, "cover"), (at_banner, "banner")] {
@@ -1854,58 +2447,19 @@ impl NexusPage {
     fn play_row(&mut self, ui: &mut Ui, ctx: &Context, t: &Tokens, o: &mut Open) -> Rect {
         ui.spacing_mut().item_spacing.x = 26.0;
         let id = o.game.id;
-        let here = local::installed_here(&o.game).is_some();
-        let job = local::jobs().into_iter().find(|j| j.game == id && matches!(j.state, local::State::Queued | local::State::Running));
-        let best = best_archive(&o.game).cloned();
-        // a folder the server says is gone cannot be downloaded
-        let has_nas_folder = !o.game.folder.trim().is_empty() && o.place.as_ref().is_none_or(|p| p.exists);
-        let can_install = best.is_some() || has_nas_folder;
         let storage = self.storage_on();
-        let (label, icon, enabled, share) = match (&job, local::playing(id)) {
-            (_, Some(since)) => (format!("PLAYING \u{b7} {} MIN", since.elapsed().as_secs() / 60), &kit::icon::PLAY, false, None),
-            (Some(j), _) => {
-                let share = (j.total > 0).then(|| j.done as f32 / j.total as f32);
-                let word = j.what.to_uppercase();
-                let icon = if j.what.contains("upload") { &kit::icon::UPLOAD } else { &kit::icon::DOWNLOAD };
-                (share.map_or(word.clone(), |s| format!("{word} {:.0}%", s * 100.0)), icon, false, share)
-            }
-            (None, None) if here => ("PLAY".to_string(), &kit::icon::PLAY, true, None),
-            (None, None) if can_install => ("DOWNLOAD GAME".to_string(), &kit::icon::DOWNLOAD, true, None),
-            (None, None) if !storage => ("INSTALL GAME".to_string(), &kit::icon::DOWNLOAD, true, None),
-            (None, None) => ("UPLOAD TO STORAGE".to_string(), &kit::icon::UPLOAD, true, None),
+        // a folder the server says is gone cannot be downloaded
+        let has_folder = !o.game.folder.trim().is_empty() && o.place.as_ref().is_none_or(|p| p.exists);
+        let none = if storage {
+            NoFiles { label: "UPLOAD TO STORAGE", icon: &kit::icon::UPLOAD, hint: "Upload the game's files to storage: a folder, or a .zip, .7z or .rar archive", enabled: true }
+        } else {
+            NoFiles { label: "INSTALL GAME", icon: &kit::icon::DOWNLOAD, hint: "Install the game on this PC from its folder, or a .zip, .7z or .rar archive", enabled: true }
         };
-        let pressed = big_button(ui, t, &label, icon, enabled, share, false);
-        let play = pressed.rect;
-        let pressed = pressed.on_hover_text(match () {
-            _ if here => "Launch game",
-            _ if best.is_some() => "Download and unpack the latest archive from the server",
-            _ if has_nas_folder => "Copy the game's folder from the game library to this PC",
-            _ if !storage => "Install the game on this PC from its folder, or a .zip, .7z or .rar archive",
-            _ => "Upload the game's files to storage: a folder, or a .zip, .7z or .rar archive",
-        });
-        if pressed.clicked() {
-            if here {
-                if let Err(e) = local::play(ctx, &self.client, &o.game) {
-                    o.error = Some(e);
-                }
-            } else if let Some(a) = &best {
-                match install_check() {
-                    Ok(()) => local::install(ctx, &self.client, &o.game, a),
-                    Err(e) => o.error = Some(e),
-                }
-            } else if has_nas_folder {
-                match install_check() {
-                    Ok(()) => local::copy_from_nas(ctx, &self.client, &o.game),
-                    Err(e) => o.error = Some(e),
-                }
-            } else if !storage {
-                o.uploading = Some(UploadDialog::install_here(o.game.version.clone()));
-            } else {
-                o.uploading = Some(UploadDialog::new(o.game.version.clone()));
-            }
-        }
-        if local::playing(id).is_some() || job.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(500));
+        let (play, pressed) = play_or_get(ui, ctx, t, &self.client, &o.game, has_folder, &none);
+        match pressed {
+            PlayPress::Nothing => {}
+            PlayPress::Failed(e) => o.error = Some(e),
+            PlayPress::NoFiles => o.uploading = Some(if storage { UploadDialog::new(o.game.version.clone()) } else { UploadDialog::install_here(o.game.version.clone()) }),
         }
         // Sleek circular Favorite toggle beside the big Play/Install button.
         let fav_btn = hero_fav_button(ui, t, o.draft.favourite, id as f32);
@@ -1925,8 +2479,9 @@ impl NexusPage {
         if hyrust_has_update(&o.game) {
             stat_tinted(ui, t, "LATEST", &o.game.version, t.accent);
         }
-        if !o.game.archives.is_empty() {
-            stat(ui, t, "ARCHIVES", &format!("{}", o.game.archives.len()));
+        let archives = o.game.archives.iter().filter(|a| a.kind != local::SAVES).count();
+        if archives > 0 {
+            stat(ui, t, "ARCHIVES", &archives.to_string());
         }
         play
     }
@@ -1974,22 +2529,35 @@ impl NexusPage {
         let kept: Vec<(usize, String)> = shots.iter().enumerate().filter(|(_, s)| !s.is_empty() && !s.contains("://")).map(|(i, s)| (i, s.clone())).collect();
         let waiting = shots.len() - kept.len();
         let id = o.game.id;
+        let adding = o.adding_pictures;
+        let mut choose = false;
         let card = ui.scope(|ui| kit::card(ui, 16.0, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
-            kit::say(ui, "Gallery", 14.0, BOLD, t.text);
-            if kept.is_empty() {
-                note(ui, if waiting > 0 { "Screenshots will be fetched on the next update check. Drop images here to add manually." } else { "No screenshots yet. Drop images here to add them." }, t);
-                return;
-            }
-            let inner = width - 32.0;
+            let inner = width - 34.0;
+            ui.horizontal(|ui| {
+                kit::say(ui, "Gallery", 14.0, BOLD, t.text);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = match adding {
+                        0 => "Add images".to_string(),
+                        1 => "Adding an image\u{2026}".to_string(),
+                        n => format!("Adding {n} images\u{2026}"),
+                    };
+                    if crate::choose::AVAILABLE {
+                        choose = ui.add(Button::new(&label).small().icon(&kit::icon::PLUS).enabled(adding == 0)).on_hover_text("Choose pictures from this PC").clicked();
+                    } else if adding > 0 {
+                        note(ui, &label, t);
+                    }
+                });
+            });
             let per_row = ((inner + 10.0) / 230.0).floor().max(1.0);
             let w = ((inner - 10.0 * (per_row - 1.0)) / per_row).floor();
             let size = vec2(w, (w * 9.0 / 16.0).round());
+            if !kept.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
                 for (i, name) in &kept {
-                    let picture = self.picture(ctx, name);
-                    let r = kit::thumb_cell(ui, size, kit::Cell { picture, inbox: false, selected: false, banner: None, duration: None, crop: true });
+                    let picture = self.picture(ctx, name, veiled(id));
+                    let r = kit::thumb_cell(ui, size, kit::Cell { picture, inbox: false, selected: false, banner: None, duration: None, crop: true, note: None });
                     // Remove button shown on hover (or in edit mode)
                     let asked = o.confirm.as_deref() == Some(&format!("shot:{name}"));
                     let x = Rect::from_center_size(r.rect.right_top() + vec2(-18.0, 18.0), vec2(24.0, 24.0));
@@ -2009,8 +2577,10 @@ impl NexusPage {
                         if asked {
                             o.confirm = None;
                             let name = name.clone();
-                            o.saving = true;
-                            self.run(ctx, move |c| Msg::Saved(c.remove_game_screenshot(id, &name).map_err(|e| e.to_string())));
+                            self.run(ctx, move |c| match c.remove_game_screenshot(id, &name) {
+                                Ok(game) => Msg::Gallery(id, Some(game), Vec::new()),
+                                Err(e) => Msg::Gallery(id, None, vec![e.to_string()]),
+                            });
                         } else {
                             o.confirm = Some(format!("shot:{name}"));
                         }
@@ -2025,32 +2595,39 @@ impl NexusPage {
                     }
                 }
             });
-            if waiting > 0 {
-                note(ui, &format!("{waiting} remote screenshot(s) pending download."), t);
             }
-            if o.editing {
-                note(ui, "Drop image files onto this card to add screenshots.", t);
+            // always there, so there is somewhere to add the next one
+            let words = if crate::choose::AVAILABLE { "Drop images here, or click to choose" } else { "Drop images here" };
+            let (area, _) = kit::drop_area(ui, vec2(inner, if kept.is_empty() { 96.0 } else { 52.0 }), words, "Release to add them");
+            choose |= area.clicked() && crate::choose::AVAILABLE && adding == 0;
+            if waiting > 0 {
+                note(ui, &format!("{waiting} more from the game's page will be fetched on the next update check."), t);
             }
         }));
+        if choose {
+            let owner = crate::choose::owner();
+            let (tx, c, ctx) = (self.tx.clone(), self.client.clone(), ctx.clone());
+            o.adding_pictures = 1;
+            std::thread::spawn(move || {
+                let msg = match crate::choose::pictures(owner, "Choose pictures for the gallery") {
+                    Ok(paths) if paths.is_empty() => Msg::Gallery(id, None, Vec::new()),
+                    Ok(paths) => add_to_gallery(&c, id, paths),
+                    Err(e) => Msg::Gallery(id, None, vec![e]),
+                };
+                let _ = tx.send(msg);
+                ctx.request_repaint();
+            });
+        }
         // Images dropped on the card join the gallery (ignored while Upload dialog is open).
-        if o.uploading.is_none() && self.manual.is_none() {
+        if o.uploading.is_none() && o.choosing.is_none() && self.manual.is_none() && adding == 0 {
             let rect = card.response.rect;
             if ctx.input(|i| !i.raw.hovered_files.is_empty()) && ui.rect_contains_pointer(rect) {
                 ui.painter().rect_stroke(rect, 16.0, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
             }
             let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
             if !dropped.is_empty() && ui.rect_contains_pointer(rect) {
-                o.saving = true;
-                self.run(ctx, move |c| {
-                    let mut last = Err("No images added.".to_string());
-                    for path in dropped {
-                        last = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())).and_then(|b| c.add_game_screenshot(id, b).map_err(|e| e.to_string()));
-                        if last.is_err() {
-                            break;
-                        }
-                    }
-                    Msg::Saved(last)
-                });
+                o.adding_pictures = dropped.len();
+                self.run(ctx, move |c| add_to_gallery(c, id, dropped));
             }
         }
     }
@@ -2064,8 +2641,9 @@ impl NexusPage {
             return;
         };
         let name = o.game.screenshots[at].clone();
-        let picture = self.picture(ctx, &name);
-        o.viewing = paint_gallery_lightbox(ctx, t, Id::unique("nexus-gallery"), &o.game.title, picture, place, kept.len()).map(|next| kept[next]);
+        let blurred = veiled(o.game.id);
+        let picture = self.picture(ctx, &name, blurred);
+        o.viewing = paint_gallery_lightbox(ctx, t, Id::unique("nexus-gallery"), if blurred { "" } else { &o.game.title }, picture, place, kept.len()).map(|next| kept[next]);
     }
 
     /// Right column: read-only Details/Tags/Sources by default, or edit form when `o.editing`.
@@ -2088,12 +2666,7 @@ impl NexusPage {
                 kit::labelled(ui, "Category", |ui| kit::select(ui, "nexus-category", &mut d.category, &CATEGORIES_SAID, half));
             });
             kit::labelled_field(ui, "Engine", Field::new(&mut d.engine).hint("Ren'Py, Unity, RPGM\u{2026}").width(width - 32.0));
-            kit::labelled(ui, &format!("Rating: {}", if d.rating > 0.0 { format!("{:.1} / 5", d.rating) } else { "Unrated".into() }), |ui| {
-                let r = kit::slider(ui, &mut d.rating, 0.0..=5.0, Some(width - 32.0));
-                if r.changed() {
-                    d.rating = (d.rating * 2.0).round() / 2.0;
-                }
-            });
+            kit::labelled(ui, &rating_said(d.rating), |ui| kit::stars(ui, &mut d.rating));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
                 kit::checkbox(ui, &mut d.favourite, "Favorite");
@@ -2127,7 +2700,7 @@ impl NexusPage {
                     kit::tag_chip(ui, &tag);
                 }
             });
-            note(ui, "Use collection:<name> to add to a collection.", t);
+            note(ui, "Collections are made and filled with the Collections button (a collection:<name> tag here does the same).", t);
         });
         kit::card(ui, 16.0, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
@@ -2191,7 +2764,7 @@ impl NexusPage {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
                         for name in list {
-                            let picture = self.picture(ctx, name);
+                            let picture = self.picture(ctx, name, veiled(id));
                             let (rect, resp) = ui.allocate_exact_size(cell, Sense::click());
                             let p = ui.painter_at(rect.expand(3.0));
                             match picture {
@@ -2476,11 +3049,6 @@ impl NexusPage {
                 if g.disliked {
                     kit::chip(ui, "Disliked", Chip::Warn, false);
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(Button::new("Edit").small().icon(&kit::icon::EDIT)).clicked() {
-                        o.editing = true;
-                    }
-                });
             });
             let status_idx = PROGRESS.iter().position(|p| *p == g.progress).unwrap_or(0);
             detail_row(ui, t, "Status", PROGRESS_SAID[status_idx], t.text);
@@ -2492,17 +3060,17 @@ impl NexusPage {
             if !g.engine.is_empty() {
                 detail_row(ui, t, "Engine", &pretty_engine(&g.engine), t.text);
             }
-            if g.rating > 0.0 {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    kit::say(ui, "Rating", 12.5, REGULAR, t.muted);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        kit::say(ui, &format!("{:.1} / 5", g.rating), 12.5, SEMIBOLD, t.text);
-                        let (star_r, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                        kit::icon::paint(ui.painter(), &kit::icon::STAR_FILLED, star_r.center(), kit::tokens::hex(0xffd166));
-                    });
+            // rated here at once, no editor needed
+            ui.horizontal(|ui| {
+                kit::say(ui, "Rating", 12.5, REGULAR, t.muted);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if kit::stars(ui, &mut o.game.rating).changed() {
+                        o.draft.rating = o.game.rating;
+                        let body = GameBody { rating: Some(o.game.rating), ..Default::default() };
+                        self.run(ctx, move |c| Msg::Rated(id, c.edit_game(id, &body, Some(crate::shell::client_id())).map_err(|e| e.to_string())));
+                    }
                 });
-            }
+            });
             if !g.your_version.is_empty() {
                 detail_row(ui, t, "Installed version", &g.your_version, t.text);
             }
@@ -2545,7 +3113,7 @@ impl NexusPage {
                                 .on_hover_text("Re-fetch images and metadata from source URLs")
                                 .clicked()
                             {
-                                self.run(ctx, move |c| Msg::Said(c.nexus_refetch(vec![id]).map(|k| format!("Queued: {}", k.title)).map_err(|e| e.to_string())));
+                                self.run(ctx, move |c| Msg::Said(c.nexus_refetch(vec![id]).map(|k| queued(&k)).map_err(|e| e.to_string())));
                             }
                         });
                     }
@@ -2578,7 +3146,7 @@ impl NexusPage {
     fn quick(&mut self, ctx: &Context, play: bool, game: Game) {
         if play {
             if let Err(e) = local::play(ctx, &self.client, &game) {
-                self.error = Some(format!("{}: {e}", game.title));
+                self.error = Some(format!("{}: {e}", name_of(game.id, &game.title)));
             }
             return;
         }
@@ -2655,11 +3223,7 @@ impl NexusPage {
                     kit::labelled_field(ui, "Installed version", Field::new(&mut d.your_version).width(half));
                     kit::labelled_field(ui, "Launch executable", Field::new(&mut d.launch).hint("Game.exe").width(half));
                 });
-                kit::labelled(ui, &format!("Rating: {}", if d.rating > 0.0 { format!("{:.1} / 5", d.rating) } else { "Unrated".into() }), |ui| {
-                    if kit::slider(ui, &mut d.rating, 0.0..=5.0, Some(w)).changed() {
-                        d.rating = (d.rating * 2.0).round() / 2.0;
-                    }
-                });
+                kit::labelled(ui, &rating_said(d.rating), |ui| kit::stars(ui, &mut d.rating));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     kit::checkbox(ui, &mut d.favourite, "Favorite");
@@ -2693,7 +3257,7 @@ impl NexusPage {
             let owner = crate::choose::owner();
             self.run(ctx, move |_| {
                 let chosen = if slot == 2 {
-                    crate::choose::files(owner, "Choose pictures for the gallery")
+                    crate::choose::pictures(owner, "Choose pictures for the gallery")
                 } else {
                     crate::choose::one(owner, if slot == 0 { "Choose the cover" } else { "Choose the banner" }, "Pictures", PICTURE_FILES).map(|p| p.into_iter().collect())
                 };
@@ -2739,7 +3303,44 @@ impl NexusPage {
         }
     }
 
+    /// Translate, or ask first when a game not started from Nexus runs.
+    fn translate(&mut self, ctx: &Context, game: &Game, folder: &std::path::Path, over: bool) -> Result<(), String> {
+        match crate::translate::outside_game() {
+            Some(what) => {
+                self.translate_ask = Some((game.clone(), folder.to_path_buf(), what, over));
+                Ok(())
+            }
+            None => crate::translate::start(ctx, game, folder.to_path_buf(), over),
+        }
+    }
+
     fn dialogs(&mut self, ctx: &Context, t: &Tokens) {
+        if let Some((game, folder)) = self.over_ask.take() {
+            let ((yes, no), dismissed) = kit::dialog(ctx, Id::unique("nexus-translate-over"), 480.0, "Translate from the beginning?", |ui| {
+                ui.spacing_mut().item_spacing.y = 12.0;
+                kit::paragraph(ui, "Every line is translated again, which can take hours for a big game. The translated copy you have stays playable as it is until the new translation is finished, then it is replaced.");
+                note(ui, "The work done so far is set aside, not deleted. Characters you corrected yourself are kept.", t);
+                ui.horizontal(|ui| (ui.add(Button::new("Start over").primary()).clicked(), ui.add(Button::new("Cancel")).clicked())).inner
+            });
+            if yes && let Err(e) = self.translate(ctx, &game, &folder, true) {
+                self.said = Some((e, true));
+            }
+            if !(yes || no || dismissed) {
+                self.over_ask = Some((game, folder));
+            }
+        }
+        if let Some((game, folder, what, over)) = self.translate_ask.take() {
+            let ((yes, no), dismissed) = kit::dialog(ctx, Id::unique("nexus-translate-ask"), 460.0, "A game is running", |ui| {
+                kit::paragraph(ui, &format!("{what} looks to be running, and it was not started from Nexus. Translating keeps the graphics card busy for a long while: the game may stutter, and the translation goes slowly. Translate anyway?"));
+                ui.horizontal(|ui| (ui.add(Button::new("Translate anyway").primary()).clicked(), ui.add(Button::new("Cancel")).clicked())).inner
+            });
+            if yes && let Err(e) = crate::translate::start(ctx, &game, folder.clone(), over) {
+                self.said = Some((e, true));
+            }
+            if !(yes || no || dismissed) {
+                self.translate_ask = Some((game, folder, what, over));
+            }
+        }
         if let Some(mut a) = self.adding.take() {
             let mut by_hand = false;
             let ((add, cancel), dismissed) = kit::dialog(ctx, Id::unique("nexus-add"), 560.0, "Add game", |ui| {
@@ -2754,8 +3355,9 @@ impl NexusPage {
                     wrapped(ui, e, 12.5, t.danger);
                 }
                 let ok = looks_like_page(&a.url) && !a.busy;
+                let again = a.deleted.as_deref() == Some(a.url.trim());
                 ui.horizontal(|ui| {
-                    let add = ui.add(Button::new("Add").primary().enabled(ok)).clicked() || (enter && ok);
+                    let add = ui.add(Button::new(if again { "Add anyway" } else { "Add" }).primary().enabled(ok)).clicked() || (enter && ok && !again);
                     by_hand = ui.add(Button::new("Add manually\u{2026}").enabled(!a.busy)).clicked();
                     let cancel = ui.add(Button::new("Cancel")).clicked();
                     if a.busy {
@@ -2769,7 +3371,8 @@ impl NexusPage {
                 a.busy = true;
                 a.error = None;
                 let url = a.url.trim().to_string();
-                self.run(ctx, move |c| Msg::AddedFrom(c.add_game_from_url(&url).map(Box::new).map_err(|e| e.to_string())));
+                let again = a.deleted.as_deref() == Some(url.as_str());
+                self.run(ctx, move |c| Msg::AddedFrom(c.add_game_from_url(&url, again).map(Box::new).map_err(|e| e.to_string())));
             }
             if by_hand {
                 self.manual = Some(Manual::new(&a.url));
@@ -2780,33 +3383,294 @@ impl NexusPage {
         self.manual_dialog(ctx, t);
         self.server_browser(ctx, t);
         self.uninstall_dialog(ctx);
+        self.collections_dialog(ctx, t);
         self.card_menu(ctx);
     }
 
-    /// Asks before a game is backed up to the server and removed here.
+    /// Ask before uninstalling, looking for the game's saves meanwhile.
+    fn ask_uninstall(&mut self, ctx: &Context, game: Game) {
+        let id = game.id;
+        self.uninstall_ask = Some((game.clone(), None));
+        self.run(ctx, move |_| Msg::SavesFound(id, local::look_for_saves(&game).map(|f| (f.files(), f.bytes()))));
+    }
+
+    /// Asks before a game is removed here: its saves are kept, nothing else.
     fn uninstall_dialog(&mut self, ctx: &Context) {
-        let Some(game) = self.uninstall_ask.take() else { return };
-        let head = format!("Uninstall \u{201c}{}\u{201d}?", game.title);
-        let storage = self.storage_on();
+        let Some((game, found)) = self.uninstall_ask.take() else { return };
+        let t = kit::tokens(ctx);
+        let head = if Scope::Nexus.covered(game.id as u32) { "Uninstall this game?".to_string() } else { format!("Uninstall \u{201c}{}\u{201d}?", game.title) };
         let ((yes, no), dismissed) = kit::dialog(ctx, Id::unique("nexus-uninstall"), 440.0, &head, |ui| {
-            if storage {
-                kit::paragraph(ui, "The game's folder and its saves are zipped, uploaded to storage and checked there, then removed from this PC. Install it again any time to carry on.");
-            } else {
-                kit::paragraph(ui, "The game's folder is deleted from this PC. Storage is off, so nothing is backed up first: saves inside the game's folder go with it. Save folders elsewhere (Ren'Py's, Unity's) are kept.");
+            ui.spacing_mut().item_spacing.y = 12.0;
+            kit::paragraph(ui, "The game is deleted from this PC. Only your save files are kept, and they are put back by themselves when you install it again.");
+            match &found {
+                None => note(ui, "Looking for save files\u{2026}", &t),
+                Some(Ok((0, _))) => wrapped(ui, "No save files were found. If this game has saves, they are deleted with it.", 12.5, t.danger),
+                Some(Ok((n, bytes))) => note(ui, &format!("{n} save file{} found ({}).", if *n == 1 { "" } else { "s" }, size(*bytes)), &t),
+                Some(Err(e)) => wrapped(ui, &format!("The save files could not be read: {e}"), 12.5, t.danger),
+            }
+            if best_archive(&game).is_none() && game.folder.trim().is_empty() {
+                note(ui, "The server has no copy of this game: to play it again you would have to get it again.", &t);
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let yes = ui.add(Button::new(if storage { "Back up & uninstall" } else { "Uninstall" }).danger()).clicked();
+                let yes = ui.add(Button::new("Uninstall").danger().enabled(matches!(found, Some(Ok(_))))).clicked();
                 (yes, ui.add(Button::new("Cancel")).clicked())
             })
             .inner
         });
-        if yes && storage {
+        if yes {
             local::uninstall(ctx, &self.client, &game);
-        } else if yes {
-            local::remove_here(ctx, &self.client, &game);
         } else if !(no || dismissed) {
-            self.uninstall_ask = Some(game);
+            self.uninstall_ask = Some((game, found));
+        }
+    }
+
+    /// Open the Collections dialog, reading the collections afresh.
+    fn collect(&mut self, ctx: &Context, dialog: Collecting) {
+        self.collecting = Some(dialog);
+        self.run(ctx, |c| Msg::Collections(c.game_collections().map_err(|e| e.to_string())));
+    }
+
+    /// The Collections dialog. For one game: a tick for each collection.
+    /// For the games picked in the library: Add and Remove for each. The
+    /// field makes a collection with the game or games in it.
+    fn collections_dialog(&mut self, ctx: &Context, t: &Tokens) {
+        let Some(mut c) = self.collecting.take() else { return };
+        enum Act {
+            Create(String),
+            Put(String, bool),
+        }
+        let mut act = None;
+        let head = match &c.game {
+            Some((id, title, _)) => format!("Collections for \u{201c}{}\u{201d}", name_of(*id, title)),
+            None => format!("Collections for {} game{}", commas(c.many.len() as u64), if c.many.len() == 1 { "" } else { "s" }),
+        };
+        let list = self.collections.clone();
+        let ((close, enter), dismissed) = kit::dialog(ctx, Id::unique("nexus-collections"), 460.0, &head, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            match &c.game {
+                Some(_) => note(ui, "Tick the collections this game is in. A game can be in any number of them.", t),
+                None => note(ui, "Add puts every picked game in the collection; Remove takes them out of it. A game can be in any number of them.", t),
+            }
+            match &list {
+                None => note(ui, "Loading\u{2026}", t),
+                Some(l) if l.is_empty() => note(ui, "No collections yet. Name the first one below.", t),
+                Some(l) => {
+                    kit::scroll::area(ui, egui::ScrollArea::vertical().id_salt("nexus-collections-list").max_height(320.0).auto_shrink([false, true]), |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        for col in l {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let games = format!("{} game{}", col.games, if col.games == 1 { "" } else { "s" });
+                                match &c.game {
+                                    Some((_, _, tags)) => {
+                                        let tag = collection_tag(&col.name);
+                                        let mut on = tags.iter().any(|x| x.replace('_', " ") == tag);
+                                        ui.add_enabled_ui(!c.busy, |ui| {
+                                            if kit::checkbox(ui, &mut on, &col.name).changed() {
+                                                act = Some(Act::Put(col.name.clone(), on));
+                                            }
+                                        });
+                                        note(ui, &games, t);
+                                    }
+                                    None => {
+                                        kit::say(ui, &col.name, 13.0, SEMIBOLD, t.text);
+                                        note(ui, &games, t);
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.add(Button::new("Remove").small().enabled(!c.busy)).on_hover_text("Take the picked games out of this collection").clicked() {
+                                                act = Some(Act::Put(col.name.clone(), false));
+                                            }
+                                            if ui.add(Button::new("Add").small().primary().enabled(!c.busy)).on_hover_text("Put the picked games in this collection").clicked() {
+                                                act = Some(Act::Put(col.name.clone(), true));
+                                            }
+                                        });
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+            let r = kit::labelled_field(ui, "New collection", Field::new(&mut c.new).hint("Its name").width(428.0));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if let Some(e) = &c.error {
+                wrapped(ui, e, 12.5, t.danger);
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let ok = !c.new.trim().is_empty() && !c.busy;
+                let make = ui.add(Button::new("Create and add").primary().enabled(ok)).clicked() || (enter && ok);
+                if make {
+                    act = Some(Act::Create(c.new.trim().to_string()));
+                }
+                let close = ui.add(Button::new("Close")).clicked();
+                if c.busy {
+                    note(ui, "Saving\u{2026}", t);
+                }
+                (close, enter)
+            })
+            .inner
+        });
+        let keep = !(close || (dismissed && !enter));
+        if let Some(act) = act {
+            c.busy = true;
+            let (name, add) = match act {
+                Act::Create(name) => (name, true),
+                Act::Put(name, on) => (name, on),
+            };
+            match c.game.as_ref().map(|g| g.0) {
+                Some(id) => self.run(ctx, move |cl| Msg::Collected(cl.collect_games(&name, &[id], add).and_then(|l| Ok((l, cl.game(id)?))).map_err(|e| e.to_string()))),
+                None => {
+                    let ids = c.many.clone();
+                    self.run(ctx, move |cl| {
+                        let n = ids.len();
+                        let said = format!("{n} game{} {} \u{201c}{name}\u{201d}", if n == 1 { "" } else { "s" }, if add { "added to" } else { "taken out of" });
+                        Msg::CollectedMany(cl.collect_games(&name, &ids, add).map(|l| (l, said)).map_err(|e| e.to_string()))
+                    });
+                }
+            }
+        }
+        if keep {
+            self.collecting = Some(c);
+        }
+    }
+
+    // ------------------------------------------------------------ collections
+
+    /// The Collections page: a field to make one, then every collection
+    /// with how many games it has, Show games (the library filtered to it)
+    /// and Delete (its games stay).
+    fn collections_page(&mut self, ui: &mut Ui, t: &Tokens) {
+        let ctx = ui.ctx().clone();
+        if !self.collections_asked {
+            self.collections_asked = true;
+            self.run(&ctx, |c| Msg::Collections(c.game_collections().map_err(|e| e.to_string())));
+        }
+        enum Act {
+            Create(String),
+            Show(String),
+            Delete(String),
+        }
+        let mut act = None;
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            kit::say(ui, "Collections", 18.0, BOLD, t.text);
+            let r = Field::new(&mut self.col.new).hint("New collection's name").width(260.0).id(Id::unique("nexus-collection-new")).show(ui);
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let ok = !self.col.new.trim().is_empty() && !self.col.busy;
+            if ui.add(Button::new("Create").primary().enabled(ok)).clicked() || (enter && ok) {
+                act = Some(Act::Create(self.col.new.trim().to_string()));
+            }
+        });
+        if let Some(e) = &self.col.error {
+            wrapped(ui, e, 12.5, t.danger);
+        }
+        note(ui, "A collection is a set of games you name. To fill one, press Select in the library, pick the games, then \u{201c}Add to collection\u{201d}; or use Collections on a game's page or its right-click menu. Deleting a collection leaves its games.", t);
+        ui.add_space(8.0);
+        let list = self.collections.clone();
+        let busy = self.col.busy;
+        let mut sure = self.col.sure.clone();
+        kit::scroll::page(ui, "nexus-collections", |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            match &list {
+                None => {
+                    kit::empty(ui, "Loading collections\u{2026}");
+                }
+                Some(l) if l.is_empty() => {
+                    kit::empty(ui, "No collections yet");
+                }
+                Some(l) => {
+                    for col in l {
+                        kit::card(ui, 14.0, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                kit::say(ui, &col.name, 14.0, SEMIBOLD, t.text);
+                                note(ui, &format!("{} game{}", commas(col.games), if col.games == 1 { "" } else { "s" }), t);
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let asked = sure.as_deref() == Some(col.name.as_str());
+                                    if ui.add(Button::new(if asked { "Delete it?" } else { "Delete" }).small().danger().enabled(!busy)).on_hover_text("Delete the collection. Its games stay in Nexus.").clicked() {
+                                        if asked {
+                                            act = Some(Act::Delete(col.name.clone()));
+                                        } else {
+                                            sure = Some(col.name.clone());
+                                        }
+                                    }
+                                    if ui.add(Button::new("Show games").small()).on_hover_text("The library, showing only this collection's games").clicked() {
+                                        act = Some(Act::Show(col.name.clone()));
+                                    }
+                                });
+                            });
+                        });
+                    }
+                }
+            }
+            ui.add_space(40.0);
+        });
+        self.col.sure = sure;
+        match act {
+            Some(Act::Show(name)) => {
+                // as a search term: spaces are underscores
+                self.terms = collection_tag(&name).replace(' ', "_");
+                self.library();
+                self.search(&ctx);
+            }
+            Some(Act::Delete(name)) => {
+                self.col.busy = true;
+                self.run(&ctx, move |cl| Msg::Collections(cl.delete_game_collection(&name).map_err(|e| e.to_string())));
+            }
+            Some(Act::Create(name)) => {
+                self.col.busy = true;
+                self.run(&ctx, move |cl| Msg::Collections(cl.create_game_collection(&name).map_err(|e| e.to_string())));
+            }
+            None => {}
+        }
+    }
+
+    // ------------------------------------------------------------ picking
+
+    /// The bar over the library while games are being picked: how many,
+    /// and what can be done with them together.
+    fn pick_bar(&mut self, ui: &mut Ui, ctx: &Context, t: &Tokens, shown: &[GameCard]) {
+        let n = self.picked.len();
+        let ids: Vec<u64> = self.picked.iter().copied().collect();
+        let free = self.collecting.is_none() && self.adding.is_none() && self.manual.is_none();
+        let mut done = free && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            kit::say(ui, &format!("{} selected", commas(n as u64)), 13.0, SEMIBOLD, t.text);
+            if ui.add(Button::new("Select all").small()).on_hover_text("Every game the library shows now").clicked() {
+                self.picked.extend(shown.iter().map(|g| g.id));
+            }
+            if ui.add(Button::new("Select none").small().enabled(n > 0)).clicked() {
+                self.picked.clear();
+                self.anchor = None;
+            }
+            if ui.add(Button::new("Add to collection\u{2026}").small().primary().enabled(n > 0)).on_hover_text("Put the picked games in a collection, or take them out of one").clicked() {
+                self.collect(ctx, Collecting { many: ids.clone(), ..Default::default() });
+            }
+            for (label, on) in [("Add to favorites", true), ("Remove from favorites", false)] {
+                if ui.add(Button::new(label).small().enabled(n > 0)).clicked() {
+                    let (ids, body) = (ids.clone(), GameBody { favourite: Some(on), ..Default::default() });
+                    self.run(ctx, move |c| {
+                        let n = ids.len();
+                        for id in ids {
+                            if let Err(e) = c.edit_game(id, &body, Some(crate::shell::client_id())) {
+                                return Msg::Batch(Err(e.to_string()));
+                            }
+                        }
+                        Msg::Batch(Ok(format!("{n} game{} {}", if n == 1 { "" } else { "s" }, if on { "added to favorites" } else { "removed from favorites" })))
+                    });
+                }
+            }
+            if ui.add(Button::new("Done").small()).on_hover_text("Stop picking (Esc)").clicked() {
+                done = true;
+            }
+        });
+        if done {
+            self.selecting = false;
+            self.picked.clear();
+            self.anchor = None;
         }
     }
 
@@ -2814,7 +3678,8 @@ impl NexusPage {
     /// lines that fit the game as it stands.
     fn card_menu(&mut self, ctx: &Context) {
         let id = card_menu_id();
-        let Some(g) = kit::about::<GameCard>(ctx, id) else { return };
+        let Some(g) = kit::about::<GameCard>(ctx, id).filter(|g| !hidden(g.id)) else { return };
+        let title = name_of(g.id, &g.title);
         let here = !g.installed_on.is_empty() && g.installed_on.eq_ignore_ascii_case(&local::this_pc());
         let stored = g.archives > 0 || g.has_folder;
         let busy = local::busy_with(g.id);
@@ -2827,6 +3692,7 @@ impl NexusPage {
             Upload,
             InstallFrom,
             Edit,
+            Collect,
             Refetch,
             Local,
             Storage,
@@ -2844,6 +3710,7 @@ impl NexusPage {
         }
         let mut more: Vec<(Line, MenuItem)> = vec![
             (Line::Edit, MenuItem::new("Edit game").icon(&kit::icon::EDIT)),
+            (Line::Collect, MenuItem::new("Collections\u{2026}").icon(&kit::icon::FOLDER)),
             (Line::Refetch, MenuItem::new("Refresh metadata").icon(&kit::icon::REFRESH)),
         ];
         let mut folders: Vec<(Line, MenuItem)> = Vec::new();
@@ -2865,7 +3732,7 @@ impl NexusPage {
             }
             let (a, items): (Vec<Line>, Vec<MenuItem>) = group.into_iter().unzip();
             acts.push(a);
-            sections.push(MenuSection { title: (n == 0).then_some(g.title.as_str()), items });
+            sections.push(MenuSection { title: (n == 0).then_some(title.as_str()), items });
         }
         let Some((s, i)) = kit::context_menu(ctx, id, &sections) else { return };
         let gid = g.id;
@@ -2880,6 +3747,7 @@ impl NexusPage {
                     Line::Upload => CardAct::Upload,
                     Line::InstallFrom => CardAct::InstallFrom,
                     Line::Edit => CardAct::Edit,
+                    Line::Collect => CardAct::Collect,
                     _ => CardAct::OpenLocal,
                 };
                 self.run(ctx, move |c| Msg::Menu(act, c.game(gid).map_err(|e| e.to_string())));
@@ -2888,16 +3756,17 @@ impl NexusPage {
     }
 
     /// A line of a card's menu, now the game is read.
-    fn menu_act(&mut self, _ctx: &Context, act: CardAct, game: Game) {
+    fn menu_act(&mut self, ctx: &Context, act: CardAct, game: Game) {
         match act {
-            CardAct::Uninstall => self.uninstall_ask = Some(game),
+            CardAct::Uninstall => self.ask_uninstall(ctx, game),
+            CardAct::Collect => self.collect(ctx, Collecting::of(&game)),
             CardAct::OpenLocal => match local::installed_here(&game) {
                 Some(install) => {
-                    if let Err(e) = show_folder(&install.folder) {
+                    if let Err(e) = show_folder(&local::home(std::path::Path::new(&install.folder)).to_string_lossy()) {
                         self.error = Some(e);
                     }
                 }
-                None => self.error = Some(format!("{} is not installed on this PC.", game.title)),
+                None => self.error = Some(format!("{} is not installed on this PC.", name_of(game.id, &game.title))),
             },
             CardAct::Upload | CardAct::InstallFrom | CardAct::Edit => {
                 let mut o = open_of(game);
@@ -2906,12 +3775,15 @@ impl NexusPage {
                     CardAct::InstallFrom => o.uploading = Some(UploadDialog::install_here(o.game.version.clone())),
                     _ => o.editing = true,
                 }
-                (self.downloads_view, self.settings_view) = (false, false);
+                (self.downloads_view, self.settings_view, self.collections_view) = (false, false, false);
                 self.open = Some(o);
             }
         }
     }
 }
+
+/// How many save files an uninstall would keep, and their size.
+type SavesFound = Result<(usize, u64), String>;
 
 /// A game's page's side margins.
 pub(crate) const EDGE: f32 = 28.0;
@@ -3042,12 +3914,78 @@ fn uninstall_button(ui: &mut Ui, t: &Tokens, w: f32, enabled: bool) -> egui::Res
     resp
 }
 
+/// The play button of a game there are no files of, here or on the server.
+pub(crate) struct NoFiles {
+    pub label: &'static str,
+    pub icon: &'static kit::icon::Icon,
+    pub hint: &'static str,
+    pub enabled: bool,
+}
+
+pub(crate) enum PlayPress {
+    Nothing,
+    Failed(String),
+    /// Pressed with no files to play or download ([`NoFiles`]).
+    NoFiles,
+}
+
+/// The large play button: Play when the game is on this PC, Download when
+/// the server has its files (an archive, or `has_folder`), what is happening
+/// to it while something is, else `none`. It does what it says, and gives
+/// where it is.
+pub(crate) fn play_or_get(ui: &mut Ui, ctx: &Context, t: &Tokens, client: &Client, game: &Game, has_folder: bool, none: &NoFiles) -> (Rect, PlayPress) {
+    let id = game.id;
+    let here = local::installed_here(game).is_some();
+    let job = local::jobs().into_iter().find(|j| j.game == id && matches!(j.state, local::State::Queued | local::State::Running));
+    let best = best_archive(game);
+    let (label, icon, enabled, share) = match (&job, local::playing(id)) {
+        (_, Some(since)) => (format!("PLAYING \u{b7} {} MIN", since.elapsed().as_secs() / 60), &kit::icon::PLAY, false, None),
+        (Some(j), _) => {
+            let share = (j.total > 0).then(|| j.done as f32 / j.total as f32);
+            let word = j.what.to_uppercase();
+            let icon = if j.what.contains("upload") { &kit::icon::UPLOAD } else { &kit::icon::DOWNLOAD };
+            (share.map_or(word.clone(), |s| format!("{word} {:.0}%", s * 100.0)), icon, false, share)
+        }
+        (None, None) if local::updating(id).is_some() => ("UPDATING".to_string(), &kit::icon::REFRESH, false, None),
+        (None, None) if here => ("PLAY".to_string(), &kit::icon::PLAY, true, None),
+        (None, None) if best.is_some() || has_folder => ("DOWNLOAD GAME".to_string(), &kit::icon::DOWNLOAD, true, None),
+        (None, None) => (none.label.to_string(), none.icon, none.enabled, None),
+    };
+    let idle = job.is_none() && local::playing(id).is_none() && local::updating(id).is_none();
+    let nothing = idle && !here && best.is_none() && !has_folder;
+    let resp = big_button(ui, t, &label, icon, enabled, share, nothing && !none.enabled);
+    let rect = resp.rect;
+    let resp = resp.on_hover_text(match () {
+        _ if here && local::installed_here(game).is_some_and(|i| crate::translate::translated_copy(std::path::Path::new(&i.folder)).is_some()) => "Launch the translated copy",
+        _ if here => "Launch game",
+        _ if best.is_some() => "Download and unpack the latest archive from the server",
+        _ if has_folder => "Copy the game's folder from the game library to this PC",
+        _ => none.hint,
+    });
+    if !idle {
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+    if !resp.clicked() {
+        return (rect, PlayPress::Nothing);
+    }
+    let done = if here {
+        local::play(ctx, client, game)
+    } else if let Some(a) = best {
+        install_check().map(|()| local::install(ctx, client, game, a))
+    } else if has_folder {
+        install_check().map(|()| local::copy_from_nas(ctx, client, game))
+    } else {
+        return (rect, PlayPress::NoFiles);
+    };
+    (rect, done.map_or_else(PlayPress::Failed, |()| PlayPress::Nothing))
+}
+
 /// One of what you have done with a game: a small label over its value.
 pub(crate) fn stat(ui: &mut Ui, t: &Tokens, label: &str, value: &str) {
     stat_tinted(ui, t, label, value, t.text_soft);
 }
 
-fn stat_tinted(ui: &mut Ui, t: &Tokens, label: &str, value: &str, value_color: Color32) {
+pub(crate) fn stat_tinted(ui: &mut Ui, t: &Tokens, label: &str, value: &str, value_color: Color32) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         kit::say(ui, label, 10.5, BOLD, t.muted);
@@ -3055,7 +3993,7 @@ fn stat_tinted(ui: &mut Ui, t: &Tokens, label: &str, value: &str, value_color: C
     });
 }
 
-fn stat_divider(ui: &mut Ui, t: &Tokens) {
+pub(crate) fn stat_divider(ui: &mut Ui, t: &Tokens) {
     let (rect, _) = ui.allocate_exact_size(vec2(1.0, 28.0), Sense::hover());
     ui.painter().line_segment([rect.center_top(), rect.center_bottom()], egui::Stroke::new(1.0, t.line));
 }
@@ -3242,7 +4180,7 @@ fn pen_button(ui: &mut Ui, t: &Tokens, rect: Rect, id: Id) -> egui::Response {
     resp
 }
 
-fn hero_fav_button(ui: &mut Ui, t: &Tokens, active: bool, seed: f32) -> egui::Response {
+pub(crate) fn hero_fav_button(ui: &mut Ui, t: &Tokens, active: bool, seed: f32) -> egui::Response {
     let ctx = ui.ctx().clone();
     let dark = t.mode == kit::Mode::Dark;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
@@ -3289,7 +4227,7 @@ fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
 /// The archive a quick install takes: the newest version; of the same
 /// version, your copy (it holds your saves), then the latest added.
 fn best_archive(g: &Game) -> Option<&GameArchive> {
-    g.archives.iter().max_by(|a, b| {
+    g.archives.iter().filter(|a| a.kind != local::SAVES).max_by(|a, b| {
         version_order(&a.version, &b.version).then((a.kind == "your-copy").cmp(&(b.kind == "your-copy"))).then(a.added_ms.cmp(&b.added_ms))
     })
 }
@@ -3303,6 +4241,40 @@ fn install_check() -> Result<(), String> {
     }
 }
 
+/// A cover filled from its foot up to `share` in `colour` (a translation's
+/// stage and how far it is), a bright line at the fill's top and the
+/// percentage in the middle (`words` fades it, for the hover button). With
+/// no share yet (work of unknown length) the whole cover breathes in the colour.
+fn paint_card_progress(painter: &Painter, ctx: &Context, inner: Rect, game: u64, colour: Color32, share: Option<f32>, words: f32) {
+    const R: f32 = 12.0;
+    let tint = |a: f32| Color32::from_rgba_unmultiplied(colour.r(), colour.g(), colour.b(), (a.clamp(0.0, 1.0) * 255.0) as u8);
+    let Some(share) = share else {
+        let beat = (ctx.input(|i| i.time) * 2.2).sin() as f32 * 0.5 + 0.5;
+        painter.rect_filled(inner, R, tint(0.14 + 0.2 * beat));
+        ctx.request_repaint_after(Duration::from_millis(33));
+        return;
+    };
+    ctx.request_repaint_after(Duration::from_millis(500));
+    let share = kit::paint::transition(ctx, Id::unique(("nexus-card-progress", game)), share.clamp(0.0, 1.0), 0.4, kit::paint::EASE);
+    let h = inner.height() * share;
+    if h >= 1.0 {
+        let fill = Rect::from_min_max(pos2(inner.left(), inner.bottom() - h), inner.max);
+        // round at the foot like the cover; at the top only as it reaches the cover's top
+        let foot = R.min(h) as u8;
+        let top = (R - (fill.top() - inner.top())).clamp(0.0, R) as u8;
+        painter.rect_filled(fill, egui::CornerRadius { nw: top, ne: top, sw: foot, se: foot }, tint(0.5));
+        if top == 0 {
+            painter.hline(fill.x_range(), fill.top(), egui::Stroke::new(2.0, colour));
+        }
+    }
+    if words > 0.01 {
+        let g = kit::text::line(ctx, &format!("{:.0}%", share * 100.0), 17.0, BOLD, Color32::WHITE, 1.1);
+        let at = inner.center() - g.size() / 2.0;
+        painter.galley_with_override_text_color(at + vec2(0.0, 1.5), g.clone(), Color32::from_black_alpha((words * 170.0) as u8));
+        painter.galley_with_override_text_color(at, g, Color32::WHITE.gamma_multiply(words));
+    }
+}
+
 /// What a cover's quick button does: Play when downloaded on this PC,
 /// Download when not yet downloaded.
 #[derive(Clone, Copy, PartialEq)]
@@ -3313,6 +4285,9 @@ enum Knob {
     Install,
     /// Not on this PC or the server yet: open its page to download a release.
     Fetch,
+    /// As `Fetch`, with storage on: its files are still to be uploaded to
+    /// storage, so the arrow points up.
+    Send,
     /// Being installed, copied or packed up: how far, if known.
     Busy(Option<f32>),
     /// Running now.
@@ -3328,7 +4303,7 @@ fn paint_knob(painter: &Painter, t: &Tokens, centre: Pos2, base_r: f32, knob: Kn
     let alpha = visible.clamp(0.0, 1.0);
     let r = base_r * (0.86 + 0.14 * alpha + 0.08 * press);
     let disc = Rect::from_center_size(centre, Vec2::splat(r * 2.0));
-    let lively = knob == Knob::Playing || (alpha > 0.15 && matches!(knob, Knob::Play | Knob::Install | Knob::Fetch));
+    let lively = knob == Knob::Playing || (alpha > 0.15 && matches!(knob, Knob::Play | Knob::Install | Knob::Fetch | Knob::Send));
     if lively {
         let strength = if knob == Knob::Playing { 0.9 } else { alpha * (0.45 + 0.55 * press) };
         for k in 0..2 {
@@ -3344,7 +4319,7 @@ fn paint_knob(painter: &Painter, t: &Tokens, centre: Pos2, base_r: f32, knob: Kn
     // Grounded soft shadow
     painter.circle_filled(centre + vec2(0.0, 2.5), r + 1.5, Color32::from_black_alpha((alpha * 95.0) as u8));
     match knob {
-        Knob::Play | Knob::Playing | Knob::Install | Knob::Fetch => {
+        Knob::Play | Knob::Playing | Knob::Install | Knob::Fetch | Knob::Send => {
             let k = 1.0 + 0.14 * press;
             match knob {
                 Knob::Play | Knob::Playing | Knob::Install => {
@@ -3352,7 +4327,7 @@ fn paint_knob(painter: &Painter, t: &Tokens, centre: Pos2, base_r: f32, knob: Kn
                     let to = lighter(t.grad.1, k).gamma_multiply(alpha);
                     kit::paint::gradient(painter, disc, r, 135.0, from, to);
                 }
-                Knob::Fetch => {
+                Knob::Fetch | Knob::Send => {
                     // Frosted dark glass that fills Nexus green when hovering the button itself
                     painter.circle_filled(centre, r, Color32::from_rgba_unmultiplied(12, 14, 20, (alpha * (1.0 - press * 0.5) * 205.0) as u8));
                     if press > 0.01 {
@@ -3370,9 +4345,9 @@ fn paint_knob(painter: &Painter, t: &Tokens, centre: Pos2, base_r: f32, knob: Kn
                     let icon = kit::icon::Icon { size: (r * 0.95).round(), ..kit::icon::PLAY };
                     kit::icon::paint(painter, &icon, centre + vec2(r * 0.07, 0.0), ink);
                 }
-                Knob::Install | Knob::Fetch => {
+                Knob::Install | Knob::Fetch | Knob::Send => {
                     let lift = (time * 4.5).sin() * 1.2 * press;
-                    let icon = kit::icon::Icon { size: (r * 0.92).round(), ..kit::icon::DOWNLOAD };
+                    let icon = kit::icon::Icon { size: (r * 0.92).round(), ..if knob == Knob::Send { kit::icon::UPLOAD } else { kit::icon::DOWNLOAD } };
                     kit::icon::paint(painter, &icon, centre + vec2(0.0, lift), ink);
                 }
                 Knob::Busy(_) => {}
@@ -3513,37 +4488,27 @@ pub(crate) fn paint_fav_badge(painter: &Painter, ctx: &Context, center: Pos2, ac
     }
 }
 
-/// Top-left gradient status pill (`UPDATE` or live pulsing `PLAYING`).
-fn paint_status_pill(painter: &Painter, ctx: &Context, t: &Tokens, at: Pos2, label: &str, live: bool) {
+/// Top-left gradient status pill (`UPDATE` or `PLAYING`).
+fn paint_status_pill(painter: &Painter, ctx: &Context, t: &Tokens, at: Pos2, label: &str) -> f32 {
     let g = kit::text::line(ctx, label, 10.0, BOLD, Color32::WHITE, 1.1);
-    let dot_room = if live { 10.0 } else { 0.0 };
-    let pill = Rect::from_min_size(at, vec2(g.size().x + 14.0 + dot_room, g.size().y + 7.0));
+    let pill = Rect::from_min_size(at, vec2(g.size().x + 14.0, g.size().y + 7.0));
     let r = pill.height() / 2.0;
     painter.rect_filled(pill.translate(vec2(0.0, 1.5)), r, Color32::from_black_alpha(95));
     kit::paint::gradient(painter, pill, r, 135.0, t.grad.0, t.grad.1);
     painter.rect_stroke(pill, r, egui::Stroke::new(1.0, Color32::from_white_alpha(60)), egui::StrokeKind::Inside);
-    if live {
-        let pulse = 0.65 + 0.35 * ((ctx.input(|i| i.time) as f32 * 4.0).sin() * 0.5 + 0.5);
-        painter.circle_filled(pos2(pill.left() + 9.0, pill.center().y), 3.0, Color32::WHITE.gamma_multiply(pulse));
-        if !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
-            ctx.request_repaint_after(Duration::from_millis(50));
-        }
-    }
-    painter.galley(pos2(pill.left() + 7.0 + dot_room, pill.center().y - g.size().y / 2.0), g, Color32::WHITE);
+    kit::text::in_middle(painter, pill, pill.left() + 7.0, g, Color32::WHITE);
+    pill.right()
 }
 
-/// Bottom-left installed-ready frosted pill with glowing Nexus-green dot; returns its right edge.
-fn paint_installed_pill(painter: &Painter, ctx: &Context, t: &Tokens, bottom_left: Pos2) -> f32 {
-    let g = kit::text::line(ctx, "ready", 10.0, SEMIBOLD, Color32::WHITE, 1.1);
-    let size = vec2(g.size().x + 20.0, 19.0);
+/// Frosted pill outlined in the accent ("ready", "cheats"); returns its right edge.
+fn paint_accent_pill(painter: &Painter, ctx: &Context, t: &Tokens, bottom_left: Pos2, label: &str) -> f32 {
+    let g = kit::text::line(ctx, label, 10.0, SEMIBOLD, Color32::WHITE, 1.1);
+    let size = vec2(g.size().x + 14.0, 19.0);
     let pill = Rect::from_min_size(pos2(bottom_left.x, bottom_left.y - size.y), size);
     let r = size.y / 2.0;
     painter.rect_filled(pill, r, Color32::from_rgba_unmultiplied(10, 12, 18, 195));
     painter.rect_stroke(pill, r, egui::Stroke::new(1.0, t.accent.gamma_multiply(0.55)), egui::StrokeKind::Inside);
-    let dot = pos2(pill.left() + 8.5, pill.center().y);
-    painter.circle_filled(dot, 4.5, t.accent.gamma_multiply(0.28));
-    painter.circle_filled(dot, 2.6, t.accent);
-    painter.galley(pos2(pill.left() + 14.0, pill.center().y - g.size().y / 2.0), g, Color32::WHITE);
+    kit::text::in_middle(painter, pill, pill.left() + 7.0, g, Color32::WHITE);
     pill.right()
 }
 
@@ -3555,7 +4520,15 @@ fn paint_glass_pill(painter: &Painter, ctx: &Context, bottom_left: Pos2, label: 
     let r = pill.height() / 2.0;
     painter.rect_filled(pill, r, Color32::from_rgba_unmultiplied(10, 12, 18, 185));
     painter.rect_stroke(pill, r, egui::Stroke::new(1.0, Color32::from_white_alpha(38)), egui::StrokeKind::Inside);
-    paint_truncated(painter, label, 10.0, SEMIBOLD, Color32::from_white_alpha(235), pos2(pill.left() + 6.0, pill.center().y - g.size().y / 2.0), (w - 12.0).max(8.0));
+    if w < g.size().x + 12.0 {
+        paint_truncated(painter, label, 10.0, SEMIBOLD, Color32::from_white_alpha(235), pos2(pill.left() + 6.0, pill.center().y - 6.5), (w - 12.0).max(8.0));
+    } else {
+        kit::text::in_middle(painter, pill, pill.left() + 6.0, g, Color32::WHITE);
+    }
+}
+
+fn rating_said(rating: f32) -> String {
+    if rating > 0.0 { format!("Rating: {rating:.1} / 5") } else { "Rating: Unrated".into() }
 }
 
 /// Compact frosted dark-glass rating badge anchored at `bottom_right` with crisp gold star.
@@ -3569,7 +4542,7 @@ pub(crate) fn paint_rating_pill(painter: &Painter, ctx: &Context, bottom_right: 
     painter.rect_stroke(pill, r, egui::Stroke::new(1.0, Color32::from_white_alpha(38)), egui::StrokeKind::Inside);
     let star = kit::icon::Icon { size: 10.5, ..kit::icon::STAR_FILLED };
     kit::icon::paint(painter, &star, pos2(pill.left() + 9.5, pill.center().y), kit::tokens::hex(0xffd166));
-    painter.galley(pos2(pill.left() + 16.5, pill.center().y - g.size().y / 2.0), g, Color32::WHITE);
+    kit::text::in_middle(painter, pill, pill.left() + 16.5, g, Color32::WHITE);
 }
 
 /// Site-tinted pill chip for itch.io, DLsite, F95zone, TFGamesSite, etc.
@@ -3591,7 +4564,7 @@ pub(crate) fn paint_site_chip(ui: &mut Ui, t: &Tokens, site: &str, label: &str) 
     let edge = kit::tokens::mix(ink, 0.38 + 0.25 * h, Color32::TRANSPARENT);
     let p = ui.painter();
     p.rect(rect, kit::paint::corner(rect.height() / 2.0), fill, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
-    p.galley(pos2(rect.left() + 9.0, rect.center().y - g.size().y / 2.0), g, ink);
+    kit::text::in_middle(p, rect, rect.left() + 9.0, g, ink);
     let ext = kit::icon::Icon { size: 10.5, ..kit::icon::EXTERNAL };
     kit::icon::paint(p, &ext, pos2(rect.right() - 10.5, rect.center().y), ink.gamma_multiply(0.85));
     if resp.hovered() {
@@ -3612,7 +4585,7 @@ fn hyrust_has_update(g: &Game) -> bool {
 }
 
 /// When a day was, said short (UTC; the sites give days, not hours).
-fn day(ms: u64) -> String {
+pub(crate) fn day(ms: u64) -> String {
     let days = (ms / 86_400_000) as i64;
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -3681,7 +4654,7 @@ impl NexusPage {
                 let checking = running.iter().any(|k| k.kind == NexusTaskKind::Check);
                 let can = !o.game.sources.is_empty() && !checking;
                 if ui.add(Button::new(if checking { "Checking\u{2026}" } else { "Check for updates" }).small().enabled(can)).on_hover_text("Check source URLs for newer versions and download links").clicked() {
-                    self.run(ctx, move |c| Msg::Said(c.nexus_check(vec![id]).map(|k| format!("Queued: {}", k.title)).map_err(|e| e.to_string())));
+                    self.run(ctx, move |c| Msg::Said(c.nexus_check(vec![id]).map(|k| queued(&k)).map_err(|e| e.to_string())));
                 }
                 if !o.game.sources.is_empty()
                     && ui
@@ -3689,14 +4662,15 @@ impl NexusPage {
                         .on_hover_text("Re-download cover, banner, screenshots, and metadata from source URLs")
                         .clicked()
                 {
-                    self.run(ctx, move |c| Msg::Said(c.nexus_refetch(vec![id]).map(|k| format!("Queued: {}", k.title)).map_err(|e| e.to_string())));
+                    self.run(ctx, move |c| Msg::Said(c.nexus_refetch(vec![id]).map(|k| queued(&k)).map_err(|e| e.to_string())));
                 }
             });
             if o.game.sources.is_empty() {
                 note(ui, "Add a source URL (click Edit) to check F95zone, itch.io, DLsite, or TFGamesSite for updates.", t);
             }
             for k in &running {
-                let line = if k.message.is_empty() { format!("{} ({:?})", k.title, k.state).to_lowercase() } else { format!("{}: {}", k.title, k.message) };
+                let Some((title, message)) = task_said(k) else { continue };
+                let line = if message.is_empty() { format!("{title} ({:?})", k.state).to_lowercase() } else { format!("{title}: {message}") };
                 wrapped(ui, &line, 12.5, t.text_soft);
                 if k.kind == NexusTaskKind::Download && k.total > 0 {
                     kit::progress(ui, Some(k.done as f32 / k.total as f32), Some((width - 32.0).min(420.0)));
@@ -3730,7 +4704,7 @@ impl NexusPage {
                         if l.how == "nas" {
                             if ui.add(Button::new("Download to server").small()).clicked() {
                                 let (version, url) = (r.version.clone(), l.url.clone());
-                                self.run(ctx, move |c| Msg::Said(c.nexus_download(id, &version, &url).map(|k| format!("Queued: {}", k.title)).map_err(|e| e.to_string())));
+                                self.run(ctx, move |c| Msg::Said(c.nexus_download(id, &version, &url).map(|k| queued(&k)).map_err(|e| e.to_string())));
                             }
                         } else if ui.add(Button::new("Open in browser").small()).on_hover_text("Download manually in your browser, then upload the file below").clicked() {
                             ctx.open_url(egui::OpenUrl::new_tab(&l.url));
@@ -3754,7 +4728,7 @@ impl NexusPage {
                     note(ui, &format!("In {}{sized}", p.path), t);
                 }
                 Some(p) if p.assigned => wrapped(ui, &format!("Does not exist in {}", p.path), 12.5, t.danger),
-                Some(p) if o.game.archives.is_empty() => note(ui, &format!("No game files in {} yet.", p.library), t),
+                Some(p) if best_archive(&o.game).is_none() => note(ui, &format!("No game files in {} yet.", p.library), t),
                 Some(_) => {}
             }
             if let Some(p) = o.place.clone().filter(|p| p.assigned && storage) {
@@ -3774,11 +4748,19 @@ impl NexusPage {
             for a in o.game.archives.clone() {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    kit::chip(ui, if a.kind == "your-copy" { "Backup" } else { "Release" }, if a.kind == "your-copy" { Chip::Active } else { Chip::Plain }, false);
+                    let saves = a.kind == local::SAVES;
+                    let what = match a.kind.as_str() {
+                        local::SAVES => "Your saves",
+                        "your-copy" => "Backup",
+                        _ => "Release",
+                    };
+                    kit::chip(ui, what, if what == "Release" { Chip::Plain } else { Chip::Active }, false);
                     kit::say(ui, &a.name, 12.5, SEMIBOLD, t.text);
                     kit::say(ui, &format!("{} \u{b7} {}", if a.version.is_empty() { "Unknown version" } else { &a.version }, size(a.size_bytes)), 12.0, REGULAR, t.muted);
                     let busy = local::busy_with(id);
-                    if ui.add(Button::new("Install").small().primary().enabled(games_folder && !busy)).on_hover_text(if games_folder { "Download and unpack into your local games folder" } else { "Set where games install on this PC first, in Nexus settings" }).clicked() {
+                    if saves {
+                        note(ui, "put back when you install the game", t);
+                    } else if ui.add(Button::new("Install").small().primary().enabled(games_folder && !busy)).on_hover_text(if games_folder { "Download and unpack into your local games folder" } else { "Set where games install on this PC first, in Nexus settings" }).clicked() {
                         local::install(ctx, &self.client, &o.game, &a);
                     }
                     let key = format!("archive:{}", a.name);
@@ -3826,8 +4808,30 @@ impl NexusPage {
             match local::installed_here(&o.game).cloned() {
                 Some(install) => {
                     note(ui, &format!("Version {} \u{b7} {}", if install.version.is_empty() { "unknown" } else { &install.version }, install.folder), t);
+                    if crate::nexus_update::has(ctx, std::path::Path::new(&install.folder)).cheats {
+                        note(ui, "Cheats: press Alt+C in the game", t);
+                    }
+                    if let Some(said) = local::updating(id).or_else(|| local::update_said(id)) {
+                        note(ui, &said, t);
+                    }
                     if !install.saves.is_empty() {
                         note(ui, &format!("Save folders: {}", install.saves.join(", ")), t);
+                    }
+                    if let Some(copy) = crate::translate::translated_copy(std::path::Path::new(&install.folder)) {
+                        note(ui, &format!("Translated copy (its own saves), which Play starts: {}", copy.display()), t);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let can = !local::busy_with(id) && local::playing(id).is_none() && crate::translate::busy_with() != Some(id);
+                            if ui.add(Button::new("Play original").icon(&kit::icon::PLAY).enabled(can)).on_hover_text("Start the game as it came, not translated. It has its own saves.").clicked()
+                                && let Err(e) = local::play_original(ctx, &self.client, &o.game)
+                            {
+                                o.error = Some(e);
+                            }
+                            let report = crate::translate::work_of(id).join("report.txt");
+                            if report.is_file() && ui.add(Button::new("Translation report")).clicked() {
+                                ctx.open_url(egui::OpenUrl::new_tab(format!("file:///{}", report.to_string_lossy().replace('\\', "/"))));
+                            }
+                        });
                     }
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
@@ -3837,9 +4841,16 @@ impl NexusPage {
                             kit::chip(ui, &format!("Playing ({} min)", since.elapsed().as_secs() / 60), Chip::Active, false);
                             ctx.request_repaint_after(Duration::from_secs(10));
                         }
+                        // the game's own updater, for when Play does not run it
+                        if crate::nexus_update::has(ctx, std::path::Path::new(&install.folder)).updater
+                            && ui.add(Button::new("Update game").icon(&kit::icon::REFRESH).enabled(!busy && local::playing(id).is_none())).on_hover_text("Run the updater that came with the game (GameUpdate.bat)").clicked()
+                            && let Err(e) = local::update(ctx, &self.client, &o.game, false)
+                        {
+                            o.error = Some(e);
+                        }
                         // asks first, in the same box as the button under Play
                         if ui.add(Button::new("Uninstall").enabled(!busy && local::playing(id).is_none())).clicked() {
-                            self.uninstall_ask = Some(o.game.clone());
+                            self.ask_uninstall(ctx, o.game.clone());
                         }
                     });
                 }
@@ -3869,6 +4880,10 @@ impl NexusPage {
             self.sharing_asked = true;
             self.run(&ctx, |c| Msg::Sharing(c.nexus_sharing().map_err(|e| e.to_string()), false));
         }
+        if !self.deleted_asked {
+            self.deleted_asked = true;
+            self.run(&ctx, |c| Msg::DeletedList(c.deleted_games().map_err(|e| e.to_string())));
+        }
         ui.add_space(10.0);
         kit::say(ui, "Settings", 18.0, BOLD, t.text);
         if let Some((said, bad)) = &self.said {
@@ -3878,6 +4893,7 @@ impl NexusPage {
         let width = ui.available_width();
         kit::scroll::page(ui, "nexus-settings", |ui| {
             ui.spacing_mut().item_spacing.y = 14.0;
+            self.stream_card.ui(ui, t, &mut self.stream_suggest);
             self.settings_cards(ui, &ctx, t, width);
             ui.add_space(40.0);
         });
@@ -3890,7 +4906,7 @@ impl NexusPage {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             kit::say(ui, "Downloads", 18.0, BOLD, t.text);
             if ui.add(Button::new("Check all for updates")).on_hover_text("Check source URLs for all games").clicked() {
-                self.run(&ctx, |c| Msg::Said(c.nexus_check(Vec::new()).map(|k| format!("Queued: {}", k.title)).map_err(|e| e.to_string())));
+                self.run(&ctx, |c| Msg::Said(c.nexus_check(Vec::new()).map(|k| queued(&k)).map_err(|e| e.to_string())));
             }
             if ui.add(Button::new("Clear finished")).clicked() {
                 local::clear_finished();
@@ -3910,8 +4926,10 @@ impl NexusPage {
         let width = ui.available_width();
         kit::scroll::page(ui, "nexus-downloads", |ui| {
             ui.spacing_mut().item_spacing.y = 14.0;
-            let jobs = local::jobs();
-            let running: Vec<&NexusTask> = self.tasks.iter().filter(|k| k.state == NexusTaskState::Running).collect();
+            let jobs: Vec<local::Job> = local::jobs().into_iter().filter(|j| !hidden(j.game)).collect();
+            // each named as stream mode lets it be, one about hidden games left out
+            let tasks: Vec<NexusTask> = self.tasks.iter().filter_map(|k| task_said(k).map(|(title, message)| NexusTask { title, message, ..k.clone() })).collect();
+            let running: Vec<&NexusTask> = tasks.iter().filter(|k| k.state == NexusTaskState::Running).collect();
             let local_running: Vec<&local::Job> = jobs.iter().filter(|j| j.state == local::State::Running).collect();
             let mut press: Option<(u64, &'static str)> = None;
             let mut cancel_local = None;
@@ -3947,7 +4965,7 @@ impl NexusPage {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         kit::chip(ui, "Local", Chip::Active, false);
-                        kit::say(ui, &format!("{}: {}", j.what, j.title), 13.0, SEMIBOLD, t.text);
+                        kit::say(ui, &job_said(j), 13.0, SEMIBOLD, t.text);
                         if ui.add(Button::new("Cancel").small()).clicked() {
                             cancel_local = Some(j.id);
                         }
@@ -3957,7 +4975,7 @@ impl NexusPage {
                     speed_graph(ui, t, &j.history, (width - 40.0).min(640.0));
                 }
             });
-            let waiting: Vec<&NexusTask> = self.tasks.iter().filter(|k| matches!(k.state, NexusTaskState::Queued | NexusTaskState::Paused | NexusTaskState::Waiting)).collect();
+            let waiting: Vec<&NexusTask> = tasks.iter().filter(|k| matches!(k.state, NexusTaskState::Queued | NexusTaskState::Paused | NexusTaskState::Waiting)).collect();
             let local_waiting: Vec<&local::Job> = jobs.iter().filter(|j| j.state == local::State::Queued).collect();
             kit::card(ui, 16.0, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -4003,14 +5021,14 @@ impl NexusPage {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         kit::chip(ui, "Local", Chip::Plain, false);
-                        kit::say(ui, &format!("{}: {}", j.what, j.title), 12.5, SEMIBOLD, t.text);
+                        kit::say(ui, &job_said(j), 12.5, SEMIBOLD, t.text);
                         if ui.add(Button::new("Cancel").small()).clicked() {
                             cancel_local = Some(j.id);
                         }
                     });
                 }
             });
-            let finished: Vec<&NexusTask> = self.tasks.iter().filter(|k| matches!(k.state, NexusTaskState::Done | NexusTaskState::Failed | NexusTaskState::Cancelled)).collect();
+            let finished: Vec<&NexusTask> = tasks.iter().filter(|k| matches!(k.state, NexusTaskState::Done | NexusTaskState::Failed | NexusTaskState::Cancelled)).collect();
             let local_finished: Vec<&local::Job> = jobs.iter().filter(|j| matches!(j.state, local::State::Done | local::State::Failed | local::State::Cancelled)).collect();
             if !finished.is_empty() || !local_finished.is_empty() {
                 kit::card(ui, 16.0, |ui| {
@@ -4031,8 +5049,10 @@ impl NexusPage {
                     }
                     for j in local_finished.iter().rev() {
                         let bad = j.state == local::State::Failed;
-                        kit::say(ui, &format!("{}: {}", j.what, j.title), 12.5, SEMIBOLD, if bad { t.danger } else { t.text });
-                        wrapped(ui, &j.message, 12.0, if bad { t.danger } else { t.muted });
+                        kit::say(ui, &job_said(j), 12.5, SEMIBOLD, if bad { t.danger } else { t.text });
+                        if !veiled(j.game) {
+                            wrapped(ui, &j.message, 12.0, if bad { t.danger } else { t.muted });
+                        }
                     }
                 });
             }
@@ -4119,12 +5139,42 @@ impl NexusPage {
                 browse = Some((Where::ThisPc, self.games_folder.clone()));
             }
             if save {
-                self.said = Some(match local::save_settings(&local::Settings { games: self.games_folder.clone() }) {
+                self.said = Some(match local::save_settings(&local::Settings { games: self.games_folder.clone(), ..local::settings() }) {
                     Ok(()) => ("Saved where games install on this PC.".into(), false),
                     Err(e) => (e, true),
                 });
             }
             note(ui, "Each game installs to its own subfolder. In-progress downloads use .nexus-work.", t);
+            let mut s = local::settings();
+            if kit::checkbox(ui, &mut s.update_before_play, "Update a game before it starts, when it has an updater of its own").changed()
+                && let Err(e) = local::save_settings(&s)
+            {
+                self.said = Some((e, true));
+            }
+            note(ui, "Some translated games come with a GameUpdate.bat. With this on, Play runs it first, then starts the game. It downloads from the address the translators put in the game, so leave it off if you do not trust them.", t);
+            let mut s = local::settings();
+            if kit::checkbox(ui, &mut s.cheats, "Cheat panel in RPG Maker MV and MZ games (Alt+C in the game)").changed()
+                && let Err(e) = local::save_settings(&s)
+            {
+                self.said = Some((e, true));
+            }
+            note(ui, "No clip, health, items, stats, variables and more. Play adds one script to the game's files, or starts a packed game with it; with this off, the next Play takes it out again.", t);
+        });
+        kit::card(ui, 16.0, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            kit::say(ui, "Translating RPG Maker games", 14.0, BOLD, t.text);
+            let saved = local::settings();
+            let changed = self.translate_model.trim() != saved.translate_model || self.translate_language.trim() != saved.translate_language;
+            kit::labelled_field(ui, "Ollama model", Field::new(&mut self.translate_model).hint(crate::translate::MODEL).width(w - 32.0));
+            kit::labelled_field(ui, "Into", Field::new(&mut self.translate_language).hint("English").width(w - 32.0));
+            if ui.add(Button::new("Save").primary().enabled(changed)).clicked() {
+                let s = local::Settings { translate_model: self.translate_model.clone(), translate_language: self.translate_language.clone(), ..local::settings() };
+                self.said = Some(match local::save_settings(&s) {
+                    Ok(()) => ("Saved the translation settings.".into(), false),
+                    Err(e) => (e, true),
+                });
+            }
+            note(ui, "Translate, on an RPG Maker MV or MZ game installed on this PC, reads its text, works out who is who scene by scene, and translates it with this model through Ollama on this PC (started when needed). The translation goes into a copy beside the game; nothing is sent anywhere.", t);
         });
         let Some(kept) = self.settings.clone() else {
             kit::card(ui, 16.0, |ui| note(ui, "Loading server settings\u{2026}", t));
@@ -4139,16 +5189,16 @@ impl NexusPage {
             kit::checkbox(ui, &mut keep, "Keep game files in storage on the server");
             d.storage_off = !keep;
             if d.storage_off {
-                note(ui, "Off: for when there is no server or NAS to keep games on. Games are installed straight onto this PC from a folder or archive you pick, and uninstalling deletes them here with no backup. Press Save to apply.", t);
+                note(ui, "Off: for when there is no server or NAS to keep games on. Games are installed straight onto this PC from a folder or archive you pick, and uninstalling deletes them here, keeping only your save files. Press Save to apply.", t);
             } else {
-                note(ui, "Games are kept in the game library on the server, installed on a PC from there, and backed up there when uninstalled. Turn this off if there is no server or NAS to keep them on.", t);
+                note(ui, "Games are kept in the game library on the server, and installed on a PC from there. Uninstalling keeps only your save files. Turn this off if there is no server or NAS to keep them on.", t);
             }
             ui.separator();
             note(ui, "Folders on the computer the Hyrust server runs on. Press Browse to choose one, or type its full path. Left empty, the default shown under it is used.", t);
             let storage_off = d.storage_off;
             let rows: [(Where, &str, &mut String, &str, String); 3] = [
                 (Where::Library, "Game library", &mut d.library, &kept.library_in_use, format!("The games' files, one folder each. In use: {}", kept.library_in_use)),
-                (Where::Archives, "Archives", &mut d.archives, &kept.archives_in_use, format!("Downloaded releases and backups of your copies. In use: {}", kept.archives_in_use)),
+                (Where::Archives, "Archives", &mut d.archives, &kept.archives_in_use, format!("Downloaded releases and your save files. In use: {}", kept.archives_in_use)),
                 (Where::Images, "Cover images", &mut d.images, &kept.images_in_use, format!("Covers, banners and screenshots; changed, the pictures kept move there. In use: {}", kept.images_in_use)),
             ];
             for (which, label, value, in_use, said) in rows {
@@ -4199,6 +5249,70 @@ impl NexusPage {
             self.said = Some(("Saving\u{2026}".into(), false));
         }
         self.sharing_card(ui, ctx, t);
+        self.deleted_card(ui, ctx, t);
+    }
+
+    /// The games you deleted: each can be added again from its page, marked
+    /// as bad (Nexus then refuses to add it again unasked) or forgotten.
+    fn deleted_card(&mut self, ui: &mut Ui, ctx: &Context, t: &Tokens) {
+        let mut again: Option<String> = None;
+        let mut forget: Option<u64> = None;
+        let mut mark: Option<(u64, bool)> = None;
+        kit::card(ui, 16.0, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            kit::say(ui, "Deleted games", 14.0, BOLD, t.text);
+            note(ui, "Games you deleted. Any of them can be added again, unless you marked it as bad: Nexus refuses to add a bad game from its page, a friend's library or an import. \u{201c}Add again\u{201d} makes a new page for the game from its address (its files do not come back); \u{201c}Forget\u{201d} drops it from this list, bad or not.", t);
+            let Some(list) = &self.deleted else {
+                note(ui, "Loading\u{2026}", t);
+                return;
+            };
+            if list.is_empty() {
+                note(ui, "No deleted games.", t);
+            }
+            // a deleted game is in no stream list: with stream mode on, none is named
+            let veiled = Scope::Nexus.mode().on();
+            for d in list {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    kit::say(ui, if veiled { "Deleted game" } else { d.title.as_str() }, 13.0, SEMIBOLD, t.text);
+                    let mut facts = Vec::new();
+                    if !veiled && !d.developers.is_empty() {
+                        facts.push(d.developers.join(", "));
+                    }
+                    for s in d.sources.iter().take(3) {
+                        facts.push(if s.id.is_empty() || veiled { s.site.clone() } else { format!("{} \u{b7} {}", s.site, s.id) });
+                    }
+                    facts.push(format!("deleted {}", day(d.deleted_ms)));
+                    if d.bad {
+                        kit::say(ui, "bad", 12.0, BOLD, t.danger);
+                    }
+                    note(ui, &facts.join("  \u{b7}  "), t);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(Button::new("Forget").small()).on_hover_text("Drop it from this list. Nothing comes back; it can then be added as any other game.").clicked() {
+                            forget = Some(d.id);
+                        }
+                        let (label, hint) = if d.bad { ("Not bad", "Let it be added again like any other game") } else { ("Mark as bad", "Refuse to add it again: from its page, a friend's library or an import") };
+                        if ui.add(Button::new(label).small()).on_hover_text(hint).clicked() {
+                            mark = Some((d.id, !d.bad));
+                        }
+                        if let Some(s) = d.sources.first()
+                            && ui.add(Button::new("Add again").small()).on_hover_text("Add the game again from its page. Its files do not come back.").clicked()
+                        {
+                            again = Some(s.url.clone());
+                        }
+                    });
+                });
+            }
+        });
+        if let Some(id) = forget {
+            self.run(ctx, move |c| Msg::DeletedList(c.forget_deleted_game(id).and_then(|_| c.deleted_games()).map_err(|e| e.to_string())));
+        }
+        if let Some((id, bad)) = mark {
+            self.run(ctx, move |c| Msg::DeletedList(c.mark_deleted_game(id, bad).and_then(|_| c.deleted_games()).map_err(|e| e.to_string())));
+        }
+        if let Some(url) = again {
+            self.run(ctx, move |c| Msg::AddedFrom(c.add_game_from_url(&url, true).map(Box::new).map_err(|e| e.to_string())));
+        }
     }
 
     fn sharing_card(&mut self, ui: &mut Ui, ctx: &Context, t: &Tokens) {
@@ -4243,5 +5357,27 @@ impl NexusPage {
             let body = self.sharing_draft.clone();
             self.run(ctx, move |c| Msg::Sharing(c.set_nexus_sharing(&body).map_err(|e| e.to_string()), true));
         }
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn games_are_listed_by_where_their_files_are() {
+        let pc = "DESK";
+        let here = places_of(&GameCard { installed_on: "desk".into(), ..Default::default() }, pc);
+        let both = places_of(&GameCard { installed_on: "DESK".into(), archives: 1, ..Default::default() }, pc);
+        let nas = places_of(&GameCard { has_folder: true, ..Default::default() }, pc);
+        // installed on another PC only: no files here or on the NAS
+        let other = places_of(&GameCard { installed: true, installed_on: "LAPTOP".into(), ..Default::default() }, pc);
+        assert_eq!([here, both, nas, other], [[true, false, false], [true, true, false], [false, true, false], [false, false, true]]);
+        let listed = |chosen| [here, both, nas, other].map(|p| in_places(chosen, p));
+        assert_eq!(listed([false; 3]), [true; 4], "none chosen lists all");
+        assert_eq!(listed([true, false, false]), [true, true, false, false]);
+        assert_eq!(listed([false, true, false]), [false, true, true, false]);
+        assert_eq!(listed([true, false, true]), [true, true, false, true]);
+        assert_eq!(listed([true; 3]), [true; 4]);
     }
 }

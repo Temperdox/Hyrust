@@ -29,6 +29,9 @@ pub async fn hidden_booru(state: &SharedState, caller: &Caller) -> Result<Option
     let user = crate::social::keeper(caller);
     Ok(blocking(move || {
         let rules = lib.hidden_seen(&view, prefix.as_deref())?;
+        // the games and stories the content rules' tags hide
+        let rule_tags = lib.hidden_tags_seen(&view, prefix.as_deref())?;
+        let items = lib.booru_items_hidden_by(&rule_tags)?;
         let own = match user {
             Some(u) => {
                 // The posts hidden from this account, those it has reported
@@ -40,11 +43,13 @@ pub async fn hidden_booru(state: &SharedState, caller: &Caller) -> Result<Option
                 let tags = lib.user_blocked_tags(u)?;
                 if !tags.is_empty() {
                     own |= &*lib.hidden_files_cached(&tags)?;
+                    own |= lib.booru_items_hidden_by(&tags)?;
                 }
                 own
             }
             None => RoaringBitmap::new(),
         };
+        let own = own | items;
         if own.is_empty() {
             return Ok(rules);
         }

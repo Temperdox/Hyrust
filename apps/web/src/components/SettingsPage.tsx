@@ -365,7 +365,10 @@ export default function SettingsPage({ active, onStatus }: { active: boolean; on
           </div>
           <p className="muted small-note">
             Added to the url of every request to the domain: API keys that a site wants in the url. rule34.xxx needs its <code>api_key</code> and{" "}
-            <code>user_id</code> (from the account's options page) on <code>api.rule34.xxx</code>. e621 leaves some posts out for anyone
+            <code>user_id</code> (from the account's options page) on <code>api.rule34.xxx</code>. Inkbunny needs a session id as{" "}
+            <code>sid</code> on <code>inkbunny.net</code>: turn on "Enable API Access" in the Inkbunny account's settings, open{" "}
+            <code>https://inkbunny.net/api_login.php?username=YOUR-NAME&amp;password=YOUR-PASSWORD</code> in a browser, and copy the{" "}
+            <code>sid</code> it answers with (it lasts while it is used every few days). e621 leaves some posts out for anyone
             not signed in (a search then finds fewer than the site shows): give it your account as <code>login</code> (your user name) and{" "}
             <code>api_key</code> (account, then "Manage API Access") on <code>e621.net</code>. SauceNAO, which the companion extension's "look up
             image" asks for an image's original, needs an account's <code>api_key</code> on <code>saucenao.com</code>. (FuzzySearch, the

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::stream::Scope;
 use crate::vault;
 
 pub const API_PORT: u16 = 8787;
@@ -165,6 +166,14 @@ pub struct Config {
     /// The management view's connection shows Nexus, the game library,
     /// in place of the file pages (the switch's third choice).
     pub nexus: bool,
+    /// The management view's connection shows Vellum, the stories, in
+    /// place of the file pages (the switch's third choice since
+    /// 2026-12-15). Never on with `nexus`; a config from before it has
+    /// none and reads as off.
+    pub vellum: bool,
+    /// It shows Control, the server's own pages (since 2026-12-17); at most
+    /// one of the three is on.
+    pub control: bool,
     /// The app is dark unless someone chooses light.
     pub dark: bool,
     /// The address of the server each view was last connected to: the one
@@ -199,6 +208,8 @@ pub struct Config {
     /// The booru grid's layout settings.
     #[serde(default)]
     pub booru_layout: crate::site::GridLayout,
+    /// Vellum's authors page shows big picture cards (else the compact grid).
+    pub vellum_authors_hero: bool,
     /// Stream mode: what is blurred or hidden on this screen, in the
     /// management view.
     pub stream: crate::stream::Mode,
@@ -206,6 +217,10 @@ pub struct Config {
     /// apart from the management view's. A file from before it was kept
     /// starts it as a copy of `stream`.
     pub booru_stream: Option<crate::stream::Mode>,
+    /// Nexus's and Vellum's own, begun as copies of `stream` likewise (the
+    /// status bar's pill was the management view's in them before).
+    pub nexus_stream: Option<crate::stream::Mode>,
+    pub vellum_stream: Option<crate::stream::Mode>,
     /// Which finished downloads have been looked at.
     pub downloads: crate::downloads::Acknowledged,
     /// Which of the game library's finished work has been looked at.
@@ -360,17 +375,29 @@ impl Config {
 
 impl Config {
     /// The stream mode a view keeps: each view has its own.
-    pub fn stream_of(&mut self, view: View) -> &mut crate::stream::Mode {
-        match view {
-            View::Hyrust => &mut self.stream,
-            View::Booru => self.booru_stream.get_or_insert_with(crate::stream::Mode::default),
+    pub fn stream_of(&mut self, scope: Scope) -> &mut crate::stream::Mode {
+        match scope {
+            Scope::Files => &mut self.stream,
+            Scope::Booru => self.booru_stream.get_or_insert_default(),
+            Scope::Nexus => self.nexus_stream.get_or_insert_default(),
+            Scope::Vellum => self.vellum_stream.get_or_insert_default(),
+        }
+    }
+
+    /// The stream mode of the view that is open.
+    pub fn stream_scope(&self) -> Scope {
+        match self.view {
+            View::Booru => Scope::Booru,
+            View::Hyrust if self.vellum => Scope::Vellum,
+            View::Hyrust if self.nexus => Scope::Nexus,
+            View::Hyrust => Scope::Files,
         }
     }
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { view: View::default(), nexus: false, dark: true, last_hyrust: String::new(), last_booru: String::new(), volume: 1.0, window: None, maximized: false, booru_query: String::new(), host: Host::default(), page: crate::search::PageState::default(), downloads: crate::downloads::Acknowledged::default(), nexus_downloads: crate::downloads::Acknowledged::default(), duplicates: crate::duplicates::Kept::default(), backdrop: crate::backdrop::Settings::default(), stream: crate::stream::Mode::default(), booru_stream: None, search_folded: false, rail_admin_open: true, slideshow: crate::slideshow::Settings::default(), booru_layout: crate::site::GridLayout::default(), connections: Vec::new(), migrated: Vec::new() }
+        Self { view: View::default(), nexus: false, vellum: false, control: false, dark: true, last_hyrust: String::new(), last_booru: String::new(), volume: 1.0, window: None, maximized: false, booru_query: String::new(), host: Host::default(), page: crate::search::PageState::default(), downloads: crate::downloads::Acknowledged::default(), nexus_downloads: crate::downloads::Acknowledged::default(), duplicates: crate::duplicates::Kept::default(), backdrop: crate::backdrop::Settings::default(), stream: crate::stream::Mode::default(), booru_stream: None, nexus_stream: None, vellum_stream: None, search_folded: false, rail_admin_open: true, slideshow: crate::slideshow::Settings::default(), booru_layout: crate::site::GridLayout::default(), vellum_authors_hero: true, connections: Vec::new(), migrated: Vec::new() }
     }
 }
 
@@ -378,8 +405,8 @@ impl Config {
     pub fn load(data: &Path) -> Config {
         let read = std::fs::read_to_string(data.join("app.toml")).ok().and_then(|s| toml::from_str::<Config>(&s).ok());
         let mut config = read.unwrap_or_else(|| Config { host: Host::defaults(data), ..Config::default() });
-        if config.booru_stream.is_none() {
-            config.booru_stream = Some(config.stream.clone());
+        for kept in [&mut config.booru_stream, &mut config.nexus_stream, &mut config.vellum_stream] {
+            kept.get_or_insert_with(|| config.stream.clone());
         }
         if vault::AVAILABLE {
             let mut in_file = false;
@@ -586,10 +613,25 @@ mod tests {
     #[test]
     fn each_view_keeps_its_own_stream_mode() {
         let mut config = Config::default();
-        config.stream_of(View::Hyrust).enabled = true;
-        assert!(!config.stream_of(View::Booru).enabled);
-        config.stream_of(View::Booru).strength = 50;
+        config.stream_of(Scope::Files).enabled = true;
+        assert!(!config.stream_of(Scope::Booru).enabled && !config.stream_of(Scope::Nexus).enabled && !config.stream_of(Scope::Vellum).enabled);
+        config.stream_of(Scope::Nexus).hide_enabled = true;
+        assert!(!config.stream_of(Scope::Vellum).hide_enabled && !config.stream.hide_enabled);
+        config.stream_of(Scope::Booru).strength = 50;
         assert_eq!((config.stream.strength, config.booru_stream.as_ref().map(|m| m.strength)), (28, Some(50)));
+    }
+
+    /// The view that is open says whose stream mode is in force.
+    #[test]
+    fn the_open_view_says_whose_stream_mode() {
+        let mut c = Config { view: View::Hyrust, ..Config::default() };
+        assert_eq!(c.stream_scope(), Scope::Files);
+        c.nexus = true;
+        assert_eq!(c.stream_scope(), Scope::Nexus);
+        (c.nexus, c.vellum) = (false, true);
+        assert_eq!(c.stream_scope(), Scope::Vellum);
+        c.view = View::Booru;
+        assert_eq!(c.stream_scope(), Scope::Booru);
     }
 
     #[test]
@@ -638,7 +680,7 @@ mod tests {
         // a folder of its own, so the store's entry is this test's alone
         let data = std::env::temp_dir().join(format!("hyrust-app-test-{}-{:?}", std::process::id(), std::thread::current().id()));
         // (the booru's stream mode as loading fills it in)
-        let mut c = Config { host: Host::defaults(&data), booru_stream: Some(crate::stream::Mode::default()), ..Config::default() };
+        let mut c = Config { host: Host::defaults(&data), booru_stream: Some(Default::default()), nexus_stream: Some(Default::default()), vellum_stream: Some(Default::default()), ..Config::default() };
         c.keep(Connection { name: "a".into(), hyrust: "http://a.invalid:1".into(), credential: "not a real key".into(), ..Connection::default() });
         // the store's entry goes even if something below fails: a failed
         // run used to leave it in the Credential Manager

@@ -6,6 +6,7 @@
 //! migrated metadata maps one to one), and the on-disk file store layout.
 
 pub mod colour;
+pub mod games;
 pub mod hash;
 pub mod ids;
 pub mod layout;

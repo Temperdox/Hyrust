@@ -545,6 +545,11 @@ async fn users_update(
     let a = actor(&caller);
     let lib = Arc::clone(&state.library);
     let out = blocking(move || {
+        // all of it, or none
+        if body.password.is_some() && a.user_id == Some(id) {
+            return Err(hyrust_library::LibraryError::Invalid("change your own password in your account's settings, with the one you have now".into()));
+        }
+        lib.may_change_user(&a, id, body.password.as_deref(), body.role, body.disabled)?;
         if let Some(p) = &body.password {
             lib.reset_password(&a, id, p)?;
         }

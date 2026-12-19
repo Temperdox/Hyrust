@@ -333,6 +333,7 @@ impl Library {
             .filter(|g| g.imported_from.starts_with(PREFIX))
             .map(|g| (g.imported_from.clone(), g.clone()))
             .collect();
+        let deleted: std::collections::HashSet<String> = self.deleted_games()?.into_iter().filter(|d| d.bad).map(|d| d.imported_from).filter(|f| !f.is_empty()).collect();
         let mut changed = Vec::new();
         for row in db.scan(games_t) {
             let row = match row {
@@ -352,6 +353,10 @@ impl Library {
             }
             let from = format!("{PREFIX}{gv_id}");
             let before = existing.get(&from);
+            // one you deleted from Nexus as bad is not imported again
+            if before.is_none() && deleted.contains(&from) {
+                continue;
+            }
             let now = now_ms();
             let id = match before {
                 Some(g) => g.id,

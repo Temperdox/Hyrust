@@ -1,0 +1,27 @@
+[package]
+name = "hyrust-localize"
+description = "Nexus's offline game translation: RPG Maker MV/MZ text read out with its context (loose, nw.js-appended or Enigma Virtual Box), a context pass and a translation pass through a local Ollama, checked, and written into a playable copy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true }
+regex = { workspace = true }
+sha2 = { workspace = true }
+# already vetted (docs/ARCHITECTURE.md, Dependency policy): reading a zip
+# appended to a game's program, pure Rust deflate only
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
+# its default pure-Rust backend (miniz_oxide), as hyrust-vellum has it
+flate2 = "1"
+# as hyrust-client has them (vetted there): built with it, reqwest wants a
+# provider set before any client is made, also one for plain http
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = "=0.1.0-pre.0"
+
+[target.'cfg(windows)'.dependencies]
+# already vetted and used by hyrust-app: a job object, so the translation's
+# own Ollama server (and the model runner it starts) end with it
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }

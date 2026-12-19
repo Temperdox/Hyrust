@@ -500,6 +500,91 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
     response
 }
 
+// ------------------------------------------------------------------ stars
+
+/// A rating's gold.
+pub const STAR_GOLD: u32 = 0xffd166;
+const STAR: f32 = 22.0;
+const STAR_GAP: f32 = 5.0;
+
+/// The rating a pointer `x` from the stars' left edge means: a star's left
+/// half is the half, its right half the whole.
+fn star_at(x: f32) -> f32 {
+    let star = (x / (STAR + STAR_GAP)).floor().clamp(0.0, 4.0);
+    let within = x - star * (STAR + STAR_GAP);
+    star + if within < STAR / 2.0 { 0.5 } else { 1.0 }
+}
+
+/// A rating out of five by halves. The stars fill up to the pointer; a
+/// press gives that rating, and a press on the rating it has takes it
+/// away (0, unrated).
+pub fn stars(ui: &mut Ui, rating: &mut f32) -> Response {
+    let t = tokens(ui.ctx());
+    let (rect, mut response) = ui.allocate_exact_size(vec2(5.0 * STAR + 4.0 * STAR_GAP, STAR + 4.0), Sense::click());
+    let over = response.hover_pos().map(|p| star_at(p.x - rect.left()));
+    if response.clicked()
+        && let Some(p) = response.interact_pointer_pos()
+    {
+        let chosen = star_at(p.x - rect.left());
+        *rating = if (chosen - *rating).abs() < 0.01 { 0.0 } else { chosen };
+        response.mark_changed();
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let gold = super::tokens::hex(STAR_GOLD);
+    let hover = fade(ui.ctx(), response.id.with("hover"), over.is_some(), QUICK);
+    let shown = over.unwrap_or(*rating);
+    let icon = super::icon::Icon { size: STAR, ..super::icon::STAR_FILLED };
+    for i in 0..5 {
+        let cell = Rect::from_min_size(pos2(rect.left() + i as f32 * (STAR + STAR_GAP), rect.center().y - STAR / 2.0), Vec2::splat(STAR));
+        super::icon::paint(ui.painter(), &icon, cell.center(), lerp(t.line_strong, gold, 0.18 * hover));
+        let part = (shown - i as f32).clamp(0.0, 1.0);
+        if part > 0.0 {
+            let lit = Rect::from_min_max(cell.min, pos2(cell.left() + STAR * part, cell.bottom()));
+            super::icon::paint(&ui.painter().with_clip_rect(lit.intersect(ui.clip_rect())), &icon, cell.center(), gold);
+        }
+    }
+    let says = match over {
+        Some(v) if (v - *rating).abs() < 0.01 => "Click to clear the rating".to_string(),
+        Some(v) => format!("{v:.1} / 5"),
+        None => String::new(),
+    };
+    if says.is_empty() { response } else { response.on_hover_text(says) }
+}
+
+// -------------------------------------------------------------- drop area
+
+/// A place files are dropped on, or pressed to choose them. Gives the
+/// press's response and the files dropped on it this frame.
+pub fn drop_area(ui: &mut Ui, size: Vec2, words: &str, release: &str) -> (Response, Vec<std::path::PathBuf>) {
+    let t = tokens(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let over = ui.rect_contains_pointer(rect);
+    let dragging = over && ui.input(|i| !i.raw.hovered_files.is_empty());
+    let h = fade(ui.ctx(), response.id.with("hover"), response.hovered() || dragging, QUICK);
+    let fill = if dragging { mix(t.accent, 0.14, t.card_soft) } else { t.card_soft };
+    let edge = lerp(t.line_strong, t.accent, h);
+    ui.painter().rect(rect, corner(12.0), fill, Stroke::new(if dragging { 2.0 } else { 1.2 }, edge), StrokeKind::Inside);
+    let ink = if dragging { t.accent } else { lerp(t.muted, t.text, h) };
+    let icon = super::icon::Icon { size: 20.0, stroke: Some(1.8), ..super::icon::UPLOAD };
+    let g = text::line(ui.ctx(), if dragging { release } else { words }, 12.5, SEMIBOLD, t.text, 1.2);
+    // the icon over the words where there is room, else beside them
+    if size.y >= 72.0 {
+        super::icon::paint(ui.painter(), &icon, pos2(rect.center().x, rect.center().y - 13.0), ink);
+        ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.center().y + 7.0), g, t.text);
+    } else {
+        let left = rect.center().x - (g.size().x + 28.0) / 2.0;
+        super::icon::paint(ui.painter(), &icon, pos2(left + 10.0, rect.center().y), ink);
+        ui.painter().galley(pos2(left + 28.0, rect.center().y - g.size().y / 2.0), g, t.text);
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let files = if over { ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect()) } else { Vec::new() };
+    (response, files)
+}
+
 // ----------------------------------------------------------------- slider
 
 /// `input[type="range"]`: a 6px track filled in the accent up to an 18px
@@ -698,4 +783,46 @@ pub fn card<R>(ui: &mut Ui, padding: f32, contents: impl FnOnce(&mut Ui) -> R) -
     ui.painter().set(far, paint::shadow_shape(rect, RADIUS, t.shadow[1]));
     ui.painter().set(near, paint::shadow_shape(rect, RADIUS, t.shadow[0]));
     out.inner
+}
+
+#[cfg(test)]
+mod star_tests {
+    use super::*;
+
+    /// One frame with the pointer at `at`, pressed or let go.
+    fn frame(ctx: &egui::Context, rating: &mut f32, at: egui::Pos2, pressed: Option<bool>) -> Rect {
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))), ..Default::default() };
+        raw.events.push(egui::Event::PointerMoved(at));
+        if let Some(pressed) = pressed {
+            raw.events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        let mut rect = Rect::NOTHING;
+        let mut full = ctx.run_ui(raw, |ui| rect = stars(ui, rating).rect);
+        full.textures_delta.clear();
+        rect
+    }
+
+    #[test]
+    fn a_press_rates_by_halves_and_the_same_again_clears() {
+        let ctx = egui::Context::default();
+        let mut rating = 0.0;
+        let rect = frame(&ctx, &mut rating, pos2(0.0, 0.0), None);
+        let press = |x: f32, rating: &mut f32| {
+            let at = pos2(rect.left() + x, rect.center().y);
+            frame(&ctx, rating, at, None);
+            frame(&ctx, rating, at, Some(true));
+            frame(&ctx, rating, at, Some(false));
+        };
+        // the fourth star's right half, then the third's left
+        press(3.0 * (STAR + STAR_GAP) + 18.0, &mut rating);
+        assert_eq!(rating, 4.0);
+        press(2.0 * (STAR + STAR_GAP) + 4.0, &mut rating);
+        assert_eq!(rating, 2.5);
+        press(2.0 * (STAR + STAR_GAP) + 6.0, &mut rating);
+        assert_eq!(rating, 0.0, "the same again clears it");
+        press(1.0, &mut rating);
+        assert_eq!(rating, 0.5);
+        press(rect.width() - 1.0, &mut rating);
+        assert_eq!(rating, 5.0);
+    }
 }

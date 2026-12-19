@@ -292,6 +292,94 @@ impl Client {
         Ok(Self::check(res)?.json()?)
     }
 
+    // Vellum, the stories app
+
+    pub fn stories(&self, search: &hyrust_api_types::StorySearch) -> Result<hyrust_api_types::StoryList> {
+        self.post_json("/vellum/search", search)
+    }
+
+    /// A story to read, with its reader look laid together.
+    pub fn story(&self, id: u64) -> Result<hyrust_api_types::StoryToRead> {
+        self.get_json(&format!("/vellum/stories/{id}"), &[])
+    }
+
+    pub fn chapter_text(&self, story: u64, chapter: u64) -> Result<hyrust_api_types::ChapterText> {
+        self.get_json(&format!("/vellum/stories/{story}/chapters/{chapter}"), &[])
+    }
+
+    pub fn similar_stories(&self, id: u64, limit: usize) -> Result<Vec<hyrust_api_types::StoryCard>> {
+        self.get_json(&format!("/vellum/stories/{id}/similar"), &[("limit", limit.to_string())])
+    }
+
+    pub fn edit_story(&self, id: u64, body: &hyrust_api_types::StoryBody, client: Option<&str>) -> Result<hyrust_api_types::Story> {
+        let res = self.auth(self.http.patch(self.url(&format!("/vellum/stories/{id}{}", client_query(client)))).json(body)).send()?;
+        Ok(Self::check(res)?.json()?)
+    }
+
+    pub fn delete_story(&self, id: u64) -> Result<DeletedResponse> {
+        self.delete_json(&format!("/vellum/stories/{id}"))
+    }
+
+    pub fn delete_story_chapter(&self, story: u64, chapter: u64) -> Result<hyrust_api_types::Story> {
+        self.delete_json(&format!("/vellum/stories/{story}/chapters/{chapter}"))
+    }
+
+    pub fn merge_stories(&self, into: u64, from: u64) -> Result<hyrust_api_types::Story> {
+        self.post_json("/vellum/merge", &hyrust_api_types::StoryMergeBody { into, from })
+    }
+
+    /// A series' stories in this order (ones not named after).
+    pub fn order_series(&self, series: &str, order: &[u64]) -> Result<serde_json::Value> {
+        self.post_json("/vellum/series/order", &serde_json::json!({ "series": series, "order": order }))
+    }
+
+    pub fn story_tags(&self, like: &str, limit: usize) -> Result<Vec<hyrust_api_types::GameTag>> {
+        self.get_json("/vellum/tags", &[("like", like.to_string()), ("limit", limit.to_string())])
+    }
+
+    /// A tag renamed on every story (onto one that exists: merged); how many changed.
+    pub fn rename_story_tag(&self, from: &str, to: &str) -> Result<serde_json::Value> {
+        self.post_json("/vellum/tags/rename", &hyrust_api_types::StoryTagRename { from: from.to_string(), to: to.to_string() })
+    }
+
+    pub fn remove_story_tag(&self, tag: &str) -> Result<serde_json::Value> {
+        self.post_json("/vellum/tags/remove", &serde_json::json!({ "tag": tag }))
+    }
+
+    pub fn story_authors(&self) -> Result<Vec<hyrust_api_types::StoryAuthor>> {
+        self.get_json("/vellum/authors", &[])
+    }
+
+    pub fn author_avatar(&self, name: &str) -> Result<Vec<u8>> {
+        self.get_bytes(&format!("/vellum/authors/{}/avatar", segment(name)))
+    }
+
+    pub fn reader_look(&self) -> Result<hyrust_api_types::ReaderLook> {
+        self.get_json("/vellum/look", &[])
+    }
+
+    pub fn set_reader_look(&self, look: &hyrust_api_types::ReaderLook) -> Result<hyrust_api_types::ReaderLook> {
+        self.put_json("/vellum/look", look)
+    }
+
+    pub fn set_author_look(&self, author: &str, look: &hyrust_api_types::ReaderLook) -> Result<hyrust_api_types::ReaderLook> {
+        self.put_json(&format!("/vellum/authors/{}/look", segment(author)), look)
+    }
+
+    pub fn clear_reader_looks(&self) -> Result<serde_json::Value> {
+        self.post_json("/vellum/looks/clear", &serde_json::json!({}))
+    }
+
+    /// A story's chapters all replaced by a file's text.
+    pub fn story_file(&self, id: u64, bytes: &[u8], mime: &str, name: &str) -> Result<hyrust_api_types::Story> {
+        let b64 = base64_of(bytes);
+        self.put_json(&format!("/vellum/stories/{id}/file"), &serde_json::json!({ "file_b64": b64, "file_mime": mime, "file_name": name }))
+    }
+
+    pub fn import_vellum(&self, body: &hyrust_api_types::VellumImportBody) -> Result<hyrust_api_types::VellumImport> {
+        self.post_json("/vellum/import", body)
+    }
+
     // Nexus, the game library
 
     pub fn games(&self, search: &hyrust_api_types::GameSearch) -> Result<hyrust_api_types::GameList> {
@@ -316,8 +404,23 @@ impl Client {
         Ok(Self::check(res)?.json()?)
     }
 
-    pub fn delete_game(&self, id: u64) -> Result<DeletedResponse> {
-        self.delete_json(&format!("/nexus/games/{id}"))
+    pub fn delete_game(&self, id: u64, bad: bool) -> Result<DeletedResponse> {
+        self.delete_json(&format!("/nexus/games/{id}{}", if bad { "?bad=true" } else { "" }))
+    }
+
+    /// Mark a deleted game as bad (it is then not added again), or not.
+    pub fn mark_deleted_game(&self, id: u64, bad: bool) -> Result<DeletedResponse> {
+        self.put_json(&format!("/nexus/deleted/{id}"), &hyrust_api_types::DeletedGameBody { bad })
+    }
+
+    /// The games deleted from Nexus, as remembered, the last deleted first.
+    pub fn deleted_games(&self) -> Result<Vec<hyrust_api_types::DeletedGame>> {
+        self.get_json("/nexus/deleted", &[])
+    }
+
+    /// Forget that a game was deleted (by the id it had).
+    pub fn forget_deleted_game(&self, id: u64) -> Result<DeletedResponse> {
+        self.delete_json(&format!("/nexus/deleted/{id}"))
     }
 
     /// A new cover for a game, from a picture's bytes.
@@ -334,8 +437,8 @@ impl Client {
     }
 
     /// A game added from its page's address, and its page read.
-    pub fn add_game_from_url(&self, url: &str) -> Result<hyrust_api_types::GameFromUrl> {
-        self.post_json("/nexus/games/from-url", &hyrust_api_types::GameFromUrlBody { url: url.to_string() })
+    pub fn add_game_from_url(&self, url: &str, again: bool) -> Result<hyrust_api_types::GameFromUrl> {
+        self.post_json("/nexus/games/from-url", &hyrust_api_types::GameFromUrlBody { url: url.to_string(), again })
     }
 
     /// Every picture kept for a game, newest first, by name.
@@ -361,6 +464,26 @@ impl Client {
     }
 
     /// Tags on games, most used first, narrowed to those like `like`.
+    /// Nexus's collections and how many games each has.
+    pub fn game_collections(&self) -> Result<Vec<hyrust_api_types::GameCollection>> {
+        self.get_json("/nexus/collections", &[])
+    }
+
+    /// Make a collection with no game in it yet; answers with them all.
+    pub fn create_game_collection(&self, name: &str) -> Result<Vec<hyrust_api_types::GameCollection>> {
+        self.post_json("/nexus/collections", &hyrust_api_types::GameCollectionBody { name: name.to_string() })
+    }
+
+    /// Delete a collection (its games stay); answers with those left.
+    pub fn delete_game_collection(&self, name: &str) -> Result<Vec<hyrust_api_types::GameCollection>> {
+        self.post_json("/nexus/collections/remove", &hyrust_api_types::GameCollectionBody { name: name.to_string() })
+    }
+
+    /// Put games in a collection, or take them out; answers with them all.
+    pub fn collect_games(&self, name: &str, ids: &[u64], add: bool) -> Result<Vec<hyrust_api_types::GameCollection>> {
+        self.post_json("/nexus/collections/games", &hyrust_api_types::GameCollectionGames { name: name.to_string(), ids: ids.to_vec(), add })
+    }
+
     pub fn game_tags(&self, like: &str, limit: usize) -> Result<Vec<hyrust_api_types::GameTag>> {
         self.get_json("/nexus/tags", &[("like", like.to_string()), ("limit", limit.to_string())])
     }
@@ -443,7 +566,7 @@ impl Client {
     }
 
     /// Give the server a file as one of the game's archives: `kind` is
-    /// `release` or `your-copy`. Streamed from `body` (`len` bytes).
+    /// `release`, `saves` or `your-copy`. Streamed from `body` (`len` bytes).
     #[allow(clippy::too_many_arguments)]
     pub fn put_game_archive(&self, game: u64, name: &str, version: &str, kind: &str, from: &str, body: impl std::io::Read + Send + 'static, len: u64) -> Result<hyrust_api_types::Game> {
         let req = self
@@ -897,6 +1020,16 @@ impl Client {
 
     pub fn restore(&self, ids: &[u32]) -> Result<AffectedResponse> {
         self.ids_action("/files/restore", ids, None)
+    }
+
+    /// Download files deleted for good again, from the urls kept for each.
+    pub fn download_again(&self, ids: &[u32]) -> Result<hyrust_api_types::DownloadAgain> {
+        self.post_json("/files/download-again", &IdsBody { ids: ids.to_vec(), reason: None, confirm: true })
+    }
+
+    /// Whether imports and downloads bring back files deleted for good.
+    pub fn let_deleted_in(&self, enabled: bool) -> Result<hyrust_api_types::DeletedLetIn> {
+        self.put_json("/import/deleted", &hyrust_api_types::DeletedLetIn { enabled })
     }
 
     pub fn purge(&self, ids: &[u32]) -> Result<PurgeReport> {
@@ -1586,6 +1719,19 @@ impl Client {
             },
         )
     }
+}
+
+/// Standard base64, padded.
+fn base64_of(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= c.len() { char::from(A[((n >> (18 - 6 * i)) & 63) as usize]) } else { '=' });
+        }
+    }
+    out
 }
 
 fn client_query(client: Option<&str>) -> String {

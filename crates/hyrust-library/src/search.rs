@@ -29,6 +29,10 @@ fn splitmix(mut x: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// The name that searches the files deleted for good, where a file domain's
+/// goes: they are in none, only their records are left.
+pub const DELETED: &str = "deleted";
+
 impl Library {
     /// The matching set, unordered.
     pub fn search_bitmap(
@@ -37,9 +41,13 @@ impl Library {
         file_domain: Option<&str>,
         tag_domain: Option<&str>,
     ) -> Result<RoaringBitmap> {
+        let gone = match file_domain {
+            Some(DELETED) => Some(self.deleted_for_good()?.into_keys().collect::<RoaringBitmap>()),
+            _ => None,
+        };
         let fd = match file_domain {
-            Some(s) => self.resolve_service(s)?,
-            None => self.my_files()?,
+            Some(s) if gone.is_none() => self.resolve_service(s)?,
+            _ => self.my_files()?,
         };
         let td = match tag_domain.map(str::trim) {
             None | Some("") | Some("all") | Some("all known tags") => None,
@@ -79,7 +87,10 @@ impl Library {
             tag_domain: td,
             predicates: parse_terms(&plain)?,
         };
-        let mut result = self.index.search(&query)?;
+        let mut result = match gone {
+            Some(files) => self.index.search_in(&query, files)?,
+            None => self.index.search(&query)?,
+        };
         for (negate, files) in quality_filters {
             if negate {
                 result -= files;
@@ -180,7 +191,17 @@ impl Library {
         let total = matches.len();
         let limit = req.limit.clamp(1, 10_000);
         // only as many as this page reaches: the total is the match set's
-        let ordered = self.order_first(&matches, req.sort, req.descending, req.seed, Some(req.offset.saturating_add(limit)))?;
+        let ordered = if req.file_domain.as_deref() == Some(DELETED) && req.sort == SortField::ImportTime {
+            // when each was deleted: the one just lost by mistake is first
+            let mut at: Vec<(u64, u32)> = self.deleted_for_good()?.into_iter().filter(|(id, _)| matches.contains(*id)).map(|(id, at)| (at, id)).collect();
+            at.sort_unstable();
+            if req.descending {
+                at.reverse();
+            }
+            at.into_iter().map(|(_, id)| FileId::new(id)).collect()
+        } else {
+            self.order_first(&matches, req.sort, req.descending, req.seed, Some(req.offset.saturating_add(limit)))?
+        };
         let ids: Vec<u32> = ordered
             .into_iter()
             .skip(req.offset)

@@ -26,6 +26,14 @@ pub struct TagEdit {
     pub remove: Vec<Tag>,
 }
 
+/// What was read, or nothing when the file is gone from the disk.
+fn if_there(read: std::io::Result<Vec<u8>>) -> Result<Option<Vec<u8>>> {
+    match read {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        r => Ok(Some(r?)),
+    }
+}
+
 impl Library {
     /// Thumbnail bytes and their type, generating and caching one when the
     /// file has none yet.
@@ -47,7 +55,7 @@ impl Library {
             return Ok(None);
         }
         let source = self.layout.file_path(&rec.meta.sha256, rec.meta.mime);
-        let bytes = std::fs::read(&source)?;
+        let Some(bytes) = if_there(std::fs::read(&source))? else { return Ok(None) };
         let thumb = make_thumbnail(&bytes, rec.meta.mime, &ThumbnailOptions::default())?;
         let _ = crate::write::write_atomic(&path, &thumb.bytes);
         Ok(Some((thumb.bytes, thumb.mime)))
@@ -70,7 +78,7 @@ impl Library {
             return Ok(Some((bytes, mime)));
         }
         let source = self.layout.file_path(&rec.meta.sha256, rec.meta.mime);
-        let bytes = std::fs::read(&source)?;
+        let Some(bytes) = if_there(std::fs::read(&source))? else { return Ok(None) };
         let made = hyrust_media::thumb::make_preview(&bytes, rec.meta.mime)?;
         let _ = crate::write::write_atomic(&path, &made.bytes);
         Ok(Some((made.bytes, made.mime)))

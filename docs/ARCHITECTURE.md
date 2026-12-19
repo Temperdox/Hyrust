@@ -55,6 +55,7 @@ crates/
   hyrust-cli         the `hyrust` command-line tool
   hyrust-mcp         Model Context Protocol server for AI agents
   hyrust-desktop     tray app that runs the daemon (Windows, macOS, Linux)
+  hyrust-localize    offline RPG Maker MV/MZ translation for Nexus through a local Ollama (desktop app only)
   hyrust-connect     one window onto a Hyrust elsewhere and its booru, with saved connections (Windows); no daemon, no new dependencies (wry and windows-sys as hyrust-desktop)
 apps/
   web                management app (Vite, React, TypeScript)
@@ -238,7 +239,8 @@ browse when the owner allows it, under the guests' content rules.
   the collections sit over the grid; the settings page gains the account
   (avatar, shrunk to 256 px in the browser before it is sent, the text
   about oneself, blacklist, followed searches, password). Tags have a
-  right-click menu: search, follow, blacklist, copy.
+  right-click menu: search, follow, blacklist, copy. Pictures have one too,
+  with "copy image" (also Ctrl+C), open in a new tab and save.
 - **Guessing is slowed** (`guard.rs`): wrong passwords are counted in
   memory per address and name (five, then a wait doubling from thirty
   seconds to a quarter of an hour), per address (thirty) and per name
@@ -252,6 +254,30 @@ browse when the owner allows it, under the guests' content rules.
   password, ends the account's sessions and answers with the code that
   replaces the used one; wrong codes are counted like wrong passwords.
   Without a code, an admin sets a new password from the accounts page.
+- **Games and stories** (Nexus and Vellum) are posts too, in the desktop
+  app's Booru view and on the web page, which follows its look. `GET /api/post`
+  takes `kind=art|all|stories|games` (art when left out, so older apps
+  see what they did). A game's post id is `0x8000_0000 | id`, a story's
+  `0xC000_0000 | id` (ids up to `0x3FFF_FFFF`), so favourites, votes,
+  views and collections (roaring bitmaps of `u32`) hold them unchanged.
+  They follow the art's visibility rules: a hidden tag, the guests' rules
+  and a user's blocked tags hide them; searches, blacklists, follows and
+  surprise order take them in (`hyrust-library/src/booru_items.rs`,
+  `hyrust-api/src/hybooru_items.rs`). Sorted by import time they merge
+  into the files by when they were added; other sorts list them after the
+  files. Such a post carries `item` (kind, id, title, by, site, cover,
+  words, chapters, summary) and no file; its own page adds description,
+  screenshots, engine and version, or chapter titles, rating and date.
+  A game's pictures come from `GET /api/item-image/{name}`, only a cover,
+  banner or screenshot of a game the caller may see. The app draws a
+  story (and a game with no cover) as a title card in a colour of its
+  own, veiled to its mark in stream mode. Opened, a game has its banner,
+  cover, description and gallery (and Play, in the app, for someone the
+  library lets in), and a story is read where it is, a chapter at a time
+  from `GET /api/story/{post}/chapters/{n}` (from 0; `{title, html}`, under
+  the post's own visibility) with its author's picture from
+  `GET /api/story/{post}/author-image`. "open in Vellum" / "open in Nexus"
+  lead to where each is changed.
 - **Live updates.** `GET /api/events` is the event stream in a booru's view:
   which visible posts were added, changed or purged, and a bare `resync` for
   broader changes; pages, jobs and notices are never sent. The page re-reads
@@ -261,6 +287,9 @@ browse when the owner allows it, under the guests' content rules.
   syntax, so the booru can be shown on a stream. At the top of a line each
   item counts on its own; inside `( … )` e621's rules hold (every plain
   item, any `~` item, no `-` item).
+  In the desktop app the files, the booru, Nexus and Vellum each keep their
+  own switches and lists; games are matched by their tags, stories by their
+  tags and rating. Until an answer is in, everything counts as caught.
 - **Search builder:** Blockly with its Scratch-style renderer, vendored in
   `apps/booru/vendor/` and served gzipped, loaded only when the settings
   open. Pieces snap together into a line of the same syntax, and a plain
@@ -545,8 +574,8 @@ without any of this).
 
 ### Nexus archives (the egui app's installs)
 
-`hyrust-app` unpacks a game's archive into its install folder and packs
-"your copy" (the game folder and its saves) on uninstall. Audited
+`hyrust-app` unpacks a game's archive into its install folder and packs its
+save files, nothing else, on uninstall; installing again puts them back. Audited
 2026-12-12 from the published crates.io source:
 
 - `zip =9.9.0` (zip-rs org, owners Plecra and Pr0methean; 390 million
@@ -555,6 +584,11 @@ without any of this).
   script. The only process spawn (`cmd.exe mklink`) is inside its
   `mod tests`; the `include_bytes!` are test data. 105 `unsafe`, mostly in
   the CRC and buffer code. Pinned (a major release every few months).
+  Since 2026-12-15 also in `hyrust-vellum` (the server, NAS included), to
+  read EPUB, DOCX and ODT story files: there with `deflate-flate2` only,
+  so pure Rust (miniz_oxide), no new crates in the lock file. Its
+  `scraper`, `ego-tree`, `regex`, `html-escape` and `flate2` were all
+  already vetted (see below).
 - `sevenz-rust2 =0.28.0` (hasenbanck; 3 million downloads; first published
   2025-02). Single owner, under a year old: pinned. Default features off,
   `util` only (no AES, no encoder). No build script, 3 `unsafe`, no
@@ -583,6 +617,70 @@ without any of this).
   the install folder (`..`, absolute paths, drive letters) and stops at a
   size and file-count limit.
 
+### Game translation (`hyrust-localize`, 2026-12-16)
+
+Nexus's Translate button (desktop app only) reads an RPG Maker MV or MZ
+game's text with where each line is, who says it and which branch it is
+on; asks the local Ollama (default `qwen3-vl:8b-instruct`, a Nexus
+setting) first for a scene-by-scene cast and context index, then for the
+translation in batches, as JSON held to a schema; checks each line (control
+codes kept, choices one line) and writes a separate playable copy,
+`<game folder> (English)`, beside the game. A line that fails its checks
+twice keeps its Japanese and goes in the report. Work is cached in
+`%APPDATA%\Hyrust\translate\<game id>` (`context.json`, `cast.json`,
+`translations.json`, `report.json`/`.txt`), so a stopped run carries on and
+a cast entry corrected by hand (`"fixed": true`) re-translates only its
+scenes.
+
+Games packed into their program are read too: a zip appended to nw.js
+(the copy gets nw.js alone and the files beside it) and Enigma Virtual
+Box (own reader after `evbunpack`'s layout, own aPLib depacker; the copy
+holds the translated files but cannot be played yet, since the packed
+program still shows its own files). RPG Maker XP/VX/VX Ace are not read.
+
+Speed (2026-12-16): a translation starts its own `ollama serve` on a free
+local port with `OLLAMA_NUM_PARALLEL`, flash attention and an 8-bit cache
+(`ollama::Own`), with 3 requests side by side, or fewer until Ollama
+reports the model wholly on the graphics card (`/api/ps` `size_vram` =
+`size`); both passes' requests are then worked on by that many threads
+(`Settings::workers`). The person's own Ollama and its settings are not
+touched; when its own server cannot start or does not see the model, the
+run uses the person's Ollama one request at a time. The server and its
+model runner are in a Windows job object, so they end with the run or the
+app. One request holds 8,192 tokens; `ollama::ask` gives the answer only
+the room the question leaves. Measured on an RTX 4070 SUPER: 3 side by
+side 2.7x one at a time; 4 and 6 give no more.
+
+Less to ask: an exact copy of a scene is read once in the context pass,
+and small scenes of one file share a request (up to 40 lines, every line's
+row required by the schema's `minItems`; on made-up scenes with known
+speakers this was also more accurate, 33 to 34 of 36 against 25 to 28 a
+scene at a time). Lines that repeat share one translation (`groups`) when
+their whole scene is a copy, or the same speaker says the same words to
+the same person about the same person, or the line before is the same too;
+names, descriptions, menu words and choices go by their words alone. The
+database is translated first and its names are fixed terms in the
+dialogue. A request carries only the cast and terms its lines name.
+An answer
+cut off or looping is asked again in halves (Ollama's "token repeat
+limit" first again with temperature 0.6, repeat penalty 1.2); a re-run
+asks again for every line that kept its Japanese or has Japanese left.
+"Start over" (`job::start_over`) moves the kept work into a
+`before-<time>` folder beside it, so everything is asked for again; cast
+entries a person corrected (`fixed`) carry over, and the translated copy
+stays until the new one is written.
+
+No new crates: serde, serde_json, reqwest (blocking, to 127.0.0.1:11434),
+regex, sha2, and `zip` with `deflate-flate2` plus flate2's pure-Rust
+backend as in `hyrust-vellum`. `hyrust-app` gains windows-sys features
+`Win32_System_Diagnostics_ToolHelp`, `Win32_System_Threading` and
+`Win32_UI_Shell` (same crate and version) to warn when a game not started
+from Nexus is running (a program under the games folder or a Steam, Epic,
+GOG or Xbox games folder, or a full-screen Direct3D program).
+`hyrust-localize` asks for the same `windows-sys 0.61` (Windows only) with
+`Win32_Foundation`, `Win32_System_JobObjects` and `Win32_System_Threading`
+for its server's job object.
+
 ### The egui app's credential store
 
 - `hyrust-app` asks for `windows-sys 0.61` directly (Windows only), with
@@ -590,6 +688,12 @@ without any of this).
   for `src/vault.rs`. Not a new crate: the same one and the same version
   `hyrust-connect` uses and eframe already pulls in. Bindings only, no
   build script that compiles anything.
+
+### The egui app's clipboard
+
+- `arboard` 3.7.0 (1Password, MIT or Apache-2.0) puts a copied picture on the
+  clipboard. egui itself copies text through it, so it was already in the lock
+  at this version; only its `image-data` feature is asked for by name.
 
 ### TypeScript bindings and web app
 
@@ -812,7 +916,9 @@ daemon, through the same `Backend` trait as local mode.
 | POST `/files/archive`, `/files/inbox`, `/files/trash`, `/files/restore` `{ids[], reason?}` | import and delete files | Inbox and trash moves |
 | POST `/files/purge` `{ids[], confirm: true}` | import and delete files | Delete trashed files from disk |
 | POST `/files/discard` `{ids[], confirm: true}` | import and delete files | Remove files as if never imported. Their tags, ratings, notes and duplicate links stay for 30 days (brought back meanwhile, they have them still); the monthly upkeep then clears what is left (`discarded` table, setting `upkeep.last_ms`) |
-| POST `/import/paths`; POST `/import/upload` | import and delete files | Import files the daemon can see; upload one file |
+| POST `/files/download-again` `{ids[]}` | import and delete files | Download files deleted for good again, from the urls kept for each; only the very same file is taken. Answers the job, and how many had no url or were not deleted |
+| PUT `/import/deleted` `{enabled}` | import and delete files | Whether imports and downloads started from now on bring back files deleted for good. Off by default; never applies to subscriptions. `GET /stats` says how it stands (`deleted_let_in`) |
+| POST `/import/paths`; POST `/import/upload` | import and delete files | Import files the daemon can see; upload one file. Only media is read from a path, at most 4 GB a file, never the system's own files, the library's own folder or `/` (`hyrust-library/src/import_guard.rs`) |
 | POST `/import/web` `{page?, link?, images[], whole_page?, title?, tags?, find_original?}` | import and delete files | A browser's "send to Hyrust": a page or link a downloader knows is parsed (a listing only when the whole page was sent); otherwise the image urls are downloaded with the page as each file's source url and Referer. A post its downloader is refused falls back to the images sent (`seen_files`). With `find_original` (one image), the job first asks the lookup services (`hyrust-jobs/src/original.rs`), in order, which post holds the image: e621's own image search (`[network] e621_iqdb_url`, no key, empty to turn off; matches of 80% or more, deleted posts left out; ten seconds between searches, as a 429 would put every e621 download on hold), then, each only when its key is in the network settings, FuzzySearch (`[network] fuzzysearch_url`, header `x-api-key` for `api.fuzzysearch.net`; matches up to 5 hash bits apart, e621 first; one request in 5 s) then SauceNAO (`[network] saucenao_url`, query parameter `api_key` for `saucenao.com`, needs FlareSolverr; matches of 80% or more; one request in 8 s, 90 a day). The first match a post downloader takes (not the sending site; pixiv and fanbox last) is imported and no further service is asked; with none, what was sent is imported with the tag `source:<site>`, and the item's note says why after `no original:`. These are the only outside services asked about a file: each gets the image's address |
 | GET `/tags/autocomplete?prefix=&service=&limit=` | search | Tags with counts |
 | GET, PUT `/tags/rules?service=` | search / manage database | A tag service's siblings and parents |

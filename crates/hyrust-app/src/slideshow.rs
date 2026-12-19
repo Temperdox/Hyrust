@@ -163,7 +163,7 @@ fn build(booru: &Booru, s: &Settings) -> Result<Vec<Source>, String> {
     for key in &s.places {
         let Some(place) = place_of(key) else { continue };
         for (query, weight) in &lines {
-            let got = booru.listing(query, 0, place, None).map_err(|e| e.to_string())?;
+            let got = booru.listing(query, 0, place, None, "art").map_err(|e| e.to_string())?;
             if got.total > 0 {
                 out.push(Source { query: query.clone(), weight: *weight, place, total: got.total, page_size: got.page_size.max(1), pages: HashMap::from([(0, got.posts)]) });
             }
@@ -196,7 +196,7 @@ fn pick(booru: &Booru, sources: &Sources, shown: &HashSet<u32>, moving: bool) ->
         let posts = match cached {
             Some(posts) => posts,
             None => {
-                let posts = booru.listing(&query, page, place, None).map(|p| p.posts).unwrap_or_default();
+                let posts = booru.listing(&query, page, place, None, "art").map(|p| p.posts).unwrap_or_default();
                 if let Ok(mut list) = sources.lock()
                     && let Some(s) = list.iter_mut().find(|s| s.query == query && s.place == place)
                 {
@@ -205,7 +205,7 @@ fn pick(booru: &Booru, sources: &Sources, shown: &HashSet<u32>, moving: bool) ->
                 posts
             }
         };
-        let fresh: Vec<&Post> = posts.iter().filter(|p| (moving || !p.is_moving()) && !shown.contains(&p.id) && !crate::stream::hidden(p.id)).collect();
+        let fresh: Vec<&Post> = posts.iter().filter(|p| (moving || !p.is_moving()) && !shown.contains(&p.id) && !crate::stream::Scope::Booru.hidden(p.id)).collect();
         if !fresh.is_empty() {
             return Some(fresh[(random() % fresh.len() as u64) as usize].clone());
         }
@@ -230,7 +230,7 @@ fn load(booru: &Booru, post: &Post, most: u32) -> Option<Pic> {
     }
     .ok()?;
     let image = crate::viewer::decode_full(&bytes, most).ok()?.into_iter().next()?.0;
-    let veil = crate::stream::veil(&image);
+    let veil = crate::stream::Scope::Booru.veil(&image);
     Some((image, veil))
 }
 
@@ -274,7 +274,7 @@ impl Layer {
     /// What to draw now: blurred while stream mode catches it, else the
     /// newest frame of a playing post, else the still.
     fn picture(&mut self, ctx: &Context) -> TextureHandle {
-        if crate::stream::blurred(self.id) {
+        if crate::stream::Scope::Booru.blurred(self.id) {
             return self.texture.veil.clone();
         }
         #[cfg(feature = "video")]
@@ -288,7 +288,7 @@ impl Layer {
 
     fn playing(&self) -> bool {
         #[cfg(feature = "video")]
-        return self.player.is_some() && !crate::stream::blurred(self.id);
+        return self.player.is_some() && !crate::stream::Scope::Booru.blurred(self.id);
         #[cfg(not(feature = "video"))]
         false
     }
@@ -381,7 +381,7 @@ impl Show {
             ahead: Ahead::None,
             want: None,
             textures: Vec::new(),
-            stream_seen: crate::stream::epochs(),
+            stream_seen: crate::stream::Scope::Booru.epochs(),
             current: None,
             leaving: Vec::new(),
             next_at: None,
@@ -822,13 +822,13 @@ impl Show {
         // screen, if now hidden, gives way to the next, the history forgets
         // the hidden ones, and the one loaded ahead is picked again. (A blur
         // shows at once: each layer asks as it is drawn.)
-        let seen = crate::stream::epochs();
+        let seen = crate::stream::Scope::Booru.epochs();
         if seen.0 != self.stream_seen.0 {
-            self.hist.retain(|p| !crate::stream::hidden(p.id));
+            self.hist.retain(|p| !crate::stream::Scope::Booru.hidden(p.id));
             self.at = self.hist.len().checked_sub(1);
             self.draw_n += 1;
             self.ahead = Ahead::None;
-            if self.current.as_ref().is_some_and(|l| crate::stream::hidden(l.id)) {
+            if self.current.as_ref().is_some_and(|l| crate::stream::Scope::Booru.hidden(l.id)) {
                 self.next(ctx, true);
             } else {
                 self.load_ahead(ctx);
@@ -923,11 +923,32 @@ impl Show {
         }
     }
 
+    /// The post on the screen, and whether it plays.
+    fn on_show(&self) -> Option<(Post, bool)> {
+        let layer = self.current.as_ref()?;
+        let post = self.hist.iter().rev().find(|p| p.id == layer.id)?.clone();
+        #[cfg(feature = "video")]
+        let plays = layer.player.is_some();
+        #[cfg(not(feature = "video"))]
+        let plays = false;
+        Some((post, plays))
+    }
+
     /// Black, the pictures on it, and the wheel and the drag while paused.
     fn stage(&mut self, ctx: &Context, screen: Rect, awake: bool) {
         let into = (self.began.elapsed().as_secs_f32() / 0.9).min(1.0);
         egui::Area::new(Id::unique("slideshow-stage")).order(Order::Middle).fixed_pos(screen.min).constrain(false).show(ctx, |ui| {
             let response = ui.allocate_rect(screen, Sense::click_and_drag());
+            // a right click or Ctrl+C: the picture on show
+            if let Some((post, plays)) = self.on_show()
+                && let Some(take) = crate::clip::menu(&response, Id::unique("slideshow-copy"), &crate::clip::post_lines(&post, plays)).or_else(|| crate::clip::asked(ctx))
+            {
+                #[cfg(feature = "video")]
+                let frame = self.current.as_ref().and_then(|l| l.player.as_ref()).and_then(|p| p.frame());
+                #[cfg(not(feature = "video"))]
+                let frame = None;
+                crate::clip::post(ctx, &self.booru, &post, take, frame);
+            }
             let painter = ui.painter().with_clip_rect(screen);
             painter.rect_filled(screen, 0.0, Color32::BLACK.gamma_multiply(into));
             if self.paused && response.hovered() {
@@ -1115,10 +1136,10 @@ impl Show {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(PANEL_W - 28.0 - 46.0, 22.0), Sense::hover());
                     ui.painter().galley(pos2(r.left(), r.center().y - 8.0), text::line(ctx, "stream mode", 12.0, SEMIBOLD, ink, text::NORMAL), ink);
-                    let mode = crate::stream::mode();
+                    let mode = crate::stream::Scope::Booru.mode();
                     let mut on = mode.on();
                     if crate::kit::booru::switch(ui, &mut on).clicked() {
-                        crate::stream::set(mode.toggled());
+                        crate::stream::Scope::Booru.set(mode.toggled());
                     }
                 });
                 if !self.note.is_empty() {

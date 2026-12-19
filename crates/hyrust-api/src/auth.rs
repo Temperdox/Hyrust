@@ -266,6 +266,15 @@ async fn guests_allowed(state: &SharedState) -> Result<bool, ApiError> {
     Ok(s.guest_browse)
 }
 
+/// With sign-in on: a change asked for by a page of another site, through
+/// the browser of someone signed in here, is refused.
+pub(crate) fn refuse_other_sites(state: &SharedState, req: &Request) -> Result<(), ApiError> {
+    if !state.config.no_auth && key_from(req).is_none() && crate::safe_headers::from_another_site(req.method(), req.headers(), &state.config.allowed_origins) {
+        return Err(ApiError::forbidden(crate::safe_headers::ANOTHER_SITE));
+    }
+    Ok(())
+}
+
 pub async fn authenticate(
     State(state): State<SharedState>,
     mut req: Request,
@@ -278,6 +287,7 @@ pub async fn authenticate(
     // Guests may browse the booru, never the rest of the API.
     let booru = path.contains("/hybooru/");
     let peer = req.extensions().get::<axum::extract::ConnectInfo<crate::tls::PeerAddr>>().map(|c| c.0.0);
+    refuse_other_sites(&state, &req)?;
     let caller = if state.config.no_auth {
         if foreign_origin(req.headers(), &state.config.allowed_origins) {
             return Err(ApiError::forbidden(

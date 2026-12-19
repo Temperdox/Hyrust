@@ -132,6 +132,21 @@ pub fn line(ctx: &Context, text: &str, size: f32, weight: f32, color: Color32, l
     ctx.fonts_mut(|f| f.layout_job(job))
 }
 
+/// Paint one line from `x` with its letters in the middle of `rect`, top to
+/// bottom, for text in a pill. The line's own box has more room under the
+/// letters than over them, so centring that leaves them off; this goes by
+/// the letters as drawn, from the tallest one's top down to the baseline.
+pub fn in_middle(painter: &egui::Painter, rect: egui::Rect, x: f32, galley: Arc<Galley>, color: Color32) {
+    let letters = galley.rows.first().and_then(|row| {
+        let base = row.pos.y + row.glyphs.first()?.pos.y;
+        let top = row.pos.y + row.visuals.mesh_bounds.top();
+        (top.is_finite() && top < base).then_some((top + base) / 2.0)
+    });
+    let y = rect.center().y - letters.unwrap_or(galley.size().y / 2.0);
+    let ppp = painter.ctx().pixels_per_point();
+    painter.galley(egui::pos2(x, (y * ppp).round() / ppp), galley, color);
+}
+
 /// One line with CSS `letter-spacing`, in points.
 pub fn spaced(ctx: &Context, text: &str, size: f32, weight: f32, color: Color32, line_height: f32, spacing: f32) -> Arc<Galley> {
     let job = LayoutJob::single_section(text.to_string(), TextFormat { extra_letter_spacing: spacing, ..format(size, weight, color, line_height) });
@@ -176,4 +191,42 @@ pub fn wrapped(ctx: &Context, text: &str, size: f32, weight: f32, color: Color32
     let mut job = LayoutJob::single_section(text.to_string(), format(size, weight, color, line_height));
     job.wrap.max_width = width;
     ctx.fonts_mut(|f| f.layout_job(job))
+}
+
+/// Text wrapped at `width` to at most `rows` lines, the last ending in an
+/// ellipsis when there was more (CSS `text-overflow: ellipsis`, or
+/// `-webkit-line-clamp` for more than one row).
+#[allow(clippy::too_many_arguments)]
+pub fn clipped(ctx: &Context, text: &str, size: f32, weight: f32, color: Color32, line_height: f32, width: f32, rows: usize) -> Arc<Galley> {
+    let mut job = LayoutJob::single_section(text.to_string(), format(size, weight, color, line_height));
+    job.wrap.max_width = width.max(1.0);
+    job.wrap.max_rows = rows.max(1);
+    job.wrap.break_anywhere = rows <= 1;
+    job.wrap.overflow_character = Some('\u{2026}');
+    ctx.fonts_mut(|f| f.layout_job(job))
+}
+
+/// Text as stream mode shows it: where its lines are, not what they say.
+pub fn smudge(painter: &egui::Painter, at: egui::Pos2, galley: &Galley, color: Color32) {
+    for row in &galley.rows {
+        let r = row.rect().translate(at.to_vec2());
+        if r.width() < 1.0 {
+            continue;
+        }
+        let h = (r.height() * 0.52).min(22.0);
+        // soft at the edges: a wide faint bar, a narrower one on it
+        for (grow, k) in [(2.0, 0.10), (0.0, 0.16)] {
+            let bar = egui::Rect::from_center_size(r.center(), egui::vec2(r.width(), h)).expand(grow);
+            painter.rect_filled(bar, bar.height() / 2.0, color.gamma_multiply(k));
+        }
+    }
+}
+
+/// [`smudge`] when `veiled`, else the text itself.
+pub fn put(painter: &egui::Painter, at: egui::Pos2, galley: Arc<Galley>, color: Color32, veiled: bool) {
+    if veiled {
+        smudge(painter, at, &galley, color);
+    } else {
+        painter.galley(at, galley, color);
+    }
 }

@@ -126,9 +126,19 @@ pub const TAG_RULE_SOURCES: TableDefinition<u16, &[u8]> = TableDefinition::new("
 /// Nexus, the game library: game id -> the game as JSON. Created on first
 /// use, so an older library needs no upgrade.
 pub const GAMES: TableDefinition<u64, &[u8]> = TableDefinition::new("games");
+/// Games deleted from Nexus: the game's old id -> what is remembered of it
+/// as JSON (`DeletedGame`), so it is not added again unasked. Created on
+/// first use, as `games`.
+pub const DELETED_GAMES: TableDefinition<u64, &[u8]> = TableDefinition::new("deleted_games");
 /// Nexus's queue on the server (site checks, downloads to the NAS): task
 /// id -> JSON.
 pub const NEXUS_TASKS: TableDefinition<u64, &[u8]> = TableDefinition::new("nexus_tasks");
+/// Vellum, the stories app: story id -> the story as JSON (its chapters
+/// listed, their text not). Created on first use, as `games`.
+pub const STORIES: TableDefinition<u64, &[u8]> = TableDefinition::new("stories");
+/// Vellum's chapter text: (story, chapter) -> HTML. Apart from the story
+/// so a list of stories never reads text.
+pub const STORY_CHAPTERS: TableDefinition<(u64, u64), &[u8]> = TableDefinition::new("story_chapters");
 
 // Derived tables. Rebuildable from the canonical ones.
 
@@ -166,6 +176,8 @@ pub const META_NEXT_SUB_REQUEST_ID: &str = "next_sub_request_id";
 pub const META_NEXT_AUDIT_ID: &str = "next_audit_id";
 pub const META_NEXT_GAME_ID: &str = "next_game_id";
 pub const META_NEXT_NEXUS_TASK_ID: &str = "next_nexus_task_id";
+pub const META_NEXT_STORY_ID: &str = "next_story_id";
+pub const META_NEXT_CHAPTER_ID: &str = "next_chapter_id";
 
 pub const INBOX_KEY: &str = "inbox";
 pub const FLAG_HAS_AUDIO: &str = "has_audio";

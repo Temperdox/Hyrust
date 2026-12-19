@@ -137,12 +137,6 @@ fn role_colour(r: &CustomRole) -> Option<egui::Color32> {
     r.colour.as_deref().and_then(hex_colour)
 }
 
-/// A dot of a role's colour (grey for none), as Discord shows beside a role.
-fn colour_dot(ui: &mut Ui, colour: Option<egui::Color32>, t: &Tokens) {
-    let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 6.0, colour.unwrap_or(t.muted));
-}
-
 /// A role held, as a pill of its colour; with a cross when it may be
 /// taken off. Gives whether it was pressed to take it off.
 fn role_pill(ui: &mut Ui, r: &CustomRole, removable: bool, t: &Tokens) -> bool {
@@ -654,7 +648,7 @@ impl AccountsPage {
                             let ctx2 = ctx.clone();
                             self.run(&ctx, move |c| match c.reveal_key(&prefix) {
                                 Ok(key) => {
-                                    ctx2.copy_text(key);
+                                    crate::clip::text(&ctx2, key, "key copied");
                                     Msg::Copied(Ok(name))
                                 }
                                 Err(e) => Msg::Copied(Err(e.to_string())),
@@ -672,7 +666,7 @@ impl AccountsPage {
             });
             ui.horizontal(|ui| {
                 if ui.add(Button::new("copy the key").small()).clicked() {
-                    ui.ctx().copy_text(key.clone());
+                    crate::clip::text(ui.ctx(), key.clone(), "key copied");
                 }
                 if ui.add(Button::new("done").small()).clicked() {
                     self.renewed = None;
@@ -708,7 +702,7 @@ impl AccountsPage {
                 });
                 ui.horizontal(|ui| {
                     if ui.add(Button::new("copy the key").small()).clicked() {
-                        ui.ctx().copy_text(key.clone());
+                        crate::clip::text(ui.ctx(), key.clone(), "key copied");
                     }
                     if ui.add(Button::new("done").small()).clicked() {
                         self.invited = None;
@@ -767,7 +761,6 @@ impl AccountsPage {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
                         kit::say(ui, &format!("{}", at + 1), 12.0, SEMIBOLD, t.muted);
-                        colour_dot(ui, role_colour(r), t);
                         kit::say(ui, &r.name, 13.0, BOLD, role_colour(r).unwrap_or(t.text));
                         let rank = BASES.iter().find(|b| b.0 == r.base).map_or("a user's", |b| b.1);
                         kit::say(ui, &format!("at {rank} rank \u{b7} {}", unit(holders as u64, "account")), 12.0, REGULAR, t.muted);
@@ -865,7 +858,6 @@ impl AccountsPage {
                         }
                         // how it will look on a name
                         let shown = if form.name.trim().is_empty() { "new role" } else { form.name.trim() };
-                        colour_dot(ui, hex_colour(&form.colour), t);
                         kit::say(ui, shown, 13.0, BOLD, hex_colour(&form.colour).unwrap_or(t.text));
                     });
                     let bad_colour = !form.colour.trim().is_empty() && hex_colour(&form.colour).is_none();
@@ -1072,9 +1064,6 @@ impl AccountsPage {
         row_box(ui, t, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                if let Some(r) = held {
-                    colour_dot(ui, role_colour(r), t);
-                }
                 kit::say(ui, &u.name, 13.0, BOLD, if disabled { t.muted } else { held.and_then(role_colour).unwrap_or(t.text) });
                 if mine {
                     chip(ui, "you", Chip::Plain, false, t);
@@ -1279,7 +1268,7 @@ impl AccountsPage {
                         let (rect, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                         ui.painter().galley(rect.min, g, ink);
                         if ui.add(Button::new("copy").small().link()).clicked() {
-                            ui.ctx().copy_text(i.code.clone());
+                            crate::clip::text(ui.ctx(), i.code.clone(), "code copied");
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;

@@ -2989,12 +2989,14 @@ name = "hyrust-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "cpal",
  "eframe",
  "ffmpeg-next",
  "hyrust-api-types",
  "hyrust-client",
  "hyrust-core",
+ "hyrust-localize",
  "image",
  "serde",
  "serde_json",
@@ -3144,6 +3146,7 @@ dependencies = [
  "hyrust-media",
  "hyrust-sqlite",
  "hyrust-store",
+ "hyrust-vellum",
  "image",
  "rand",
  "rayon",
@@ -3157,6 +3160,22 @@ dependencies = [
  "toml",
  "url",
  "walkdir",
+]
+
+[[package]]
+name = "hyrust-localize"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "regex",
+ "reqwest",
+ "rustls",
+ "rustls-rustcrypto",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
@@ -3277,6 +3296,18 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "hyrust-vellum"
+version = "0.1.0"
+dependencies = [
+ "ego-tree",
+ "flate2",
+ "html-escape",
+ "regex",
+ "scraper",
+ "zip",
 ]
 
 [[package]]

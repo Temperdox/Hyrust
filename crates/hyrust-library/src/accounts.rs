@@ -705,6 +705,37 @@ impl Library {
     /// done to the roles of the library's own it holds.
     pub(crate) fn change_rank(&self, actor: &Actor, id: u32, role: Role) -> Result<UserInfo> {
         let mut u = self.store.read()?.user(id)?.ok_or_else(|| invalid(format!("no account {id}")))?;
+        Self::may_rank(actor, &u, role)?;
+        let was = u.role;
+        u.role = role;
+        let mut w = self.store.write()?;
+        w.put_user(id, &u)?;
+        if was != role {
+            let undo = crate::reports::Undo { role: Some((id, was)), ..Default::default() };
+            crate::reports::log(&mut w, actor, "accounts", format!("made {} a {} (was a {})", u.name, role.name(), was.name()), Some(undo))?;
+        }
+        w.commit()?;
+        Ok(user_info(id, &u))
+    }
+
+    /// Whether a change of several things at once would go through, asked
+    /// before the first is made, so a refused one leaves nothing done.
+    pub fn may_change_user(&self, actor: &Actor, id: u32, password: Option<&str>, role: Option<Role>, disabled: Option<bool>) -> Result<()> {
+        let mut u = self.store.read()?.user(id)?.ok_or_else(|| invalid(format!("no account {id}")))?;
+        if let Some(p) = password {
+            Self::may_reset(actor, id, &u, p)?;
+        }
+        if let Some(r) = role {
+            Self::may_rank(actor, &u, r)?;
+            u.role = r;
+        }
+        if let Some(d) = disabled {
+            Self::may_disable(actor, &u, d)?;
+        }
+        Ok(())
+    }
+
+    fn may_rank(actor: &Actor, u: &UserRecord, role: Role) -> Result<()> {
         if matches!(role, Role::Guest | Role::Owner) {
             return Err(invalid("an account is unverified, a user, a moderator or an admin; ownership is passed on separately"));
         }
@@ -717,16 +748,28 @@ impl Library {
         if !matches!(u.source, UserSource::Local) {
             return Err(invalid("this account's role comes from another service; change it there"));
         }
-        let was = u.role;
-        u.role = role;
-        let mut w = self.store.write()?;
-        w.put_user(id, &u)?;
-        if was != role {
-            let undo = crate::reports::Undo { role: Some((id, was)), ..Default::default() };
-            crate::reports::log(&mut w, actor, "accounts", format!("made {} a {} (was a {})", u.name, role.name(), was.name()), Some(undo))?;
+        Ok(())
+    }
+
+    fn may_disable(actor: &Actor, u: &UserRecord, disabled: bool) -> Result<()> {
+        if !Self::may_manage(actor, u.role) {
+            return Err(forbidden(format!("a {} cannot {} a {}", actor.role.name(), if disabled { "disable" } else { "enable" }, u.role.name())));
         }
-        w.commit()?;
-        Ok(user_info(id, &u))
+        if u.status == UserStatus::Pending {
+            return Err(invalid("approve or turn down a pending account instead"));
+        }
+        Ok(())
+    }
+
+    fn may_reset(actor: &Actor, id: u32, u: &UserRecord, password: &str) -> Result<()> {
+        valid_password(password)?;
+        if actor.user_id != Some(id) && !Self::may_manage(actor, u.role) {
+            return Err(forbidden(format!("a {} cannot reset a {}'s password", actor.role.name(), u.role.name())));
+        }
+        if !matches!(u.source, UserSource::Local) {
+            return Err(invalid("this account signs in through another service"));
+        }
+        Ok(())
     }
 
     /// Approve a sign-up that is waiting (moderators and above): the
@@ -775,12 +818,7 @@ impl Library {
     /// Disable or re-enable an account. Disabling signs it out everywhere.
     pub fn set_user_disabled(&self, actor: &Actor, id: u32, disabled: bool) -> Result<UserInfo> {
         let mut u = self.store.read()?.user(id)?.ok_or_else(|| invalid(format!("no account {id}")))?;
-        if !Self::may_manage(actor, u.role) {
-            return Err(forbidden(format!("a {} cannot disable a {}", actor.role.name(), u.role.name())));
-        }
-        if u.status == UserStatus::Pending {
-            return Err(invalid("approve or turn down a pending account instead"));
-        }
+        Self::may_disable(actor, &u, disabled)?;
         let was = u.status == UserStatus::Disabled;
         u.status = if disabled { UserStatus::Disabled } else { UserStatus::Active };
         let mut w = self.store.write()?;
@@ -815,15 +853,9 @@ impl Library {
     /// Set a new password for someone else (admins for users and
     /// moderators, the owner for admins too). Their sessions end.
     pub fn reset_password(&self, actor: &Actor, id: u32, password: &str) -> Result<()> {
-        valid_password(password)?;
         let mut u = self.store.read()?.user(id)?.ok_or_else(|| invalid(format!("no account {id}")))?;
         let own = actor.user_id == Some(id);
-        if !own && !Self::may_manage(actor, u.role) {
-            return Err(forbidden(format!("a {} cannot reset a {}'s password", actor.role.name(), u.role.name())));
-        }
-        if !matches!(u.source, UserSource::Local) {
-            return Err(invalid("this account signs in through another service"));
-        }
+        Self::may_reset(actor, id, &u, password)?;
         u.password_hash = Some(hash_password(password)?);
         let mut w = self.store.write()?;
         w.put_user(id, &u)?;

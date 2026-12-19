@@ -100,10 +100,15 @@ fn scope_of(query: &PageQuery, name: &str) -> InboxScope {
     }
 }
 
-/// Which of the rail's four a query is, if it is one of them.
+/// What the server calls the files deleted for good, where a file
+/// domain's name goes.
+const DELETED: &str = "deleted";
+
+/// Which of the rail's five a query is, if it is one of them.
 pub fn shown_of(query: &PageQuery, name: &str) -> Option<Shown> {
     match query.file_domain.as_deref() {
         Some("trash") => Some(Shown::Trash),
+        Some(DELETED) => Some(Shown::Deleted),
         None | Some("my files") => Some(match scope_of(query, name) {
             InboxScope::All => Shown::Files,
             InboxScope::Inbox => Shown::Inbox,
@@ -120,9 +125,16 @@ impl Shown {
             scope: Some(match self {
                 Shown::Inbox => InboxScope::Inbox,
                 Shown::Archive => InboxScope::Archive,
-                Shown::Files | Shown::Trash => InboxScope::All,
+                Shown::Files | Shown::Trash | Shown::Deleted => InboxScope::All,
             }),
-            file_domain: Some(if self == Shown::Trash { "trash" } else { "my files" }.to_string()),
+            file_domain: Some(
+                match self {
+                    Shown::Trash => "trash",
+                    Shown::Deleted => DELETED,
+                    _ => "my files",
+                }
+                .to_string(),
+            ),
             sort: "import_time".to_string(),
             descending: true,
             ..PageQuery::default()
@@ -130,14 +142,15 @@ impl Shown {
     }
 }
 
-/// What the rail's four file buttons show: everything, the inbox, the
-/// archive, or the trash.
+/// What the rail's five file buttons show: everything, the inbox, the
+/// archive, the trash, or the records of files deleted for good.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {
     Files,
     Inbox,
     Archive,
     Trash,
+    Deleted,
 }
 
 impl Shown {
@@ -147,6 +160,7 @@ impl Shown {
             Shown::Inbox => "inbox",
             Shown::Archive => "archive",
             Shown::Trash => "trash",
+            Shown::Deleted => "deleted",
         }
     }
 }
@@ -288,6 +302,9 @@ pub struct SearchPage {
     dragging: Option<u32>,
     /// Where a Shift press reaches from.
     anchor: Option<u32>,
+    /// The file under the pointer in the grid: Ctrl+C copies it when none
+    /// is chosen.
+    over: Option<u32>,
     /// What the preview box shows.
     preview: Option<Preview>,
     /// A file to open in the viewer once the search has answered: the one
@@ -299,6 +316,8 @@ pub struct SearchPage {
     copied: Vec<String>,
     /// The open dialogs over the page.
     details: Option<Details>,
+    /// The details are to open for the chosen file.
+    details_asked: bool,
     manage: Option<ManageTags>,
     /// Something done to files that did not work.
     notice: Option<String>,
@@ -333,7 +352,7 @@ impl SearchPage {
             fetched: 0,
             hidden_out: 0,
             raw_total: 0,
-            stream_seen: crate::stream::epochs(),
+            stream_seen: crate::stream::Scope::Files.epochs(),
             grid_id: {
                 static PAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 egui::Id::unique(("search-grid", PAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
@@ -353,6 +372,7 @@ impl SearchPage {
             arranging: false,
             dragging: None,
             anchor: None,
+            over: None,
             reopen: None,
             copied: Vec::new(),
             preview: None,
@@ -367,6 +387,7 @@ impl SearchPage {
             stale: None,
             refreshed: None,
             details: None,
+            details_asked: false,
             manage: None,
             notice: None,
             changed: false,
@@ -450,11 +471,14 @@ impl SearchPage {
         self.viewer.as_ref().and_then(|v| self.files.get(v.index())).map(|f| f.id).or(self.reopen)
     }
 
-    /// Which of the rail's four the page is showing, if it is one of
-    /// them: the trash, or "my files" whole or by inbox or archive.
+    /// Which of the rail's five the page is showing, if it is one of them:
+    /// the trash, the deleted, or "my files" whole or by inbox or archive.
     pub fn shown(&self) -> Option<Shown> {
         if self.in_trash() {
             return Some(Shown::Trash);
+        }
+        if self.in_deleted() {
+            return Some(Shown::Deleted);
         }
         self.file_domain.is_none().then_some(match self.scope {
             InboxScope::All => Shown::Files,
@@ -537,16 +561,18 @@ impl SearchPage {
         (self.loading, self.error) = (true, None);
         let request = self.request(offset, limit);
         let domain = self.tag_domain.clone();
+        // the page of deleted files shows no tags
+        let untagged = self.in_deleted();
         let (client, tx, ctx, serial) = (self.client.clone(), self.tx.clone(), ctx.clone(), self.serial);
         crate::bench::mark("files-asked");
         std::thread::spawn(move || {
             let result = client.search(&request).map(|r| (r.result.total, r.files)).map_err(|e| e.to_string());
-            let ids: Option<Vec<u32>> = (offset == 0).then(|| result.as_ref().map(|(_, files)| files.iter().map(|f| f.id).filter(|id| !crate::stream::hidden(*id)).collect()).unwrap_or_default());
+            let ids: Option<Vec<u32>> = (offset == 0).then(|| result.as_ref().map(|(_, files)| files.iter().map(|f| f.id).filter(|id| !crate::stream::Scope::Files.hidden(*id)).collect()).unwrap_or_default());
             let _ = tx.send(Msg::Files { serial, offset, result });
             ctx.request_repaint();
             // the tags of the page's first files, for the list at the side
             if let Some(ids) = ids {
-                let tags = if ids.is_empty() { Vec::new() } else { client.tags_summary(&TagsSummaryBody { ids, service: domain, limit: Some(2000), display: true }).unwrap_or_default() };
+                let tags = if ids.is_empty() || untagged { Vec::new() } else { client.tags_summary(&TagsSummaryBody { ids, service: domain, limit: Some(2000), display: true }).unwrap_or_default() };
                 let _ = tx.send(Msg::Tags { serial, tags });
                 ctx.request_repaint();
             }
@@ -563,7 +589,7 @@ impl SearchPage {
                         Ok((total, mut files)) => {
                             // what stream mode hides is left out as it comes
                             let came = files.len();
-                            files.retain(|f| !crate::stream::hidden(f.id));
+                            files.retain(|f| !crate::stream::Scope::Files.hidden(f.id));
                             let out = (came - files.len()) as u64;
                             if offset == 0 {
                                 self.files = files;
@@ -676,7 +702,7 @@ impl SearchPage {
             let (client, tx, ctx) = (self.client.clone(), self.tx.clone(), ctx.clone());
             std::thread::spawn(move || {
                 let image = client.thumbnail(id).ok().and_then(|bytes| decode(&bytes)).map(|image| {
-                    let veil = crate::stream::veil(&image);
+                    let veil = crate::stream::Scope::Files.veil(&image);
                     (image, veil)
                 });
                 let _ = tx.send(Msg::Thumb { id, image });
@@ -690,7 +716,8 @@ impl SearchPage {
     /// Do `act` to the chosen files, on another thread.
     fn act(&mut self, act: Act, ctx: &Context) {
         let ids = self.chosen();
-        if ids.is_empty() {
+        // of a file deleted for good there is only the record
+        if ids.is_empty() || self.in_deleted() {
             return;
         }
         // said while it runs, so a press is never met with nothing; and
@@ -727,6 +754,72 @@ impl SearchPage {
             let _ = tx.send(Msg::Acted { act, ids, result });
             ctx.request_repaint();
         });
+    }
+
+    /// Have the chosen files, deleted for good, downloaded again from the
+    /// links saved with them. Each leaves this list as it arrives.
+    fn download_again(&mut self, ctx: &Context) {
+        let ids = self.chosen();
+        if ids.is_empty() {
+            return;
+        }
+        self.notice = Some(format!("asking for {} file{} again\u{2026}", commas(ids.len() as u64), if ids.len() == 1 { "" } else { "s" }));
+        let (client, tx, ctx) = (self.client.within(std::time::Duration::from_secs(60)), self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let files = |n: u32| format!("{} file{}", commas(u64::from(n)), if n == 1 { "" } else { "s" });
+            let said = match client.download_again(&ids) {
+                Ok(out) => {
+                    let mut words = Vec::new();
+                    if let Some(job) = &out.job {
+                        words.push(format!("downloading {} again, into the inbox", files(job.total)));
+                    }
+                    if out.without_link > 0 {
+                        words.push(format!("{} {} no link saved, so there is nowhere to download {} from", files(out.without_link), if out.without_link == 1 { "has" } else { "have" }, if out.without_link == 1 { "it" } else { "them" }));
+                    }
+                    if out.still_here > 0 {
+                        words.push(format!("{} in the library already", files(out.still_here)));
+                    }
+                    words.join(" \u{b7} ")
+                }
+                Err(e) => format!("could not download them again: {e}"),
+            };
+            let _ = tx.send(Msg::Notice(said));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Over the deleted files' grid: what the list is, and the button that
+    /// gets the chosen ones back. Gives back the room under it.
+    fn deleted_bar(&mut self, ui: &mut Ui, space: Rect) -> Rect {
+        let ctx = ui.ctx().clone();
+        let t = tokens(&ctx);
+        let n = self.selected.len();
+        let mut go = false;
+        let used = ui
+            .scope_builder(UiBuilder::new().max_rect(space), |ui| {
+                kit::card(ui, 14.0, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 16.0;
+                            let label = if n > 1 { format!("Download {} again", commas(n as u64)) } else { "Download again".to_string() };
+                            let r = ui.add(Button::new(&label).icon(&kit::icon::IMPORT).primary().enabled(n > 0));
+                            kit::tooltip(ui, &r, if n > 0 { "fetch the chosen files from the links saved with them, and put them back in the inbox with their tags" } else { "choose files below first (Ctrl+A for all)" });
+                            go = r.clicked();
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                kit::say_wrapped(ui, "Deleted for good", BODY, BOLD, t.text);
+                                kit::say_wrapped(ui, "The files are gone; their tags and links are kept. A file comes back if its site still has the very same one.", 13.0, REGULAR, t.muted);
+                            });
+                        });
+                    });
+                });
+            })
+            .response
+            .rect;
+        if go {
+            self.download_again(&ctx);
+        }
+        Rect::from_min_max(pos2(space.left(), used.bottom() + 12.0), space.max)
     }
 
     /// A dialog is over the page: its keys are not the page's.
@@ -781,6 +874,9 @@ impl SearchPage {
     /// Draw the open dialogs, and take in what they changed.
     fn dialogs(&mut self, ctx: &Context) {
         let mut changed = false;
+        if std::mem::take(&mut self.details_asked) {
+            self.open_details(ctx);
+        }
         if let Some(dialog) = &mut self.details {
             let out = dialog.ui(ctx);
             changed |= out.changed;
@@ -810,6 +906,11 @@ impl SearchPage {
     fn open(&mut self, index: usize) {
         if let Some(file) = self.files.get(index) {
             self.selected = HashSet::from([file.id]);
+            if self.in_deleted() {
+                // nothing to view: what is known of it instead
+                self.details_asked = true;
+                return;
+            }
             self.viewer = Some(Viewer::new(self.client.clone(), index));
         }
     }
@@ -833,7 +934,7 @@ impl SearchPage {
         }
         let thumbs = &self.thumbs;
         let thumb = |id: u32| match thumbs.get(&id) {
-            Some(Thumb::Ready(texture, veil)) => Some(if crate::stream::blurred(id) { veil.clone() } else { texture.clone() }),
+            Some(Thumb::Ready(texture, veil)) => Some(if crate::stream::Scope::Files.blurred(id) { veil.clone() } else { texture.clone() }),
             _ => None,
         };
         let events = viewer.ui(ui, rect, &self.files, self.total, &thumb, keys, true);
@@ -867,8 +968,14 @@ impl SearchPage {
     /// the trash (or, in the trash, about deleting for good), Insert
     /// brings back from the trash, F5 searches again, Ctrl+A chooses
     /// everything the search matches, Escape nothing, Enter opens the
-    /// viewer. Not while something is being typed.
+    /// viewer, Ctrl+C copies the picture. Not while something is being typed.
     fn keys(&mut self, ctx: &Context) {
+        if !self.modal()
+            && self.viewer.is_none()
+            && let Some(take) = crate::clip::asked(ctx)
+        {
+            self.copy_image(take, ctx);
+        }
         if ctx.egui_wants_keyboard_input() || self.modal() || self.viewer.is_some() {
             return;
         }
@@ -903,7 +1010,7 @@ impl SearchPage {
     /// Delete means delete: to the trash, or from the trash for good.
     /// Either is asked about first.
     fn ask_delete(&mut self) {
-        if !self.selected.is_empty() {
+        if !self.selected.is_empty() && !self.in_deleted() {
             self.confirm = Some(if self.in_trash() { Act::Purge } else { Act::Trash });
         }
     }
@@ -914,10 +1021,15 @@ impl SearchPage {
         self.file_domain.as_ref().is_some_and(|name| name == "trash" || self.services.iter().any(|s| s.kind == "Trash" && &s.name == name))
     }
 
+    /// The page lists files deleted for good: records, with no file.
+    fn in_deleted(&self) -> bool {
+        self.file_domain.as_deref() == Some(DELETED)
+    }
+
     /// Arranging moves files in the library's import-time order, so it
     /// needs that sort.
     fn can_arrange(&self) -> bool {
-        SORTS[self.sort].0 == SortField::ImportTime
+        SORTS[self.sort].0 == SortField::ImportTime && !self.in_deleted()
     }
 
     /// What is chosen, in the order of the page, then whatever is chosen
@@ -948,7 +1060,7 @@ impl SearchPage {
             while (request.offset as u64) < total {
                 let Ok(found) = client.search(&request) else { return };
                 let short = found.result.ids.len() < request.limit;
-                ids.extend(found.result.ids.into_iter().filter(|id| !crate::stream::hidden(*id)));
+                ids.extend(found.result.ids.into_iter().filter(|id| !crate::stream::Scope::Files.hidden(*id)));
                 if short {
                     break;
                 }
@@ -973,7 +1085,7 @@ impl SearchPage {
                 Ok(tags) => {
                     let mut seen = HashSet::new();
                     let lines: Vec<String> = tags.into_iter().map(|t| t.tag).filter(|t| seen.insert(t.clone())).collect();
-                    ctx.copy_text(lines.join("\n"));
+                    crate::clip::text(&ctx, lines.join("\n"), "tags copied");
                     Msg::Copied(lines)
                 }
                 Err(e) => Msg::Notice(format!("could not copy the tags: {e}")),
@@ -981,6 +1093,27 @@ impl SearchPage {
             let _ = tx.send(said);
             ctx.request_repaint();
         });
+    }
+
+    /// Copy the picture of the one file chosen, or the whole of one that
+    /// moves; with none chosen, of the one under the pointer.
+    fn copy_image(&self, take: crate::clip::Take, ctx: &Context) {
+        if self.in_deleted() {
+            crate::clip::refuse(ctx, "nothing to copy: these files were deleted for good");
+            return;
+        }
+        let id = match self.selected.len() {
+            0 => self.over,
+            1 => self.selected.iter().next().copied(),
+            _ => {
+                crate::clip::refuse(ctx, "choose one image: the clipboard holds one at a time");
+                return;
+            }
+        };
+        match id.and_then(|id| self.files.iter().find(|f| f.id == id)) {
+            Some(file) => crate::clip::file(ctx, &self.client, file, take, None),
+            None => crate::clip::refuse(ctx, "point at an image, or choose one, to copy it"),
+        }
     }
 
     /// The files to move, as the server wants them: newest first.
@@ -1040,15 +1173,47 @@ impl SearchPage {
         let (trash, arrange) = (self.in_trash(), self.can_arrange());
         let files = format!("{} file{}", commas(n as u64), if n == 1 { "" } else { "s" });
         let title = format!("{files} selected");
+        if self.in_deleted() {
+            let sections = [
+                MenuSection { title: Some(&title), items: vec![MenuItem::new("download again").icon(&kit::icon::IMPORT).enabled(any), MenuItem::new("details, ratings, notes and urls\u{2026} (F2)").enabled(n == 1)] },
+                MenuSection { title: Some("clipboard"), items: vec![MenuItem::new("copy sha256").enabled(n == 1), MenuItem::new("copy tags").enabled(any)] },
+                MenuSection { title: Some("selection"), items: vec![MenuItem::new("select all (ctrl+A)"), MenuItem::new("clear selection (Esc)")] },
+            ];
+            match kit::context_menu(ctx, menu_id(), &sections) {
+                Some((0, 0)) => self.download_again(ctx),
+                Some((0, 1)) => self.open_details(ctx),
+                Some((1, 0)) => {
+                    if let Some(file) = self.files.iter().find(|f| self.selected.contains(&f.id)) {
+                        crate::clip::text(ctx, file.sha256.clone(), "hash copied");
+                    }
+                }
+                Some((1, 1)) => self.copy_tags(ctx),
+                Some((2, 0)) => self.select_all(ctx),
+                Some((2, 1)) => self.selected.clear(),
+                _ => {}
+            }
+            return;
+        }
         let delete = if trash {
             vec![MenuItem::new("delete permanently\u{2026} (Delete)").icon(&kit::icon::TRASH_CAN).danger().enabled(any), MenuItem::new("undelete (Insert)").enabled(any), MenuItem::new("remove as if never imported\u{2026}").danger().enabled(any)]
         } else {
             vec![MenuItem::new("send to trash\u{2026} (Delete)").icon(&kit::icon::TRASH_CAN).danger().enabled(any), MenuItem::new("remove as if never imported\u{2026}").danger().enabled(any)]
         };
+        // a picture is copied whole, of a video its thumbnail or all of it
+        let mut copies = self.files.iter().find(|f| n == 1 && self.selected.contains(&f.id)).map(|f| crate::clip::file_lines(f, false)).unwrap_or_default();
+        let copyable = !copies.is_empty();
+        if !copyable {
+            copies.push((crate::clip::Take::Still, "copy image".to_string()));
+        }
+        for (take, label) in &mut copies {
+            label.push_str(if *take == crate::clip::Take::Whole { " (ctrl+shift+C)" } else { " (ctrl+C)" });
+        }
+        let mut clipboard: Vec<MenuItem> = copies.iter().map(|(_, label)| MenuItem::new(label).enabled(copyable)).collect();
+        clipboard.extend([MenuItem::new("copy sha256").enabled(n == 1), MenuItem::new("copy tags").enabled(any), MenuItem::new("paste tags\u{2026}").enabled(any)]);
         let sections = [
             MenuSection { title: Some(&title), items: vec![MenuItem::new("open in full view (Enter)").enabled(any), MenuItem::new("manage tags\u{2026} (F3)").enabled(any), MenuItem::new("details, ratings, notes and urls\u{2026} (F2)").enabled(n == 1)] },
             MenuSection { title: Some("inbox"), items: vec![MenuItem::new("archive (F7)").icon(&kit::icon::ARCHIVE_BOX).enabled(any), MenuItem::new("send back to inbox").icon(&kit::icon::INBOX_TRAY).enabled(any)] },
-            MenuSection { title: Some("clipboard"), items: vec![MenuItem::new("copy sha256").enabled(n == 1), MenuItem::new("copy tags").enabled(any), MenuItem::new("paste tags\u{2026}").enabled(any)] },
+            MenuSection { title: Some("clipboard"), items: clipboard },
             MenuSection { title: Some("selection"), items: vec![MenuItem::new("select all (ctrl+A)"), MenuItem::new("clear selection (Esc)")] },
             MenuSection {
                 // the web's title adds "stored in the library": too long for the menu here
@@ -1063,13 +1228,14 @@ impl SearchPage {
             Some((0, 2)) => self.open_details(ctx),
             Some((1, 0)) => self.act(Act::Archive, ctx),
             Some((1, 1)) => self.act(Act::Inbox, ctx),
-            Some((2, 0)) => {
+            Some((2, at)) if at < copies.len() => self.copy_image(copies[at].0, ctx),
+            Some((2, at)) if at == copies.len() => {
                 if let Some(file) = self.files.iter().find(|f| self.selected.contains(&f.id)) {
-                    ctx.copy_text(file.sha256.clone());
+                    crate::clip::text(ctx, file.sha256.clone(), "hash copied");
                 }
             }
-            Some((2, 1)) => self.copy_tags(ctx),
-            Some((2, 2)) => self.open_manage(ctx, true),
+            Some((2, at)) if at == copies.len() + 1 => self.copy_tags(ctx),
+            Some((2, _)) => self.open_manage(ctx, true),
             Some((3, 0)) => self.select_all(ctx),
             Some((3, 1)) => self.selected.clear(),
             Some((4, 0)) => self.move_to_edge(true, ctx),
@@ -1258,7 +1424,7 @@ impl SearchPage {
         self.refresh_when_due(&ui.ctx().clone());
         // stream mode changed: blurred copies are made again at the new
         // strength, and the files are asked for again when what is hidden changed
-        let seen = crate::stream::epochs();
+        let seen = crate::stream::Scope::Files.epochs();
         if seen != self.stream_seen {
             if seen.1 != self.stream_seen.1 {
                 self.thumbs.clear();
@@ -1287,6 +1453,7 @@ impl SearchPage {
         } else {
             inner
         };
+        let content = if self.in_deleted() && self.viewer.is_none() { self.deleted_bar(ui, content) } else { content };
         if self.viewer.is_some() {
             self.view(ui, content);
         } else {
@@ -1398,7 +1565,8 @@ impl SearchPage {
                 let each = ((ui.available_width() - 8.0) / 2.0).floor();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let names: Vec<&str> = SORTS.iter().map(|s| s.1).collect();
+                    let deleted = self.in_deleted();
+                    let names: Vec<&str> = SORTS.iter().map(|s| if deleted && s.0 == SortField::ImportTime { "time deleted" } else { s.1 }).collect();
                     let changed = ui.allocate_ui(vec2(each, 0.0), |ui| kit::labelled(ui, "sort by", |ui| kit::select(ui, "sort", &mut self.sort, &names, each))).inner;
                     let order = SORTS[self.sort].2[usize::from(!self.descending)];
                     let half = ((each - 8.0) / 2.0).floor();
@@ -1437,7 +1605,8 @@ impl SearchPage {
                 // .row: the file domain and the tag domain, sharing the width
                 ui.add_space(8.0);
                 let files: Vec<String> = self.services.iter().filter(|s| s.kind == "LocalFiles" || s.kind == "Trash").map(|s| s.name.clone()).collect();
-                let files = if files.is_empty() { vec!["my files".to_string()] } else { files };
+                let mut files = if files.is_empty() { vec!["my files".to_string()] } else { files };
+                files.push(DELETED.to_string());
                 let mut tags = vec!["all known tags".to_string()];
                 tags.extend(self.services.iter().filter(|s| s.kind == "LocalTags" || s.kind == "TagRepository").map(|s| s.name.clone()));
                 let mut file_at = self.file_domain.as_ref().and_then(|d| files.iter().position(|n| n == d)).or_else(|| files.iter().position(|n| n == "my files")).unwrap_or(0);
@@ -1445,7 +1614,7 @@ impl SearchPage {
                 let mut changed = false;
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let names: Vec<&str> = files.iter().map(String::as_str).collect();
+                    let names: Vec<&str> = files.iter().map(|n| if n == DELETED { "deleted for good" } else { n.as_str() }).collect();
                     changed |= ui.allocate_ui(vec2(each, 0.0), |ui| kit::labelled(ui, "file domain", |ui| kit::select(ui, "file-domain", &mut file_at, &names, each))).inner;
                     let names: Vec<&str> = tags.iter().map(String::as_str).collect();
                     changed |= ui.allocate_ui(vec2(each, 0.0), |ui| kit::labelled(ui, "tag domain", |ui| kit::select(ui, "tag-domain", &mut tag_at, &names, each))).inner;
@@ -1458,6 +1627,10 @@ impl SearchPage {
             });
             ui.add_space(14.0);
         });
+        }
+        // the page of deleted files has no tag list and no preview box
+        if self.in_deleted() {
+            return;
         }
         ui.add_space(16.0);
         // the page's tags take the rest of the column, but for the preview
@@ -1619,10 +1792,10 @@ impl SearchPage {
             Some((1, 0)) => self.open_tag = Some(tag.clone()),
             Some((1, 1)) => self.open_tag = namespace.map(|ns| format!("{ns}:*")),
             Some((1, _)) => self.open_tag = Some(format!("*:{bare}")),
-            Some((2, 0)) => ctx.copy_text(tag.clone()),
-            Some((2, 1)) if ns => ctx.copy_text(bare),
-            Some((2, i)) if i == 1 + usize::from(ns) => ctx.copy_text(self.tag_rows.3.iter().map(|t| t.tag.clone()).collect::<Vec<_>>().join("\n")),
-            Some((2, _)) => ctx.copy_text(self.tag_rows.3.iter().map(|t| format!("{} ({})", t.tag, t.count)).collect::<Vec<_>>().join("\n")),
+            Some((2, 0)) => crate::clip::text(ctx, tag.clone(), "tag copied"),
+            Some((2, 1)) if ns => crate::clip::text(ctx, bare, "tag copied"),
+            Some((2, i)) if i == 1 + usize::from(ns) => crate::clip::text(ctx, self.tag_rows.3.iter().map(|t| t.tag.clone()).collect::<Vec<_>>().join("\n"), "tags copied"),
+            Some((2, _)) => crate::clip::text(ctx, self.tag_rows.3.iter().map(|t| format!("{} ({})", t.tag, t.count)).collect::<Vec<_>>().join("\n"), "tags copied"),
             _ => {}
         }
         if picked.is_some() || !kit::menu_open(ctx, Id::unique("search-tag-menu")) {
@@ -1648,7 +1821,7 @@ impl SearchPage {
             painter.galley(rect.center() - g.size() / 2.0, g, t.muted);
             return;
         };
-        let blurred = crate::stream::blurred(file.id);
+        let blurred = crate::stream::Scope::Files.blurred(file.id);
         if self.preview.as_ref().is_none_or(|p| p.id != file.id) {
             #[cfg_attr(not(feature = "video"), allow(unused_mut))]
             let mut preview = Preview {
@@ -1658,8 +1831,8 @@ impl SearchPage {
                 player: None,
             };
             let video = file.mime.starts_with("video/") && cfg!(feature = "video");
-            if blurred {
-                // only its veiled thumbnail is ever shown
+            if blurred || self.in_deleted() {
+                // only its veiled thumbnail is ever shown; or it has none
             } else if video {
                 #[cfg(feature = "video")]
                 {
@@ -1688,7 +1861,7 @@ impl SearchPage {
             Some(Thumb::Ready(texture, veil)) => Some(if blurred { veil.clone() } else { texture.clone() }),
             _ => None,
         };
-        if thumb.is_none() {
+        if thumb.is_none() && !self.in_deleted() {
             self.want(&[file.id], &ctx);
         }
         let shown = match self.preview.as_mut() {
@@ -1701,6 +1874,21 @@ impl SearchPage {
             }
             _ => thumb,
         };
+        // a right click copies it, as in the grid
+        #[cfg(feature = "video")]
+        let player = self.preview.as_ref().and_then(|p| p.player.as_ref());
+        #[cfg(feature = "video")]
+        let plays = player.is_some();
+        #[cfg(not(feature = "video"))]
+        let plays = false;
+        let lines = if self.in_deleted() { Vec::new() } else { crate::clip::file_lines(&file, plays) };
+        if let Some(take) = crate::clip::menu(&response, Id::unique("hyrust-preview-copy"), &lines) {
+            #[cfg(feature = "video")]
+            let frame = player.and_then(|p| p.frame()).map(crate::clip::Frame::Pixels);
+            #[cfg(not(feature = "video"))]
+            let frame = None;
+            crate::clip::file(&ctx, &self.client, &file, take, frame);
+        }
         // inset so the picture never reaches the card's rounded corners
         let inner = media.shrink(10.0);
         match shown {
@@ -1758,7 +1946,7 @@ impl SearchPage {
                 return;
             }
             if self.files.is_empty() {
-                kit::empty(ui, if self.loading { "searching\u{2026}" } else { "no files match" });
+                kit::empty(ui, if self.loading { "searching\u{2026}" } else if self.in_deleted() && self.terms.is_empty() { "nothing has been deleted for good" } else { "no files match" });
                 return;
             }
             // as the grid works it out: columns of at least 200, 8px apart
@@ -1772,8 +1960,10 @@ impl SearchPage {
             let mut open = None;
             let mut near_end = false;
             let mut on_cell = false;
+            let mut over = None;
             // arranging by drag and drop
             let arranging = self.arranging && self.can_arrange();
+            let deleted = self.in_deleted();
             let pointer = ui.ctx().pointer_interact_pos();
             let released = ui.input(|i| i.pointer.any_released());
             let mut began = None;
@@ -1793,19 +1983,27 @@ impl SearchPage {
                         ui.add_space(0.0);
                         for (index, file) in self.files.iter().enumerate().skip(row * across).take(across) {
                             let picture = match self.thumbs.get(&file.id) {
-                                Some(Thumb::Ready(t, veil)) => Some((if crate::stream::blurred(file.id) { veil.id() } else { t.id() }, t.resolution_vec2())),
+                                Some(Thumb::Ready(t, veil)) => Some((if crate::stream::Scope::Files.blurred(file.id) { veil.id() } else { t.id() }, t.resolution_vec2())),
                                 Some(Thumb::Missing) => None,
                                 None => {
-                                    if file.has_thumbnail {
+                                    if file.has_thumbnail && !deleted {
                                         wanted.push(file.id);
                                     }
                                     None
                                 }
                             };
+                            // deleted, there is no picture: what it was
+                            let note = deleted.then(|| match (file.width, file.height) {
+                                (Some(w), Some(h)) => format!("{}\n{w}\u{d7}{h}\n{}", file.mime_name, size_words(file.size)),
+                                _ => format!("{}\n{}", file.mime_name, size_words(file.size)),
+                            });
                             let length = file.duration_ms.filter(|ms| *ms > 0).map(|ms| format!("{}:{:02}", ms / 60_000, ms / 1000 % 60));
-                            let shown = Cell { picture, inbox: file.inbox, selected: self.selected.contains(&file.id), banner: file.creators.first().map(String::as_str), duration: length.as_deref(), crop: false };
+                            let shown = Cell { picture, inbox: file.inbox, selected: self.selected.contains(&file.id), banner: file.creators.first().map(String::as_str), duration: length.as_deref(), crop: false, note: note.as_deref() };
                             let r = kit::thumb_cell(ui, Vec2::splat(cell), shown);
                             on_cell |= r.hovered();
+                            if r.hovered() {
+                                over = Some(file.id);
+                            }
                             // the web's `title`: what it is, then who made it
                             let mut about = format!("{} \u{b7} {}\u{d7}{} \u{b7} {}", file.mime_name, file.width.map_or("?".to_string(), |w| w.to_string()), file.height.map_or("?".to_string(), |h| h.to_string()), size_words(file.size));
                             if !file.creators.is_empty() {
@@ -1845,6 +2043,7 @@ impl SearchPage {
                     });
                 }
             });
+            self.over = over;
             // a press between the thumbnails (not on one, not with Ctrl or
             // Shift) lets the choice go; only one on the grid itself, not on
             // a menu or a dialog drawn over it (a press on the right-click

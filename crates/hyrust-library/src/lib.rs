@@ -21,13 +21,17 @@ pub mod fingerprints;
 mod edits;
 pub mod events;
 mod import;
+pub mod import_guard;
 mod jobs;
 pub mod network;
 pub mod friends;
 pub mod nexus;
 pub mod nexus_share;
+mod nexus_collections;
 mod nexus_import;
 pub mod nexus_work;
+pub mod vellum;
+mod vellum_import;
 pub mod notices;
 pub mod presence;
 pub mod key_accounts;
@@ -40,6 +44,7 @@ pub mod recover;
 pub mod reports;
 pub mod roles;
 pub mod social;
+pub mod booru_items;
 mod rules;
 mod search;
 mod subscriptions;
@@ -106,8 +111,15 @@ pub enum LibraryError {
     NoSuchPage(String),
     #[error("no such game {0}")]
     NoSuchGame(u64),
+    #[error("no collection {0}")]
+    NoSuchCollection(u64),
+    #[error("no such story {0}")]
+    NoSuchStory(u64),
     #[error("{0}")]
     Invalid(String),
+    /// A path that names no file to import (`import_guard`).
+    #[error("{0}")]
+    NotMedia(String),
     /// Not allowed for this role (accounts).
     #[error("{0}")]
     Forbidden(String),
@@ -152,6 +164,10 @@ pub struct Library {
     games: std::sync::Mutex<Option<(u64, Arc<Vec<types::Game>>)>>,
     /// One change to the games at a time (read, change, write).
     games_write: std::sync::Mutex<()>,
+    /// Vellum's stories as last read, with the store's generation then.
+    stories: std::sync::Mutex<Option<(u64, Arc<Vec<types::Story>>)>>,
+    /// One change to the stories at a time.
+    stories_write: std::sync::Mutex<()>,
 }
 
 impl Library {
@@ -197,6 +213,8 @@ impl Library {
             disk_lock: std::sync::Mutex::new(()),
             games: Default::default(),
             games_write: Default::default(),
+            stories: Default::default(),
+            stories_write: Default::default(),
             config,
             events: EventBus::new(),
         })
@@ -365,6 +383,7 @@ impl Library {
                 .into_iter()
                 .map(str::to_string)
                 .collect(),
+            deleted_let_in: self.deleted_let_in()?,
             domains,
             mimes,
         })

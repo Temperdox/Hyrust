@@ -57,7 +57,7 @@ fn tools() -> Vec<Tool> {
                 "type": "object",
                 "properties": {
                     "terms": { "type": "array", "items": { "type": "string" }, "description": "Search predicates, ANDed" },
-                    "file_domain": { "type": "string", "description": "File service, e.g. \"my files\" (default) or \"trash\"" },
+                    "file_domain": { "type": "string", "description": "File service, e.g. \"my files\" (default) or \"trash\"; \"deleted\" finds the records of files deleted for good" },
                     "tag_domain": { "type": "string", "description": "Tag service, default all known tags" },
                     "sort": { "type": "string", "enum": ["import_time", "size", "width", "height", "duration", "num_frames", "id", "random"] },
                     "descending": { "type": "boolean" },

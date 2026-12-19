@@ -17,10 +17,13 @@ pub mod identity;
 mod auth;
 mod handlers;
 pub mod hybooru;
+mod hybooru_items;
 pub mod hydrus;
 pub mod metrics;
 pub mod nexus;
+pub mod vellum;
 pub mod presence;
+mod safe_headers;
 pub mod access;
 pub mod server_log;
 pub mod setup;
@@ -139,10 +142,12 @@ impl From<LibraryError> for ApiError {
             | LibraryError::NoSuchJob(_)
             | LibraryError::NoSuchSubscription(_)
             | LibraryError::NoSuchPage(_)
-            | LibraryError::NoSuchGame(_) => StatusCode::NOT_FOUND,
+            | LibraryError::NoSuchGame(_)
+            | LibraryError::NoSuchCollection(_)
+            | LibraryError::NoSuchStory(_) => StatusCode::NOT_FOUND,
             LibraryError::Forbidden(_) => StatusCode::FORBIDDEN,
             LibraryError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-            LibraryError::Query(_) | LibraryError::Tag(_) | LibraryError::Invalid(_) => {
+            LibraryError::Query(_) | LibraryError::Tag(_) | LibraryError::Invalid(_) | LibraryError::NotMedia(_) => {
                 StatusCode::BAD_REQUEST
             }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
@@ -190,9 +195,9 @@ pub fn router_with_web(state: SharedState, web_dir: Option<std::path::PathBuf>) 
             let web = Router::new()
                 .fallback_service(files)
                 .layer(axum::middleware::from_fn(web_cache_headers));
-            app.fallback_service(web).layer(compression())
+            app.fallback_service(web).layer(axum::middleware::from_fn(safe_headers::add)).layer(compression())
         }
-        None => app.layer(compression()),
+        None => app.layer(axum::middleware::from_fn(safe_headers::add)).layer(compression()),
     }
 }
 
@@ -268,12 +273,36 @@ pub fn router(state: SharedState) -> Router {
                 .delete(handlers::page_delete),
         )
         .route("/pages/{id}/files", get(handlers::page_files))
+        .route("/vellum/search", post(vellum::search))
+        .route("/vellum/tags", get(vellum::tags))
+        .route("/vellum/tags/rename", post(vellum::rename_tag))
+        .route("/vellum/tags/remove", post(vellum::remove_tag))
+        .route("/vellum/authors", get(vellum::authors))
+        .route("/vellum/authors/{name}/avatar", get(vellum::avatar))
+        .route("/vellum/authors/{name}/look", axum::routing::put(vellum::put_author_look))
+        .route("/vellum/look", get(vellum::get_look).put(vellum::put_look))
+        .route("/vellum/looks/clear", post(vellum::clear_looks))
+        .route("/vellum/save", post(vellum::save).layer(axum::extract::DefaultBodyLimit::max(96 * 1024 * 1024)))
+        .route("/vellum/exists", get(vellum::exists))
+        .route("/vellum/merge", post(vellum::merge))
+        .route("/vellum/series/order", post(vellum::series_order))
+        .route("/vellum/import", post(vellum::import_vellum))
+        .route("/vellum/stories/{id}", get(vellum::get_story).patch(vellum::edit_story).delete(vellum::delete_story))
+        .route("/vellum/stories/{id}/similar", get(vellum::similar))
+        .route("/vellum/stories/{id}/file", axum::routing::put(vellum::import_file).layer(axum::extract::DefaultBodyLimit::max(96 * 1024 * 1024)))
+        .route("/vellum/stories/{id}/chapters/{chapter}", get(vellum::chapter).delete(vellum::delete_chapter))
         .route("/nexus/search", post(nexus::search))
         .route("/nexus/tags", get(nexus::tags))
+        .route("/nexus/collections", get(nexus::collections).post(nexus::create_collection))
+        .route("/nexus/collections/remove", post(nexus::remove_collection))
+        .route("/nexus/collections/games", post(nexus::collect_games))
         .route("/nexus/games", post(nexus::add_game))
         .route("/nexus/games/from-url", post(nexus::add_game_from_url))
         .route("/nexus/games/take", post(friends::take))
         .route("/nexus/games/have", post(friends::have))
+        .route("/nexus/deleted", get(nexus::deleted_games))
+        .route("/nexus/deleted/have", post(nexus::deleted_have))
+        .route("/nexus/deleted/{id}", axum::routing::delete(nexus::forget_deleted).put(nexus::mark_deleted))
         .route("/nexus/sharing", get(friends::get_sharing).put(friends::put_sharing))
         .route("/nexus/people", get(friends::owner_people))
         .route("/nexus/games/{id}", get(nexus::get_game).patch(nexus::edit_game).delete(nexus::delete_game))
@@ -325,6 +354,8 @@ pub fn router(state: SharedState) -> Router {
         .route("/files/restore", post(handlers::files_restore))
         .route("/files/purge", post(handlers::files_purge))
         .route("/files/discard", post(handlers::files_discard))
+        .route("/files/download-again", post(handlers::files_download_again))
+        .route("/import/deleted", put(handlers::import_deleted_put))
         .route("/files/arrange", post(handlers::files_arrange))
         .route("/duplicates", get(handlers::duplicates))
         .route("/quality", get(handlers::quality_stats))

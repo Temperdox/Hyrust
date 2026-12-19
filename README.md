@@ -285,9 +285,11 @@ Built-in downloaders: the e621 family (e621, e926, e6ai), pixiv (artist
 lookup by user id, tag search, artwork pages including multi-page manga;
 ugoira animations are skipped for now), FANBOX (creator lookup; posts
 with images and files), rule34.xxx (tag search; needs the account's API
-key and user id as query parameters in the settings) and Fur Affinity
+key and user id as query parameters in the settings), Fur Affinity
 (artist and scraps lookup; needs FlareSolverr and, for adult work, the
-account's cookies). pixiv and FANBOX need your browser's session cookie
+account's cookies) and Inkbunny (artist lookup and keyword search through
+its API; needs a session id as the query parameter `sid`, see the
+settings page). pixiv and FANBOX need your browser's session cookie
 for restricted or supporter-only works, and both are rate-limited by
 default to a request every few seconds.
 

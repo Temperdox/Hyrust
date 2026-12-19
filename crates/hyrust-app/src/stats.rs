@@ -2,15 +2,17 @@
 //! `StatusPanel.tsx`, `LineChart.tsx`): what the daemon is doing right
 //! now at the side, and the library as a dashboard beside it: big
 //! numbers, line charts of what happened over time, and the breakdowns
-//! by type, domain and storage. Everything is painted here; the numbers
-//! come from `/stats`, `/stats/activity` and `/status`.
+//! by type, domain and storage. It counts all the library holds: the
+//! files, Nexus's games and Vellum's stories (`LibraryActivity::content`).
+//! Everything is painted here; the numbers come from `/stats`,
+//! `/stats/activity` and `/status`.
 
 use std::collections::HashSet;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Color32, Context, Layout, Mesh, Rect, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
-use hyrust_api_types::{DaemonStatus, LibraryActivity, LibraryStats};
+use hyrust_api_types::{ContentGrowth, DaemonStatus, LibraryActivity, LibraryStats, NameCount};
 use hyrust_client::Client;
 
 use crate::kit::paint::{self, corner};
@@ -25,7 +27,8 @@ const RANGES: [(u32, &str); 3] = [(30, "30 days"), (90, "90 days"), (365, "year"
 
 enum Msg {
     Stats(Result<LibraryStats, String>),
-    Activity(Result<LibraryActivity, String>),
+    /// Boxed: it is far larger than the others.
+    Activity(Box<Result<LibraryActivity, String>>),
     Status(Result<DaemonStatus, String>),
 }
 
@@ -79,7 +82,7 @@ impl StatsPage {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Stats(s) => self.stats = Some(s),
-                Msg::Activity(a) => self.activity = Some(a),
+                Msg::Activity(a) => self.activity = Some(*a),
                 Msg::Status(s) => self.status = Some(s),
             }
         }
@@ -89,7 +92,7 @@ impl StatsPage {
                 self.asked[i] = Some(Instant::now());
                 match i {
                     0 => self.run(ctx, |c| Msg::Stats(c.stats().map_err(|e| e.to_string()))),
-                    1 => self.run(ctx, |c| Msg::Activity(c.activity(365).map_err(|e| e.to_string()))),
+                    1 => self.run(ctx, |c| Msg::Activity(Box::new(c.activity(365).map_err(|e| e.to_string())))),
                     _ => self.run(ctx, |c| Msg::Status(c.status().map_err(|e| e.to_string()))),
                 }
             }
@@ -226,16 +229,28 @@ impl StatsPage {
         if forgotten > 0 {
             total.push_str(&format!(" \u{b7} {} deleted", commas(forgotten)));
         }
-        let numbers: [(&str, String, String); 6] = [
+        let content = a.and_then(|a| a.content.as_ref());
+        // what is waited for, and what a daemon from before games and stories were counted cannot say
+        let without = |waiting: &str| if a.is_some() { "needs a newer daemon".to_string() } else { waiting.to_string() };
+        let game_bytes = content.map_or(0, |c| c.games.archive_bytes + c.games.folder_bytes);
+        let numbers: [(&str, String, String); 8] = [
             ("total imported", count(s.known_files), total),
             ("in inbox", count(s.inbox), format!("{} of kept files", pct(s.inbox, s.files))),
             ("archived", count(s.archive), format!("{} of kept files", pct(s.archive, s.files))),
             ("tags", count(s.tags), format!("{} mapping events", commas(s.mapping_events))),
             ("urls", count(s.urls), format!("{} perceptual hashes", commas(s.phashes))),
-            ("storage", a.map_or("\u{2026}".to_string(), |a| bytes(a.bytes_total)), a.map_or("measuring".to_string(), |a| format!("largest file {}", bytes(a.largest_file_bytes)))),
+            ("games", content.map_or("\u{2026}".to_string(), |c| count(c.games.games)), content.map_or_else(|| without("counting"), |c| format!("{} installed \u{b7} {} kept on the server", commas(c.games.installed), commas(c.games.kept)))),
+            ("stories", content.map_or("\u{2026}".to_string(), |c| count(c.stories.stories)), content.map_or_else(|| without("counting"), |c| format!("{} chapters \u{b7} {} words", commas(c.stories.chapters), compact_count(c.stories.words)))),
+            (
+                "storage",
+                a.map_or("\u{2026}".to_string(), |a| bytes(a.bytes_total + game_bytes)),
+                a.map_or("measuring".to_string(), |a| if game_bytes > 0 { format!("files {} \u{b7} games {}", bytes(a.bytes_total), bytes(game_bytes)) } else { format!("largest file {}", bytes(a.largest_file_bytes)) }),
+            ),
         ];
         let width = ui.available_width();
-        let across = (((width + GAP) / (180.0 + GAP)).floor() as usize).clamp(1, numbers.len());
+        // as many across as fit, in rows of the same length (eight: 8, 4 and 4, 3 3 and 2, ...)
+        let fit = (((width + GAP) / (180.0 + GAP)).floor() as usize).clamp(1, numbers.len());
+        let across = numbers.len().div_ceil(numbers.len().div_ceil(fit));
         let cell = (width - GAP * (across - 1) as f32) / across as f32;
         for row in numbers.chunks(across) {
             let (rect, _) = ui.allocate_exact_size(vec2(width, 100.0), Sense::hover());
@@ -256,7 +271,7 @@ impl StatsPage {
         // are the whole in a window 1400 or narrower
         let narrow = ui.ctx().content_rect().width() <= 1400.0;
         let (third, two) = if narrow { (6, 12) } else { (4, 8) };
-        let cards: [(usize, f32, Card); 9] = [
+        let cards: [(usize, f32, Card); 14] = [
             (two, 340.0, Card::Activity),
             (third, 340.0, Card::Imports),
             (6, 300.0, Card::Growth),
@@ -266,6 +281,11 @@ impl StatsPage {
             (third, 250.0, Card::Domains),
             (6, 350.0, Card::Formats),
             (6, 350.0, Card::Collection),
+            (6, 270.0, Card::Games),
+            (6, 270.0, Card::Stories),
+            (third, 250.0, Card::Engines),
+            (third, 250.0, Card::Sites),
+            (third, 250.0, Card::Ratings),
         ];
         let column = (width - GAP * 11.0) / 12.0;
         let mut at = 0;
@@ -303,6 +323,10 @@ impl StatsPage {
             kit::say(ui, title, 14.0, BOLD, t.text);
             ui.add_space(12.0);
         };
+        let content = a.and_then(|a| a.content.as_ref());
+        // a card of games or stories with nothing to show yet: still loading, or a daemon from before they were counted
+        let no_content = |ui: &mut Ui, this: &Self| if a.is_some() { drop(kit::say(ui, "games and stories need a newer daemon", 13.0, REGULAR, t.muted)) } else { loading(ui, this) };
+        let game_bytes = content.map_or(0, |c| c.games.archive_bytes + c.games.folder_bytes);
         match which {
             Card::Activity => {
                 ui.horizontal(|ui| {
@@ -321,12 +345,16 @@ impl StatsPage {
                 let n = (RANGES[self.range].0 as usize).min(a.days as usize);
                 let start = (a.days as usize).saturating_sub(n);
                 let pick = |name: &str| a.daily.iter().find(|d| d.name == name).map(|d| d.values.iter().skip(start).copied().collect::<Vec<u64>>()).unwrap_or_default();
-                let series = [
+                let mut series = vec![
                     Series { key: "imported", label: "imported", color: palette(0, t), values: pick("imported") },
                     Series { key: "trashed", label: "trashed", color: palette(1, t), values: pick("trashed") },
                     Series { key: "purged", label: "purged", color: palette(4, t), values: pick("purged") },
                     Series { key: "tags", label: "tag changes", color: palette(2, t), values: pick("tag_events") },
+                    Series { key: "games", label: "games added", color: palette(3, t), values: pick("games_added") },
+                    Series { key: "stories", label: "stories added", color: palette(5, t), values: pick("stories_added") },
                 ];
+                // a daemon from before games and stories were counted has no such days
+                series.retain(|s| !s.values.is_empty());
                 line_chart(ui, &series, &mut self.hidden, a.from_ms + start as u64 * a.bucket_ms, a.bucket_ms as f64, false, t);
             }
             Card::Imports => {
@@ -341,13 +369,25 @@ impl StatsPage {
             Card::Growth => {
                 head(ui, "library growth");
                 match a {
-                    Some(a) if !a.growth.is_empty() => {
-                        let step = if a.growth.len() < 2 { 30.0 * DAY_MS as f64 } else { (a.growth[a.growth.len() - 1].month_ms - a.growth[0].month_ms) as f64 / (a.growth.len() - 1) as f64 };
-                        let series = [
+                    Some(a) if !a.growth.is_empty() || content.is_some_and(|c| !c.growth.is_empty()) => {
+                        // the months the files' line has; without files, those of the games and stories
+                        let grown: &[ContentGrowth] = content.map_or(&[], |c| &c.growth);
+                        let months: Vec<u64> = if a.growth.is_empty() { grown.iter().map(|g| g.month_ms).collect() } else { a.growth.iter().map(|g| g.month_ms).collect() };
+                        let step = if months.len() < 2 { 30.0 * DAY_MS as f64 } else { (months[months.len() - 1] - months[0]) as f64 / (months.len() - 1) as f64 };
+                        // how many games or stories there were by each of those months
+                        let by = |pick: fn(&ContentGrowth) -> u64| -> Vec<u64> { months.iter().map(|m| grown.iter().rev().find(|g| g.month_ms <= *m).map_or(0, pick)).collect() };
+                        let mut series = vec![
                             Series { key: "size", label: "files in library", color: palette(0, t), values: a.growth.iter().map(|g| g.cumulative).collect() },
                             Series { key: "month", label: "imported per month", color: palette(2, t), values: a.growth.iter().map(|g| g.imported).collect() },
                         ];
-                        line_chart(ui, &series, &mut self.hidden, a.growth[0].month_ms, step, true, t);
+                        series.retain(|s| !s.values.is_empty());
+                        if content.is_some_and(|c| c.games.games > 0) {
+                            series.push(Series { key: "games-there", label: "games", color: palette(3, t), values: by(|g| g.games) });
+                        }
+                        if content.is_some_and(|c| c.stories.stories > 0) {
+                            series.push(Series { key: "stories-there", label: "stories", color: palette(5, t), values: by(|g| g.stories) });
+                        }
+                        line_chart(ui, &series, &mut self.hidden, months[0], step, true, t);
                     }
                     Some(_) => drop(kit::say(ui, "no imports yet", 13.0, REGULAR, t.muted)),
                     None => loading(ui, self),
@@ -356,20 +396,36 @@ impl StatsPage {
             Card::Storage => {
                 head(ui, "storage");
                 let Some(a) = a else { return loading(ui, self) };
-                let rows: Vec<(String, f32, String, String)> =
-                    a.bytes_by_kind.iter().map(|k| (k.name.clone(), k.bytes as f32 / a.bytes_total.max(1) as f32, bytes(k.bytes), pct(k.bytes, a.bytes_total))).collect();
+                // the files by kind, and the games kept on the server (archives and unpacked folders); a story is words in the library's own store
+                let total = a.bytes_total + game_bytes;
+                let mut kinds: Vec<(String, u64)> = a.bytes_by_kind.iter().map(|k| (k.name.clone(), k.bytes)).collect();
+                if game_bytes > 0 {
+                    kinds.push(("games".to_string(), game_bytes));
+                    kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
+                }
+                let rows: Vec<(String, f32, String, String)> = kinds.iter().map(|(name, n)| (name.clone(), *n as f32 / total.max(1) as f32, bytes(*n), pct(*n, total))).collect();
                 let room = ui.available_height() - 26.0;
                 share_rows(ui, &rows, room, t);
                 let files: u64 = a.bytes_by_kind.iter().map(|k| k.files).sum();
                 ui.add_space(10.0);
-                kit::say(ui, &format!("{} files, average {}", commas(files), bytes(a.bytes_total / s.files.max(1))), 12.0, REGULAR, t.muted);
+                let mut said = format!("{} files, average {}", commas(files), bytes(a.bytes_total / s.files.max(1)));
+                if let Some(c) = content.filter(|_| game_bytes > 0) {
+                    said.push_str(&format!(" \u{b7} {} {} kept, average {}", commas(c.games.kept), if c.games.kept == 1 { "game" } else { "games" }, bytes(game_bytes / c.games.kept.max(1))));
+                }
+                kit::say(ui, &said, 12.0, REGULAR, t.muted);
             }
             Card::Types => {
-                head(ui, "file types");
-                let groups = mime_groups(s);
+                head(ui, "content types");
+                // all the library holds: the files by kind, the games and the stories
+                let mut groups = mime_groups(s);
+                if let Some(c) = content {
+                    groups.extend([("game", c.games.games), ("story", c.stories.stories)].into_iter().filter(|g| g.1 > 0));
+                    groups.sort_by_key(|g| std::cmp::Reverse(g.1));
+                }
+                let all: u64 = groups.iter().map(|g| g.1).sum();
                 let area = ui.available_rect_before_wrap();
                 let centre = pos2(area.left() + 80.0, area.center().y);
-                let slices: Vec<(f32, Color32)> = groups.iter().enumerate().map(|(i, g)| (g.1 as f32 / s.files.max(1) as f32, palette(i, t))).collect();
+                let slices: Vec<(f32, Color32)> = groups.iter().enumerate().map(|(i, g)| (g.1 as f32 / all.max(1) as f32, palette(i, t))).collect();
                 let over = donut(ui, centre, &slices, self.hot, t);
                 // `.legend`: a swatch, the name, the count and its share
                 let left = area.left() + 180.0;
@@ -386,7 +442,7 @@ impl StatsPage {
                     p.rect_filled(Rect::from_center_size(pos2(row.left() + 6.0, row.center().y), vec2(10.0, 10.0)), 3.0, fade(palette(i, t)));
                     let g = text::line(ui.ctx(), name, 13.0, SEMIBOLD, t.text, 1.3);
                     p.galley(pos2(row.left() + 20.0, row.center().y - g.size().y / 2.0), g, fade(t.text));
-                    let share = text::line(ui.ctx(), &pct(*files, s.files), 12.0, REGULAR, t.muted, 1.3);
+                    let share = text::line(ui.ctx(), &pct(*files, all), 12.0, REGULAR, t.muted, 1.3);
                     let value = text::line(ui.ctx(), &commas(*files), 13.0, BOLD, t.text, 1.3);
                     let x = row.right() - share.size().x;
                     p.galley(pos2(x - 8.0 - value.size().x, row.center().y - value.size().y / 2.0), value, fade(t.text));
@@ -433,7 +489,7 @@ impl StatsPage {
             Card::Collection => {
                 head(ui, "collection");
                 let n = |f: fn(&LibraryActivity) -> u64| a.map_or("\u{2026}".to_string(), |a| commas(f(a)));
-                let rows: [(&str, String); 13] = [
+                let rows: [(&str, String); 14] = [
                     ("files with urls", n(|a| a.files_with_urls)),
                     ("files with notes", n(|a| a.files_with_notes)),
                     ("ratings", n(|a| a.ratings)),
@@ -444,25 +500,82 @@ impl StatsPage {
                     ("pages", n(|a| a.pages)),
                     ("first import", a.and_then(|a| a.oldest_import_ms).map_or("\u{2026}".to_string(), |ms| date(ms, Date::Long))),
                     ("latest import", a.and_then(|a| a.newest_import_ms).map_or("\u{2026}".to_string(), |ms| date(ms, Date::Long))),
+                    ("largest file", a.map_or("\u{2026}".to_string(), |a| bytes(a.largest_file_bytes))),
                     ("mapping log", format!("{} events", commas(s.mapping_events))),
                     ("perceptual hashes", format!("{} ({})", commas(s.phashes), pct(s.phashes, s.files))),
                     ("thumbnail codecs", s.thumbnail_codecs.join(", ")),
                 ];
-                // `.kv-list`: two columns, spread over the card's height
-                let area = ui.available_rect_before_wrap();
-                let half = (area.width() - 24.0) / 2.0;
-                let per = rows.len().div_ceil(2);
-                let step = (area.height() / per as f32).min(34.0);
-                let p = ui.painter().with_clip_rect(area);
-                for (i, (k, v)) in rows.iter().enumerate() {
-                    let (col, row) = (i / per, i % per);
-                    let r = Rect::from_min_size(pos2(area.left() + (half + 24.0) * col as f32, area.top() + step * row as f32), vec2(half, step));
-                    let g = text::line(ui.ctx(), k, 13.0, REGULAR, t.muted, 1.3);
-                    p.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, t.muted);
-                    let g = text::line(ui.ctx(), v, 13.0, BOLD, t.text, 1.3);
-                    p.with_clip_rect(r).galley(pos2(r.right() - g.size().x, r.center().y - g.size().y / 2.0), g, t.text);
-                    p.hline(r.x_range(), r.bottom(), Stroke::new(1.0, t.line));
+                kv_list(ui, &rows, t);
+            }
+            Card::Games => {
+                head(ui, "games");
+                let Some(g) = content.map(|c| &c.games) else { return no_content(ui, self) };
+                let on = |ms: Option<u64>| ms.map_or("none yet".to_string(), |ms| date(ms, Date::Long));
+                let rows = [
+                    ("games", commas(g.games)),
+                    ("installed on a PC", format!("{} ({})", commas(g.installed), pct(g.installed, g.games))),
+                    ("kept on the server", format!("{} ({})", commas(g.kept), pct(g.kept, g.games))),
+                    ("archives", format!("{} \u{b7} {}", commas(g.archives), bytes(g.archive_bytes))),
+                    ("unpacked folders", format!("{} \u{b7} {}", commas(g.folders), bytes(g.folder_bytes))),
+                    ("played", format!("{} ({})", commas(g.played), pct(g.played, g.games))),
+                    ("time played", hours(g.play_seconds)),
+                    ("favourites", commas(g.favourites)),
+                    ("rated", commas(g.rated)),
+                    ("updates waiting", commas(g.updates)),
+                    ("first added", on(g.oldest_ms)),
+                    ("latest added", on(g.newest_ms)),
+                ];
+                kv_list(ui, &rows, t);
+            }
+            Card::Stories => {
+                head(ui, "stories");
+                let Some(v) = content.map(|c| &c.stories) else { return no_content(ui, self) };
+                let on = |ms: Option<u64>| ms.map_or("none yet".to_string(), |ms| date(ms, Date::Long));
+                let rows = [
+                    ("stories", commas(v.stories)),
+                    ("chapters", commas(v.chapters)),
+                    ("words", commas(v.words)),
+                    ("authors", commas(v.authors)),
+                    ("average length", format!("{} words", commas(v.words / v.stories.max(1)))),
+                    ("favourites", commas(v.favourites)),
+                    ("read", format!("{} ({})", commas(v.read), pct(v.read, v.stories))),
+                    ("started", format!("{} ({})", commas(v.started), pct(v.started, v.stories))),
+                    ("not begun", commas(v.stories.saturating_sub(v.read + v.started))),
+                    ("first saved", on(v.oldest_ms)),
+                    ("latest saved", on(v.newest_ms)),
+                ];
+                kv_list(ui, &rows, t);
+            }
+            Card::Engines | Card::Sites | Card::Ratings => {
+                let (title, none, color) = match which {
+                    Card::Engines => ("games by engine", "no games yet", palette(3, t)),
+                    Card::Sites => ("stories by site", "no stories yet", palette(5, t)),
+                    _ => ("stories by rating", "no stories yet", palette(4, t)),
+                };
+                head(ui, title);
+                let Some(c) = content else { return no_content(ui, self) };
+                let counts: &[NameCount] = match which {
+                    Card::Engines => &c.games.engines,
+                    Card::Sites => &c.stories.sites,
+                    _ => &c.stories.ratings,
+                };
+                if counts.is_empty() {
+                    return drop(kit::say(ui, none, 13.0, REGULAR, t.muted));
                 }
+                // the six with most; the rest together
+                let mut items: Vec<(String, Option<u64>)> = counts.iter().take(6).map(|n| (n.name.clone(), Some(n.count))).collect();
+                let rest: u64 = counts.iter().skip(6).map(|n| n.count).sum();
+                if rest > 0 {
+                    items.push(("others".to_string(), Some(rest)));
+                }
+                if matches!(which, Card::Ratings) {
+                    // a rating's name is as the site wrote it, and can be long: rows, not bars
+                    let all: u64 = counts.iter().map(|n| n.count).sum();
+                    let rows: Vec<(String, f32, String, String)> = items.iter().map(|(name, n)| (name.clone(), n.unwrap_or(0) as f32 / all.max(1) as f32, commas(n.unwrap_or(0)), pct(n.unwrap_or(0), all))).collect();
+                    let room = ui.available_height();
+                    return share_rows(ui, &rows, room, t);
+                }
+                bars(ui, &items, color, None, t);
             }
         }
     }
@@ -479,6 +592,12 @@ enum Card {
     Domains,
     Formats,
     Collection,
+    /// Nexus's games and Vellum's stories, counted, and what they are of.
+    Games,
+    Stories,
+    Engines,
+    Sites,
+    Ratings,
 }
 
 // ------------------------------------------------------------------ pieces
@@ -653,12 +772,14 @@ fn share_rows(ui: &mut Ui, rows: &[(String, f32, String, String)], room: f32, t:
     let width = ui.available_width();
     let step = (room / rows.len().max(1) as f32).clamp(18.0, 36.0);
     let grow = paint::fade(ui.ctx(), ui.scope_id().with("rows-grow"), true, 0.6);
+    let longest = rows.iter().map(|r| text::line(ui.ctx(), &r.0, 13.0, REGULAR, t.text, 1.3).size().x).fold(0.0, f32::max);
     for (i, (name, share, value, percent)) in rows.iter().enumerate() {
         let (row, _) = ui.allocate_exact_size(vec2(width, step), Sense::hover());
         let p = ui.painter().with_clip_rect(row);
         let mid = row.center().y;
-        let (name_w, value_w, pct_w) = ((width * 0.26).clamp(92.0, 150.0), 62.0, 44.0);
         let g = text::line(ui.ctx(), name, 13.0, REGULAR, t.text, 1.3);
+        // room for the longest name, up to two fifths of the row
+        let (name_w, value_w, pct_w) = ((width * 0.26).clamp(92.0, 150.0).max((longest + 12.0).min(width * 0.4)), 62.0, 44.0);
         p.with_clip_rect(Rect::from_min_max(row.min, pos2(row.left() + name_w - 6.0, row.bottom()))).galley(pos2(row.left(), mid - g.size().y / 2.0), g, t.text);
         let track = Rect::from_min_max(pos2(row.left() + name_w, mid - 4.0), pos2(row.right() - value_w - pct_w - 8.0, mid + 4.0));
         if track.width() > 4.0 {
@@ -754,6 +875,30 @@ fn gauge(ui: &mut Ui, centre: egui::Pos2, value: u64, total: u64, label: &str, t
 /// The charts' colours: the accent, its second, and four set ones.
 fn palette(i: usize, t: &Tokens) -> Color32 {
     [t.accent, t.accent_2, Color32::from_rgb(0x4c, 0xc9, 0xf0), Color32::from_rgb(0xb5, 0xe4, 0x8c), Color32::from_rgb(0xf9, 0xc7, 0x4f), Color32::from_rgb(0xc7, 0x7d, 0xff)][i % 6]
+}
+
+/// `.kv-list`: names and their values in two columns, spread over the
+/// card's height.
+fn kv_list(ui: &mut Ui, rows: &[(&str, String)], t: &Tokens) {
+    let area = ui.available_rect_before_wrap();
+    let half = (area.width() - 24.0) / 2.0;
+    let per = rows.len().div_ceil(2).max(1);
+    let step = (area.height() / per as f32).min(34.0);
+    let p = ui.painter().with_clip_rect(area);
+    for (i, (k, v)) in rows.iter().enumerate() {
+        let (col, row) = (i / per, i % per);
+        let r = Rect::from_min_size(pos2(area.left() + (half + 24.0) * col as f32, area.top() + step * row as f32), vec2(half, step));
+        let g = text::line(ui.ctx(), k, 13.0, REGULAR, t.muted, 1.3);
+        p.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, t.muted);
+        let g = text::line(ui.ctx(), v, 13.0, BOLD, t.text, 1.3);
+        p.with_clip_rect(r).galley(pos2(r.right() - g.size().x, r.center().y - g.size().y / 2.0), g, t.text);
+        p.hline(r.x_range(), r.bottom(), Stroke::new(1.0, t.line));
+    }
+}
+
+/// Time spent, in hours: 0 m, 45 m, 12 h, 1,204 h.
+fn hours(secs: u64) -> String {
+    if secs < 3600 { format!("{} m", secs / 60) } else { format!("{} h", commas(secs / 3600)) }
 }
 
 fn uptime(secs: u64) -> String {

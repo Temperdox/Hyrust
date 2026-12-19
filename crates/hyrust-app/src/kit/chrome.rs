@@ -855,9 +855,6 @@ pub fn connection_box(ui: &mut Ui, places: &[Place], height: f32) -> Option<usiz
                     let top = row.center().y - (name.size().y + 2.0 + address.size().y) / 2.0;
                     clip.galley(pos2(row.left() + 12.0, top), name, t.text);
                     clip.galley(pos2(row.left() + 12.0, top + 2.0 + 13.0 * text::NORMAL), address, t.muted);
-                    if p.here {
-                        painter.circle_filled(pos2(row.right() - 16.0, row.center().y), 4.0, super::tokens::STATE_GOOD);
-                    }
                     if r.clicked() && !p.here {
                         chosen = Some(i);
                     }
@@ -875,7 +872,7 @@ pub fn connection_box(ui: &mut Ui, places: &[Place], height: f32) -> Option<usiz
 }
 
 /// Who is here, as a chat app's user card: the picture in a circle with
-/// a dot for how they are connected, the name over a line saying how,
+/// a ring (red while the server is away), the name over a line saying how,
 /// and a cog at the right. A box shaped like the tabs, `height` tall.
 pub struct UserCard<'a> {
     pub name: &'a str,
@@ -884,7 +881,8 @@ pub struct UserCard<'a> {
     /// Their role, as a coloured badge ("owner", "admin"...); none for a guest.
     pub role: Option<&'a str>,
     pub picture: Option<&'a egui::TextureHandle>,
-    pub dot: Color32,
+    /// The server answers.
+    pub up: bool,
 }
 
 /// What was pressed in a [`UserCard`].
@@ -908,7 +906,7 @@ pub fn role_color(role: &str, t: &crate::kit::Tokens) -> Color32 {
 
 /// Who is here, as Discord shows a person: a card ringed in the accent
 /// gradient with a wash of it behind the picture, the picture in its own
-/// ring with the status dot, the name in the gradient, a role badge, and a
+/// ring, the name in the gradient, a role badge, and a
 /// cog for the account (in the Hyrust view: where you are signed in,
 /// password, recovery code; for a key, the settings page).
 pub fn user_card(ui: &mut Ui, card: &UserCard, height: f32) -> UserPress {
@@ -945,7 +943,8 @@ pub fn user_card(ui: &mut Ui, card: &UserCard, height: f32) -> UserPress {
 
     // the picture, in a ring of the gradient, or the first letter on it
     let spot = Rect::from_center_size(pos2(rect.left() + 9.0 + face / 2.0, rect.center().y), Vec2::splat(face));
-    paint::gradient(&painter, spot.expand(2.5), face / 2.0 + 2.5, 135.0, t.grad.0, t.grad.1);
+    let (from, to) = if card.up { t.grad } else { (t.danger, t.danger) };
+    paint::gradient(&painter, spot.expand(2.5), face / 2.0 + 2.5, 135.0, from, to);
     painter.circle_filled(spot.center(), face / 2.0 + 1.0, fill);
     let face_rect = spot.shrink(1.0);
     match card.picture {
@@ -963,10 +962,6 @@ pub fn user_card(ui: &mut Ui, card: &UserCard, height: f32) -> UserPress {
             painter.galley(face_rect.center() - g.size() / 2.0, g, Color32::WHITE);
         }
     }
-    // the dot, ringed in the card's colour so it stands off the picture
-    let dot = spot.right_bottom() - Vec2::splat(face * 0.12);
-    painter.circle_filled(dot, face * 0.17 + 2.5, fill);
-    painter.circle_filled(dot, face * 0.17, card.dot);
 
     // the name in the accent gradient; under it the badge and the line
     let x = spot.right() + 11.0;

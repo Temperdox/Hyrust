@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 
 /// A small modal question in the middle of the screen with a dangerous
 /// confirm button. Escape cancels; Enter presses whichever button has
@@ -12,6 +12,7 @@ export default function ConfirmDialog({
   pending = false,
   onConfirm,
   onCancel,
+  children,
 }: {
   title: string;
   body: string;
@@ -21,6 +22,8 @@ export default function ConfirmDialog({
   pending?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
+  /// Shown under the body: a choice that goes with the question.
+  children?: ReactNode;
 }) {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -40,6 +43,7 @@ export default function ConfirmDialog({
           <strong>{title}</strong>
         </div>
         <p className="muted">{body}</p>
+        {children}
         <div className="dialog-actions">
           <span className="spacer" />
           <button onClick={onCancel} disabled={pending} autoFocus={focus === "cancel"}>

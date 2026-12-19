@@ -18,6 +18,14 @@ use eframe::egui::{Color32, Context, LayerId, Rect, ScrollArea, Shape, Ui, pos2}
 /// the top and the bottom. Scroll areas inside it fade as usual (into
 /// their card's colour).
 pub fn page<R>(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, body: impl FnOnce(&mut Ui) -> R) -> ScrollAreaOutput<R> {
+    area(ui, ScrollArea::vertical().id_salt(salt).auto_shrink(false), body)
+}
+
+/// [`page`] for a vertical scroll area of the caller's. For anything read
+/// on a ground of its own (a story's page): egui's fade would paint the
+/// app's ground over it, which the booru's ambient colour made a red glow
+/// (the owner, 2026-12-17).
+pub fn area<R>(ui: &mut Ui, scroll: ScrollArea, body: impl FnOnce(&mut Ui) -> R) -> ScrollAreaOutput<R> {
     let layer = ui.layer_id();
     let fade = ui.spacing().scroll.fade;
     let start = ui.painter().add(Shape::Noop);
@@ -25,7 +33,7 @@ pub fn page<R>(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, body: 
         .scope(|ui| {
             // no bar of colour over the page
             ui.spacing_mut().scroll.fade.strength = 0.0;
-            ScrollArea::vertical().id_salt(salt).auto_shrink(false).show(ui, |ui| {
+            scroll.show(ui, |ui| {
                 ui.spacing_mut().scroll.fade = fade;
                 body(ui)
             })

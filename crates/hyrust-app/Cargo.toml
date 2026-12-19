@@ -18,9 +18,14 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 image = { workspace = true }
+# "copy image" (src/clip.rs): the clipboard crate eframe already brings,
+# same version and feature, used directly so a large picture is packed on a
+# thread of its own and a refusal is heard. Nothing new in the lock file.
+arboard = { version = "=3.7.0", default-features = false, features = ["image-data"] }
 hyrust-client = { workspace = true }
 hyrust-core = { workspace = true }
 hyrust-api-types = { workspace = true }
+hyrust-localize = { workspace = true }
 # The interface (the released desktop app since 2026-12-09); see docs/REFERENCE-PERSONAL.md
 # ("First check of egui's crates") for what was and was not vetted.
 eframe = "=0.38.0"
@@ -50,4 +55,4 @@ tray-icon = { version = "=0.28.0", default-features = false }
 [target.'cfg(windows)'.dependencies]
 # The Credential Manager, where saved credentials are kept (src/vault.rs).
 # The same crate and version hyrust-connect uses.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security_Credentials", "Win32_System_Registry", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security_Credentials", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
